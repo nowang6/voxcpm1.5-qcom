@@ -1,0 +1,9 @@
+# 反屏蔽：autoresearch scout-block hook 默认基线会屏蔽 .venv/ 与 *.log，
+# 但本仓库的既定流程（CLAUDE.md / eval README）要求使用 eval/.venv 与 results/*.log。
+!.venv/
+!eval/.venv/
+!cfg-distill/.venv/
+!model-export/.venv/
+!eval/results/
+!eval/models/
+!*.log

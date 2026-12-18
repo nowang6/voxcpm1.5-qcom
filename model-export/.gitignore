@@ -1,0 +1,11 @@
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+
+# 产物统一放仓库根 assets/ 与 models/（由根 .gitignore 管控）
+
+.DS_Store
+current_task.md
+.wav

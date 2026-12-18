@@ -1,0 +1,59 @@
+[project]
+name = "model-export"
+version = "0.1.0"
+description = "VoxCPM AudioVAE（CausalEncoder + CausalDecoder）独立拆解仓：权重导出 / VAE 输入输出记录 / 对拍验证"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "einops>=0.8.2",
+    "gguf>=0.19.0",
+    "numpy>=2.0",
+    "onnx>=1.22.0",
+    "onnxruntime>=1.29.0",
+    "onnxsim>=0.7.3",
+    "pydantic>=2.0",
+    "safetensors>=0.5",
+    "soundfile>=0.13",
+    "tokenizers>=0.23.2",
+    "torch==2.10.0",
+    "torchaudio==2.10.0",
+    "transformers>=5.17.0",
+    # VoxCPM-0.5B 官方推理包（1.0.x 系列对应 0.5B 模型；2.0.x 是 VoxCPM2）
+    "voxcpm==1.0.5",
+    # voxcpm 运行时实际用到的依赖
+    "datasets>=3,<4",
+    "inflect",
+    "modelscope>=1.22.0",
+    "wetext",
+    "pillow>=12.3.0",
+    "pyyaml>=6.0.3",
+    "scipy>=1.18.1",
+    "attrs>=26.1.0",
+    "librosa>=1.0.0",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0",
+]
+
+[tool.uv]
+# voxcpm 声明的完整依赖含 gradio/funasr/datasets 等仅在 Web UI / 训练路径使用，
+# 推理 main.py 用不到，此处裁剪掉，避免污染环境并降低解析冲突面。
+exclude-dependencies = [
+    "argbind",
+    "funasr",
+    "gradio",
+    "matplotlib",
+    "spaces",
+]
+
+# 与原仓库 VoxCPM-0.5B 相同的 torch 2.10.0+cu128，保证 bit 级对拍一致
+[[tool.uv.index]]
+name = "pytorch-cu128"
+url = "https://download.pytorch.org/whl/cu128"
+explicit = true
+
+[tool.uv.sources]
+torch = [{ index = "pytorch-cu128" }]
+torchaudio = [{ index = "pytorch-cu128" }]

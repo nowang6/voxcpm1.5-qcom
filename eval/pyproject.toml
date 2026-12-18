@@ -1,0 +1,56 @@
+[project]
+name = "voxcpm-eval"
+version = "0.1.0"
+description = "Self-contained CV3-Eval scoring (CER/WER, speaker similarity, DNSMOS) for VoxCPM on-device outputs"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "Apache-2.0" }
+dependencies = [
+    # 深度学习框架（通过下方 tool.uv.sources 从 pytorch cu128 索引安装；
+    # 非 NVIDIA sm_120 显卡可改用 cu126/cu121/cpu 等索引，见 README）
+    "torch==2.10.0",
+    "torchaudio==2.10.0",
+    # ASR
+    "openai-whisper",          # en WER (large-v3, 运行时下载到 ~/.cache/whisper)
+    "funasr",                  # zh CER (paraformer-zh, 运行时经 modelscope 下载)
+    "modelscope",
+    # funasr 对 transformers 无版本约束；不钉版本时 uv 会回退解析到 4.12.2，
+    # 其 tokenizers==0.10.3 无预编译 wheel、需 Rust 工具链源码构建而失败。
+    # 5.17.0 为验证可用版本（与 voxcpm-cv3-eval 在役环境一致）。
+    "transformers>=5.17,<6",
+    # 评分
+    "jiwer==3.0.4",            # 注意：必须用 3.x，run_asr.py 使用 compute_measures API
+    "editdistance",
+    "zhon",
+    "zhconv",
+    # 说话人相似度 (speakerlab) + 音频处理
+    "numpy",
+    "scipy",
+    "scikit-learn",
+    "matplotlib",
+    "librosa",
+    "soundfile>=0.12",
+    "kaldiio",
+    "pyyaml",
+    # DNSMOS
+    "onnxruntime<1.24",        # 1.24 起不再提供 cp310 wheel
+    "pandas",
+    # 其他
+    "tqdm",
+    "requests",
+]
+
+[tool.uv]
+package = false
+
+# torch 官方 CUDA 12.8 wheel 源（RTX 50 系等 Blackwell 显卡必需；
+# 其他显卡请相应更换，例如 https://download.pytorch.org/whl/cu126 或 /cpu）
+[[tool.uv.index]]
+name = "pytorch-cu128"
+url = "https://download.pytorch.org/whl/cu128"
+explicit = true
+
+[tool.uv.sources]
+torch = [{ index = "pytorch-cu128" }]
+torchaudio = [{ index = "pytorch-cu128" }]
+triton = [{ index = "pytorch-cu128" }]

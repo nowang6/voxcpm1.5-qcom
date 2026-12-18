@@ -1,0 +1,36 @@
+# ruff：仓库根统一配置，覆盖五个子工程的首方 Python
+#   model-export / quantization / cfg-distill / eval / scripts
+#
+# 用法：
+#   ruff check .            # 仅检查
+#   ruff check --fix .      # 应用安全自动修复
+# 提交前钩子只检查暂存文件（见 .pre-commit-config.yaml）；全量检查：bash scripts/lint.sh --all
+#
+# 有意不启用的：
+#   - S101（assert）：validate_*.py / verify.py 的 assert 是 QA 门槛表的硬断言，属设计而非缺陷
+#   - ruff format：会整体重排存量代码，淹没对拍相关的 diff 归因
+
+line-length = 120
+# eval 子工程 requires-python >=3.10，取全仓最低版本
+target-version = "py310"
+
+extend-exclude = [
+    "third_party",      # vendored：ggml / sonic / speakerlab
+    "cfg-distill/voxcpm", # vendored：官方 voxcpm 包（含蒸馏补丁，保持与上游同构，不做 lint 改写）
+    "build",
+    "build-*",
+]
+
+[lint]
+select = ["E", "W", "F", "I", "B", "UP", "C4", "SIM", "BLE"]
+ignore = [
+    "SIM108",  # if/else 块与三元表达式纯属口味；数值代码里 if/else 往往更清晰
+]
+
+[lint.per-file-ignores]
+# sys.path 注入先于 import 是有意的固定模式：
+#   quantization：复用 model-export 的 fp16 参考实现（fp16 自对照基准）
+#   eval：挂载 third_party（speakerlab）
+"quantization/validate_*.py" = ["E402"]
+# SIM115：评分脚本移植自 CV3-Eval，open()/close() 结构保持上游原样，不做上下文管理器改写
+"eval/scripts/*.py" = ["E402", "SIM115"]

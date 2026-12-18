@@ -1,0 +1,728 @@
+[
+  {
+    "index": 1,
+    "original": "观察前三个图形中两个三角形的位置变化，图形是沿着哪个方向旋转的？",
+    "processed": "观察前三个图形中两个三角形的位置变化，图形是沿着哪个方向旋转的？"
+  },
+  {
+    "index": 2,
+    "original": "找规律，接下来是什么图形？观察前面依次排列的三个图形，选出符合规律的答案。",
+    "processed": "找规律，接下来是什么图形？观察前面依次排列的三个图形，选出符合规律的答案。"
+  },
+  {
+    "index": 3,
+    "original": "答案：BCD\n依据：沿一条直线对折后，两侧能完全重合的图形是轴对称图形，据此逐一判断。\n过程：“用”“9”对折后不能重合，“工”“中”“0”对折后可完全重合，因此选BCD。",
+    "processed": "答案：BCD。依据：沿一条直线对折后，两侧能完全重合的图形是轴对称图形，据此逐一判断，过程：“用”、“九”对折后不能重合，“工”、“中”、“零”对折后可完全重合，因此选 BCD。"
+  },
+  {
+    "index": 4,
+    "original": "方格纸上有四个图形，分别标有A、B、C、D，找出其中对称轴条数最多的是哪个。",
+    "processed": "方格纸上有四个图形，分别标有A、B、C、D，找出其中对称轴条数最多的是哪个。"
+  },
+  {
+    "index": 5,
+    "original": "依据：沿对称轴对折后轴对称图形两边完全重合，数出各图形对称轴数量再比较多少。过程：A有1条对称轴，B、D没有对称轴，C有2条对称轴，因此C对称轴最多。",
+    "processed": "依据：沿对称轴对折后轴对称图形两边完全重合，数出各图形对称轴数量再比较多少。过程：A有一条对称轴，B、D没有对称轴，C有两条对称轴，因此C对称轴最多。"
+  },
+  {
+    "index": 6,
+    "original": "依据：平移沿直线移动，旋转绕固定点转动，根据运动特点区分两种现象。过程：1举杠铃、3扶梯上人沿直线移动，是平移；2旋转门、4风扇叶片绕中心转动，是旋转。",
+    "processed": "依据：平移沿直线移动，旋转绕固定点转动，根据运动特点区分两种现象。过程：一举杠铃、三扶梯上人沿直线移动，是平移；二旋转门、四风扇叶片绕中心转动，是旋转。"
+  },
+  {
+    "index": 7,
+    "original": "小小独轮车。\n轮子向前滚动时，点e正好和1重合，点f和2重合，点g和3重合……\n在第1圈内，点b和几重合，和点d重合的是几。\n点f能不能在第2圈和10重合，填“能”或“不能”。",
+    "processed": "小小独轮车。轮子向前滚动时，点 e 正好和一重合，点 f 和二重合，点 g 和三重合……在第一圈内，点 b 和几重合？和点 d 重合的是几？点 f 能不能在第二圈和十重合？填“能”或“不能”。"
+  },
+  {
+    "index": 8,
+    "original": "把8把椅子摆成一个圆圈，依次编上从1到8的号码。小林从第1号椅子顺时针前进28把，再逆时针后退45把，这时他到了第几号椅子。",
+    "processed": "把八把椅子摆成一个圆圈，依次编上从一到八的号码。小林从第一号椅子，顺时针前进二十八把；再逆时针后退四十五把。这时他到了第几号椅子？"
+  },
+  {
+    "index": 9,
+    "original": "依据：8把椅子围成一圈，位置变化以8为周期，可通过余数确定最终位置。过程：净后退45-28=17把，17÷8余1，从1号逆时针退1把到8号。",
+    "processed": "依据：八把椅子围成一圈，位置变化以八为周期，可通过余数确定最终位置。过程：净后退四十五减二十八等于十七把，十七除以八余一，从一号逆时针退一把到八号。"
+  },
+  {
+    "index": 10,
+    "original": "答案：①400；②百；③4；④百\n依据：整百数除以一位数，8在百位上，表示8个百，平均分成2份，每份是4个百。\n过程：8个百÷2=4个百，即800÷2=400。",
+    "processed": "答案：一、四百；二。百；三。四；四。百。依据：整百数除以一位数，八在百位上，表示八个百，平均分成二份，每份是四个百，过程：八个百除以二等于四个百，即八百除以二等于四百。"
+  },
+  {
+    "index": 11,
+    "original": "答案：①300，②6，③3，④2000，⑤8，⑥千，⑦2，⑧千\n依据：整百、整千数除以一位数，可将被除数拆成几个百/几个千后口算计算。\n过程：600是6个百，6÷2=3，得3个百即300；8000是8个千，8÷4=2，得2个千即2000。",
+    "processed": "答案：一、三百；二。六；三。三；四。两千；五。八；六。千；七。二；八。千。依据：整百、整千数除以一位数，可将被除数拆成几个百、几个千后口算计算。过程：六百是六个百，六除以二等于三，得三个百即三百；八千是八个千，八除以四等于二，得两个千即两千。"
+  },
+  {
+    "index": 12,
+    "original": "答案：①80；②2；③40；④8；⑤4；⑥十\n依据：平均分问题用除法计算，整十数除以一位数可转化为几个十口算。\n过程：列式80÷2=40，80是8个十，8÷2=4，因此结果是4个十。",
+    "processed": "答案：一、八十；二、二；三、四十；四、八；五、四；六、十。依据：平均分问题用除法计算，整十数除以一位数可转化为几个十口算。过程：列式，八十除以二等于四十。八十是八个十，八除以二等于四，因此结果是四个十。",
+    "seed":"1024"
+  },
+  {
+    "index": 13,
+    "original": "平均分配600本课外书时，总本数、班级数与每班分得本数有什么关系？",
+    "processed": "平均分配六百本课外书时，总本数、班级数与每班分得本数有什么关系？"
+  },
+  {
+    "index": 14,
+    "original": "6月17日是“世界防治荒漠化和干旱日”，旨在提高全球对防治荒漠化重要性的认识。为宣传防治荒漠化，学校组织80名同学去发相关宣传单，将这些学生平均分成4队，每队再分成2组，平均每队有多少名学生，平均每组有多少名学生。",
+    "processed": "六月十七日是“世界防治荒漠化和干旱日”，旨在提高全球对防治荒漠化重要性的认识。为宣传防治荒漠化，学校组织八十名同学去发相关宣传单，将这些学生平均分成四队，每队再分成二组，平均每队有多少名学生，平均每组有多少名学生。"
+  },
+  {
+    "index": 15,
+    "original": "依据：已知一个数的几倍是多少，求这个数用除法计算。过程：丫丫做的36朵花是红红做的3倍，列式36÷3＝12，得红红做了12朵。",
+    "processed": "依据：已知一个数的几倍是多少，求这个数用除法计算。过程：丫丫做的三十六朵花是红红做的三倍，列式三十六除以三等于十二，得红红做了十二朵。"
+  },
+  {
+    "index": 16,
+    "original": "不计算，在作答空中填上大于、小于或等于。\n465除以5 和 450除以5，\n195除以3 和 820除以8，\n726除以3除以3 和 726除以6，\n240除以2乘4 和 240除以8，\n二百几十4除以8 和 几十几除以5。",
+    "processed": "不计算。在作答控、中填上大于、小于或等于。四百六十五除以五 和 四百五十除以五，一百九十五除以三 和 八百二十除以八，七百二十六除以三除以三 和 七百二十六除以六，两百四十除以二乘四 和 两百四十除以八，二百几十四除以八 和 几十几除以五。"
+  },
+  {
+    "index": 17,
+    "original": "做一位数除三位数估算，把423往小估时该选哪个合适的近似数呢？",
+    "processed": "做一位数除三位数估算，把四百二十三往小估时该选哪个合适的近似数呢？"
+  },
+  {
+    "index": 18,
+    "original": "一个用 There is，多个用 There are，also 放在 be 动词后面，表示\"也有\"！",
+    "processed": "一个用 there is；多个用 there are；also 放在 be 动词后面，表示“也有”！"
+  },
+  {
+    "index": 19,
+    "original": "There are表示\"有\"，描述多个景观。",
+    "processed": "There are 表示“有”，描述多个景观。"
+  },
+  {
+    "index": 20,
+    "original": "also不能放在be动词are的前面。",
+    "processed": "“Also”，不能放在 be 动词 are 的前面。"
+  },
+  {
+    "index": 21,
+    "original": "too也表示\"也\"，但一般放在句末，这里不合适。",
+    "processed": "Too，也表示“也”，但一般放在句末，这里不合适。"
+  },
+  {
+    "index": 22,
+    "original": "There are",
+    "processed": "there, are."
+  },
+  {
+    "index": 23,
+    "original": "How's 不能用来问外貌样子，句型错误。",
+    "processed": "how's, 不能用来问外貌样子；句型错误。"
+  },
+  {
+    "index": 24,
+    "original": "好朋友闹矛盾——出主意小能手",
+    "processed": "好朋友闹矛盾——出主意小能手。"
+  },
+  {
+    "index": 25,
+    "original": "can表示\"可以\"，语气比should更委婉。",
+    "processed": "can 表示“可以”，语气比 should 更委婉。"
+  },
+  {
+    "index": 26,
+    "original": "选 Where：Where 用来询问地点，不能用来问课程。",
+    "processed": "选 Where。Where 用来询问地点，不能用来问课程。"
+  },
+  {
+    "index": 27,
+    "original": "I我，回答自己做的事情要用I开头。",
+    "processed": "I，我。 回答自己做的事情要用 I 开头。"
+  },
+  {
+    "index": 28,
+    "original": "drink enough water是喝足够的水。",
+    "processed": "drink enough water 是喝足够的水。"
+  },
+  {
+    "index": 29,
+    "original": "with people表示\"和人们\"，不是\"为人们\"。",
+    "processed": "with people 表示“和人们”，不是“为人们”。"
+  },
+  {
+    "index": 30,
+    "original": "put...in",
+    "processed": "Put … in."
+  },
+  {
+    "index": 31,
+    "original": "spend my money on",
+    "processed": "Spend my money on."
+  },
+  {
+    "index": 32,
+    "original": "use...to help 表示\"用……来帮助\"，符合用零花钱帮助别人的情境。",
+    "processed": "use...to help 表示“用……来帮助”；符合用零花钱帮助别人的情境。"
+  },
+  {
+    "index": 33,
+    "original": "这句是正确的哦，use...to help 表示\"用……来帮助\"，符合用零花钱帮助别人的情境。",
+    "processed": "这句是正确的哦，use...to help 表示“用……来帮助”，符合用零花钱帮助别人的情境。"
+  },
+  {
+    "index": 34,
+    "original": "take too much是拿太多。",
+    "processed": "take too much 是拿太多。"
+  },
+  {
+    "index": 35,
+    "original": "using加了ing，Don't后面不能这样用。",
+    "processed": "using，加了 ING。don't，后面不能这样用。"
+  },
+  {
+    "index": 36,
+    "original": "throw it away意思是扔掉、乱扔，与图片不符。",
+    "processed": "throw it away 意思是扔掉、乱扔，与图片不符。"
+  },
+  {
+    "index": 37,
+    "original": "意思是不要拿太多，图片中Leo正在倒掉食物，不符。",
+    "processed": "意思是不要拿太多。图片中 Leo 正在倒掉食物，不符。"
+  },
+  {
+    "index": 38,
+    "original": "LED lighting 是 LED 灯，与图片不符。",
+    "processed": "LED lighting 是 LED 灯，与图片不符。"
+  },
+  {
+    "index": 39,
+    "original": "like 喜欢，不表达感受状态。",
+    "processed": "like 喜欢，不表达感受状态。"
+  },
+  {
+    "index": 40,
+    "original": "do you 用于现在的事情，不是问过去。",
+    "processed": "Do you，用于现在的事情，不是问过去。"
+  },
+  {
+    "index": 41,
+    "original": "Mount Qomolangma 是珠穆朗玛峰。",
+    "processed": "“Mount Qomolangma” 是珠穆朗玛峰。"
+  },
+  {
+    "index": 42,
+    "original": "the Nile 是尼罗河，longest river 表示最长的河，搭配正确。",
+    "processed": "the, Nile，是尼罗河，longest river 表示最长的河，搭配正确。"
+  },
+  {
+    "index": 43,
+    "original": "Where 用来问地点，这里不适合。",
+    "processed": "Where，用来问地点，这里不适合。"
+  },
+  {
+    "index": 44,
+    "original": "这里是大家一起商量，I不合适。",
+    "processed": "这里是大家一起商量，I 不合适。"
+  },
+  {
+    "index": 45,
+    "original": "把旧箱子改造利用是个好方法。It is a good way to reuse old boxes.",
+    "processed": "把旧箱子改造利用是个好方法。It is a good way to reuse old boxes."
+  },
+  {
+    "index": 46,
+    "original": "They're 对应多个物品，此处只有一支钢笔，不适用。",
+    "processed": "They're 对应多个物品，此处只有一支钢笔，不适用。"
+  },
+  {
+    "index": 47,
+    "original": "sixteen 是 16，和价格牌数字不符。",
+    "processed": "sixteen 是 十六，和价格牌数字不符。"
+  },
+  {
+    "index": 48,
+    "original": "They're 用于多件物品，不适合单个玩具车。",
+    "processed": "They're 用于多件物品，不适合单个玩具车。"
+  },
+  {
+    "index": 49,
+    "original": "Oh! OK!",
+    "processed": "Oh! OK."
+  },
+  {
+    "index": 50,
+    "original": "I read.",
+    "processed": "I read."
+  },
+  {
+    "index": 51,
+    "original": "pencil case，铅笔盒。请跟我读：",
+    "processed": "pencil case，铅笔盒。请跟我读："
+  },
+  {
+    "index": 52,
+    "original": "too，也。请跟我读：",
+    "processed": "too，也……请跟我读。"
+  },
+  {
+    "index": 53,
+    "original": "cousin，堂表亲。请跟我读：",
+    "processed": "cousin，堂表亲。请跟我读。"
+  },
+  {
+    "index": 54,
+    "original": "brother，哥、弟。请跟我读：",
+    "processed": "brother，哥， 弟; 请跟我读。"
+  },
+  {
+    "index": 55,
+    "original": "aunt，伯母。请跟我读：",
+    "processed": "aunt，伯母。请跟我读。"
+  },
+  {
+    "index": 56,
+    "original": "It is a tiger.",
+    "processed": "It is a tiger."
+  },
+  {
+    "index": 57,
+    "original": "five，五。请跟我读：",
+    "processed": "five，五。请跟我读："
+  },
+  {
+    "index": 58,
+    "original": "Our song needs music. What can you play?",
+    "processed": "Our song needs music。What can you play？"
+  },
+  {
+    "index": 59,
+    "original": "Yes, I can run fast! Now, ask about 陈洁.",
+    "processed": "Yes, I can run fast! Now, ask about 陈洁."
+  },
+  {
+    "index": 60,
+    "original": "Now, ask about 陈洁.",
+    "processed": "Now, ask about 陈洁."
+  },
+  {
+    "index": 61,
+    "original": "black",
+    "processed": "black。"
+  },
+  {
+    "index": 62,
+    "original": "else",
+    "processed": "else。"
+  },
+  {
+    "index": 63,
+    "original": "fruit",
+    "processed": "Fruit。"
+  },
+  {
+    "index": 64,
+    "original": "fruits",
+    "processed": "fruits。"
+  },
+  {
+    "index": 65,
+    "original": "maths",
+    "processed": "maths。"
+  },
+  {
+    "index": 66,
+    "original": "review",
+    "processed": "“review”。"
+  },
+  {
+    "index": 67,
+    "original": "I listen.",
+    "processed": "I listen."
+  },
+  {
+    "index": 68,
+    "original": "Yes, it is! Now your album—is this your brother?",
+    "processed": "Yes, it is! Now your album — is this your brother?"
+  },
+  {
+    "index": 69,
+    "original": "Watch my paint.",
+    "processed": "Watch my paint."
+  },
+  {
+    "index": 70,
+    "original": "It's so nice.",
+    "processed": "It's so nice。"
+  },
+  {
+    "index": 71,
+    "original": "Is she good at maths too?",
+    "processed": "Is she good at maths too?"
+  },
+  {
+    "index": 72,
+    "original": "clever，聪明的。请跟我读：",
+    "processed": "clever，聪明的。请跟我读："
+  },
+  {
+    "index": 73,
+    "original": "Yes! And you? We have the same test tomorrow.",
+    "processed": "Yes! And you? We have the same test tomorrow."
+  },
+  {
+    "index": 74,
+    "original": "Me too. Let's review together. — do you agree?",
+    "processed": "Me too. Let's review together. — do you agree?"
+  },
+  {
+    "index": 75,
+    "original": "Does she go for a walk?",
+    "processed": "Does she go for a walk?"
+  },
+  {
+    "index": 76,
+    "original": "usually，通常地。请跟我读：",
+    "processed": "usually，通常的。请跟我读。"
+  },
+  {
+    "index": 77,
+    "original": "then，那么。请跟我读：",
+    "processed": "then，那么。请跟我读。"
+  },
+  {
+    "index": 78,
+    "original": "What other animals can we see?",
+    "processed": "What other animals can we see?"
+  },
+  {
+    "index": 79,
+    "original": "river，河。请跟我读：",
+    "processed": "river，河，请跟我读。"
+  },
+  {
+    "index": 80,
+    "original": "mountain，山。请跟我读：",
+    "processed": "mountain，山。请跟我读："
+  },
+  {
+    "index": 81,
+    "original": "wind，风。请跟我读：",
+    "processed": "wind，风。请跟我读。"
+  },
+  {
+    "index": 82,
+    "original": "Ask",
+    "processed": "：ask。"
+  },
+  {
+    "index": 83,
+    "original": "back",
+    "processed": ": \"back\"."
+  },
+  {
+    "index": 84,
+    "original": "doesn't",
+    "processed": "doesn't。"
+  },
+  {
+    "index": 85,
+    "original": "has",
+    "processed": "has。"
+  },
+  {
+    "index": 86,
+    "original": "not",
+    "processed": ": \"not\"."
+  },
+  {
+    "index": 87,
+    "original": "Thank",
+    "processed": ": \"thank\"."
+  },
+  {
+    "index": 88,
+    "original": "walk",
+    "processed": "：walk。"
+  },
+  {
+    "index": 89,
+    "original": "a tall tree",
+    "processed": "… a tall tree."
+  },
+  {
+    "index": 90,
+    "original": "a ripe tomato",
+    "processed": "a ripe tomato。"
+  },
+  {
+    "index": 91,
+    "original": "a class dance",
+    "processed": "a class dance."
+  },
+  {
+    "index": 92,
+    "original": "to refuse an invitation",
+    "processed": "to refuse an invitation。"
+  },
+  {
+    "index": 93,
+    "original": "to climb a tree",
+    "processed": "to climb a tree。"
+  },
+  {
+    "index": 94,
+    "original": "a cup of cocoa",
+    "processed": "a cup of cocoa。"
+  },
+  {
+    "index": 95,
+    "original": "桌上有一支铅笔和一块橡皮，英语分别是 a pencil 和 an eraser。",
+    "processed": "桌上有一支铅笔和一块橡皮，英语分别是 a pencil 和 an eraser。"
+  },
+  {
+    "index": 96,
+    "original": "老师请大家 work in pairs，和身边的同学一起练习。",
+    "processed": "...老师请大家，work in pairs，和身边的同学一起练习。"
+  },
+  {
+    "index": 97,
+    "original": "选好礼物后，我们到 cashier 那里排队付款。",
+    "processed": "选好礼物后，我们到 cashier 那里排队付款。"
+  },
+  {
+    "index": 98,
+    "original": "坐上车后，我先 fasten my seat belt，再看窗外的风景。",
+    "processed": "坐上车后，我先 fasten my seat belt，再看窗外的风景"
+  },
+  {
+    "index": 99,
+    "original": "清理草坪时，大家说：“Keep our park clean.”",
+    "processed": "清理草坪时，大家说：“Keep our park clean。”"
+  },
+  {
+    "index": 100,
+    "original": "玩捉迷藏前，大家商量好 hiding places，不去危险的角落。",
+    "processed": "玩捉迷藏前，大家商量好 hiding places，不去危险的角落。"
+  },
+  {
+    "index": 101,
+    "original": "跟妈妈做饼干，先把 flour 倒进碗里，再慢慢加水。",
+    "processed": "跟妈妈做饼干，先把 flour 倒进碗里，再慢慢加水。"
+  },
+  {
+    "index": 102,
+    "original": "做完手工后，先 wash your hands，再拿水果吃。",
+    "processed": "做完手工后，先 wash your hands，再拿水果吃。"
+  },
+  {
+    "index": 103,
+    "original": "午睡起来，我用自己的 towel 擦脸，不和别人混用。",
+    "processed": "午睡起来，我用自己的 towel 擦脸，不和别人混用"
+  },
+  {
+    "index": 104,
+    "original": "洗脸时要认真洗，把 eyes、nose 和 mouth 都清洁干净。",
+    "processed": "洗脸时要认真洗，把: eyes、nose 和 mouth 都清洁干净"
+  },
+  {
+    "index": 105,
+    "original": "小鸟会 fly，但是鱼 can't fly，它们只会 swim。",
+    "processed": "小鸟会 fly，但是鱼 can't fly，它们只会 swim"
+  },
+  {
+    "index": 106,
+    "original": "吃饭前，妈妈在桌上摆了 fork 和 spoon。",
+    "processed": "吃饭前，妈妈在桌上摆了 fork 和 spoon。"
+  },
+  {
+    "index": 107,
+    "original": "PE 是体育课，IT 是信息技术，这里都按字母名称读。",
+    "processed": "PE 是体育课，IT 是信息技术，这里都按字母名称读。"
+  },
+  {
+    "index": 108,
+    "original": "饭菜准备好了，小明喊道：“Let's eat, Grandma!” 奶奶笑着走到桌边。",
+    "processed": "饭菜准备好了，小明喊道：“Let's eat, Grandma!” 奶奶笑着走到桌边。"
+  },
+  {
+    "index": 109,
+    "original": "美术老师说：“Use this brush.” 用完后还提醒：“Wash it after use.”",
+    "processed": "美术老师说：“Use this brush.” 用完后还提醒：“Wash it after use。”"
+  },
+  {
+    "index": 110,
+    "original": "图画上，ship 在海里航行，sheep 在岸边吃草。",
+    "processed": "图画上，ship 在海里航行，sheep 在岸边吃草。"
+  },
+  {
+    "index": 111,
+    "original": "数树时，老师说：“There are three trees.” 这里的 three 是数量，trees 是树。",
+    "processed": "蜀树时，老师说：“There are three trees.” 这里的 three 是数量，trees 是树。"
+  },
+  {
+    "index": 112,
+    "original": "故事里的 bear 抱着一个 pear，坐在树下准备吃午饭。",
+    "processed": "故事里的 bear 抱着一个 pear，坐在树下准备吃午饭。"
+  },
+  {
+    "index": 113,
+    "original": "故事中，妈妈对儿子说：“My son likes drawing the sun.”",
+    "processed": "故事中，妈妈对儿子说：“My son likes drawing the sun。”"
+  },
+  {
+    "index": 114,
+    "original": "数到十三时，说 thirteen；数到三十时，说 thirty。两个数字可不能弄混。",
+    "processed": "蜀到十三时，说: “thirteen”；蜀到三十时，说: “thirty”。两个数字可不能弄混。"
+  },
+  {
+    "index": 115,
+    "original": "需要剪纸时，请沿着 dotted line 慢慢剪，不要碰到手指。",
+    "processed": "需要剪纸时，请沿着 dotted line 慢慢剪，不要碰到手指。"
+  },
+  {
+    "index": 116,
+    "original": "am和\"I 我\"搭配，不能用来问时间。",
+    "processed": "’em 和“I 我”搭配，不能用来问时间。"
+  },
+  {
+    "index": 117,
+    "original": "swims 是第三人称单数，kan后面的动词不能加 s。",
+    "processed": "swims 是第三人称单数，can后面的动词不能加s。"
+  },
+  {
+    "index": 118,
+    "original": "swimming 是动词的 ing 形式，can 后不能用。",
+    "processed": "swimming 是动词的 ING 形式，can后不能用。"
+  },
+  {
+    "index": 119,
+    "original": "I can 表示会，和陈宇的情况不符。",
+    "processed": "I can 表示会，和陈宇的情况不符。"
+  },
+  {
+    "index": 120,
+    "original": "can't = can not，表示不会，符合陈宇的情况。",
+    "processed": "can't 等于 can not，表示不会，符合陈宇的情况。"
+  },
+  {
+    "index": 121,
+    "original": "I can. 表示我会，符合林瑶的情况。",
+    "processed": "I can, 表示我会, ...符合林瑶的情况。"
+  },
+  {
+    "index": 122,
+    "original": "You 表示\"你\"，这里要说的是自己，不能用 You。",
+    "processed": "You 表示“你”，这里要说的是自己, ...不能用 You。"
+  },
+  {
+    "index": 123,
+    "original": "Amy 不会滑冰，应该回答 No, she can't。",
+    "processed": "Amy 不会滑冰，应该回答 No, she can't。"
+  },
+  {
+    "index": 124,
+    "original": "动词 go 的过去式是 went，不能直接加 ed。",
+    "processed": "动词 go 的过去式是 went，不能直接加 ED。"
+  },
+  {
+    "index": 125,
+    "original": "Would you like some tea? 是邀请，句中可以使用 some。",
+    "processed": "Would you like some tea? 是邀请...句中可以使用 some。"
+  },
+  {
+    "index": 126,
+    "original": "/ˈpensəl keɪs/，铅笔盒。请跟我读：",
+    "processed": "pencil case，铅笔盒。请跟我读："
+  },
+  {
+    "index": 127,
+    "original": "/tuː/，也。请跟我读：",
+    "processed": "too，也……请跟我读。"
+  },
+  {
+    "index": 128,
+    "original": "/ˈkʌzn/，堂表亲。请跟我读：",
+    "processed": "cousin，堂表亲。请跟我读。"
+  },
+  {
+    "index": 129,
+    "original": "/ˈbrʌðə/，哥、弟。请跟我读：",
+    "processed": "brother，哥， 弟; 请跟我读。"
+  },
+  {
+    "index": 130,
+    "original": "/ɑːnt/，伯母。请跟我读：",
+    "processed": "aunt，伯母。请跟我读。"
+  },
+  {
+    "index": 131,
+    "original": "/faɪv/，五。请跟我读：",
+    "processed": "five，五。请跟我读："
+  },
+  {
+    "index": 132,
+    "original": "/ˈklevə/，聪明的。请跟我读：",
+    "processed": "clever，聪明的, 请跟我读。"
+  },
+  {
+    "index": 133,
+    "original": "/ˈjuːʒuəli/，通常地。请跟我读：",
+    "processed": "usually，通常的。请跟我读。"
+  },
+  {
+    "index": 134,
+    "original": "/ðen/，那么。请跟我读：",
+    "processed": "Then，那么...请跟我读。"
+  },
+  {
+    "index": 135,
+    "original": "/ˈrɪvə/，河。请跟我读：",
+    "processed": "river，河; 请跟我读。"
+  },
+  {
+    "index": 136,
+    "original": "/ˈmaʊntən/，山。请跟我读：",
+    "processed": "mountain，山。请跟我读："
+  },
+  {
+    "index": 137,
+    "original": "/wɪnd/，风。请跟我读：",
+    "processed": "wind，风。请跟我读。"
+  },
+  {
+    "index": 138,
+    "original": "/mæθs/，数学。请跟我读：",
+    "processed": "maths，数学。请跟我读。"
+  },
+  {
+    "index": 139,
+    "original": "/rɪˈvjuː/，复习。请跟我读：",
+    "processed": "review，复习。请跟我读。"
+  },
+  {
+    "index": 140,
+    "original": "/ɪt ɪz ə ˈtaɪɡə/",
+    "processed": "It is a tiger。"
+  },
+  {
+    "index": 141,
+    "original": "/ə tɔːl triː/",
+    "processed": "… a tall tree."
+  },
+  {
+    "index": 142,
+    "original": "/ə raɪp təˈmɑːtəʊ/",
+    "processed": "a ripe tomato。"
+  },
+  {
+    "index": 143,
+    "original": "吃饭前，妈妈在桌上摆了 /fɔːk/ 和 /spuːn/。",
+    "processed": "吃饭前，妈妈在桌上摆了 fork 和 spoon。"
+  },
+  {
+    "index": 144,
+    "original": "做完手工后，先 /wɒʃ jɔː hændz/，再拿水果吃。",
+    "processed": "做完手工后，先 wash your hands，再拿水果吃。"
+  },
+  {
+    "index": 145,
+    "original": "清理草坪时，大家说：“/kiːp aʊə pɑːk kliːn/”",
+    "processed": "清理草坪时，大家说：“Keep our park clean。”"
+  }
+]

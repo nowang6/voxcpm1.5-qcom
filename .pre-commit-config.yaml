@@ -1,0 +1,21 @@
+# pre-commit：提交时运行 scripts/lint.sh（ruff / clang-format 增量 / shellcheck / 项目守卫）。
+# 全部是本地钩子（repo: local + language: system），不克隆任何远程仓库，运行不依赖网络。
+#
+# 激活（仓库根执行一次）：
+#   uv tool install pre-commit      # 尚未安装时
+#   pre-commit install
+#
+# 手动运行：
+#   pre-commit run                  只检查暂存文件（与提交时一致）
+#   bash scripts/lint.sh --all      全量检查
+# 确需绕过时：git commit --no-verify（不建议）
+minimum_pre_commit_version: '3.2.0'
+repos:
+  - repo: local
+    hooks:
+      - id: voxcpm-lint
+        name: voxcpm lint (ruff / clang-format / shellcheck / guards)
+        language: system
+        entry: bash scripts/lint.sh
+        pass_filenames: false
+        always_run: true

@@ -1,0 +1,16 @@
+---
+# clang-format：只用于首方 C++（third_party/、cfg-distill/voxcpm/ 不格式化）。
+#
+# 增量生效，不重排存量代码：提交前检查只强制两类文件——本次新增的文件，以及在 HEAD 中
+# 已经符合本格式的文件（见 scripts/lint.sh）。要把某个存量文件纳入管辖，单独做一次纯格式
+# 提交：clang-format -i <file>
+#
+# 取值依据：对 11 个代表性首方文件实测，本配置相对现状的改动行比例约 17%，低于 LLVM 基线
+# （26%）。Google 基线更贴近现有风格：指针左靠（char* p）、单行 lambda、行尾注释前两个空格。
+BasedOnStyle: Google
+Standard: c++17
+IndentWidth: 4
+ColumnLimit: 120
+PackConstructorInitializers: NextLineOnly
+AllowShortFunctionsOnASingleLine: Empty
+AllowShortLambdasOnASingleLine: All

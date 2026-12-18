@@ -1,0 +1,4 @@
+# vendored 代码（ggml / sonic）：禁用格式化与 include 排序。
+# 就近优先于仓库根的 .clang-format，防止编辑器保存或 clang-tidy 自动修复改写上游源码。
+DisableFormat: true
+SortIncludes: Never

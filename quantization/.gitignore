@@ -1,0 +1,54 @@
+# 构建产物
+build/
+build-*/
+out/
+cmake-build-*/
+
+# 编译中间文件
+*.o
+*.obj
+*.a
+*.lib
+*.so
+*.so.*
+*.dylib
+*.dll
+*.exe
+*.bin
+
+# 编译数据库（由 CMake 生成）
+compile_commands.json
+
+# ggml 子树源码保持入库，仅忽略其原位构建产物
+third_party/ggml/build/
+third_party/ggml/.cache/
+
+# 模型权重统一放仓库根 models/（体积过大，不放仓库，根 .gitignore 管控）
+
+# clangd / 语言服务器缓存
+.cache/
+.clangd/
+
+# 日志
+*.log
+logs/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# 系统文件
+.DS_Store
+Thumbs.db
+
+# Python（如后续添加脚本/工具）
+__pycache__/
+*.pyc
+.venv/
+
+third_party/ggml/examples
+
+current_task.md

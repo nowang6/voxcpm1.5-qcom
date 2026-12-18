@@ -1,0 +1,34 @@
+#!/bin/sh
+# 设备端批量推理 runner（Android mksh / POSIX）：读 eval_manifest.tsv 循环 tts-bin。
+# 断点续跑：out/<uttid>.wav 已存在则跳过。全部完成 touch ALL_DONE。
+# 由 eval/scripts/device_eval.sh push 时 sed 替换 __MODEL__ / __DIT_ENV__ /
+# __PREFILL_ENV__ / __TIMESTEPS__ 后推送到 $DEV_DIR/eval/run_eval.sh，start 以 nohup 启动。
+# 量化配置由 device_eval.sh 注入，见 device_eval.sh 头注释。
+# 注意 out/ 是设备端单一目录，切换 EVAL_LANG 前必须 FRESH=1 清空
+#（uttid 跨子集/配置可能同名，会被断点续跑误跳过）。
+DEV_DIR=/data/local/tmp/voxcpm-mp
+EV=$DEV_DIR/eval
+cd "$DEV_DIR" || exit 1
+
+while IFS="	" read -r uttid prompt_text text; do
+  [ -n "$uttid" ] || continue
+  [ -f "$EV/out/$uttid.wav" ] && continue
+  echo "[$(date '+%H:%M:%S')] $uttid 开始" >> "$EV/eval.log"
+  LD_LIBRARY_PATH=lib __DIT_ENV__ __PREFILL_ENV__ OMP_NUM_THREADS=3 taskset e0 \
+    ./bin/tts-bin \
+      --model model/__MODEL__ \
+      --tokenizer model/voxcpm-tokenizer.gguf \
+      --prompt-feat "$EV/prompt_feats/$uttid.npz" \
+      --prompt-text "$prompt_text" \
+      --text "$text" \
+      --seed 42 --timesteps __TIMESTEPS__ --cfg 2.0 --disable-time-stretch --threads 3 --backend cpu \
+      --out "$EV/out/$uttid.wav" >> "$EV/eval.log" 2>&1
+  if [ -f "$EV/out/$uttid.wav" ]; then
+    echo "[$(date '+%H:%M:%S')] $uttid 完成" >> "$EV/eval.log"
+  else
+    echo "[$(date '+%H:%M:%S')] $uttid 失败" >> "$EV/eval.log"
+  fi
+done < "$EV/eval_manifest.tsv"
+
+touch "$EV/ALL_DONE"
+echo "全部完成" >> "$EV/eval.log"

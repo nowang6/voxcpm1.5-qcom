@@ -1,0 +1,33 @@
+# clang-tidy：供编辑器（clangd）与按需检查使用，不进提交钩子（单 TU 秒级，太慢）。
+#
+# 全量首方检查（仓库根执行，约数秒）：
+#   run-clang-tidy.py -p inference/build "$PWD/inference/(src|tts|tools)/.*\.cpp$" "$PWD/inference/tts\.cpp$"
+#   run-clang-tidy.py -p quantization "$PWD/quantization/quantize\.cpp$"
+# 若构建目录开启了 OpenMP 而本机缺少 omp.h，tts_engine.cpp 会多出一条 clang-diagnostic-error，属环境问题。
+#
+# 只保留「正确性 / 性能」类且在本仓库噪声可控的检查。以下几类经全量实测噪声过大，有意关闭：
+#   - readability-identifier-naming：常量命名并存 kCamelCase / UPPER_CASE / lower_case 三种风格，
+#     另有刻意保持原名的 llama.cpp 精简移植类型，全量 895 处冲突，不适合用 lint 约束
+#   - bugprone-narrowing-conversions：命中几乎全是 size_t → double 一类无害转换
+#   - bugprone-signed-bitwise：io_utils.h 等处的位运算使用有符号整型，约 44 处，属既有写法
+#   - concurrency-mt-unsafe：getenv / strerror 等在单线程初始化路径被标记为线程不安全
+#   - performance-enum-size：只影响枚举的存储宽度
+Checks: >
+  -*,
+  bugprone-*,
+  -bugprone-easily-swappable-parameters,
+  -bugprone-narrowing-conversions,
+  -bugprone-signed-bitwise,
+  concurrency-*,
+  -concurrency-mt-unsafe,
+  modernize-loop-convert,
+  modernize-use-nullptr,
+  modernize-use-override,
+  modernize-use-using,
+  performance-*,
+  -performance-enum-size,
+  readability-container-size-empty
+# 只报告首方头文件（路径含 src/ include/ tts/ tools/）中的诊断，vendored ggml 头文件不报
+HeaderFilterRegex: '(inference|quantization)/(src|include|tts|tools)/'
+WarningsAsErrors: ''
+FormatStyle: file

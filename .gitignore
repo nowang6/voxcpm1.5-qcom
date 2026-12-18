@@ -1,0 +1,74 @@
+# ===== 模型权重与数据（体积大，不入库）=====
+# assets/mock/ 对拍数据和固定音色样本保持入库
+/models/
+/assets/weights*/
+/eval/models/
+*.gguf
+*.safetensors
+*.bin
+
+# ===== 构建产物 =====
+build/
+build-*/
+out/
+cmake-build-*/
+compile_commands.json
+
+# ===== 编译中间文件 =====
+*.o
+*.obj
+*.a
+*.lib
+*.so
+*.so.*
+*.dylib
+*.dll
+*.exe
+
+# ===== Python =====
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+*.egg-info/
+.emcache
+
+# ===== 缓存 =====
+.cache/
+.clangd/
+.ruff_cache/
+
+# ===== 日志与运行产物 =====
+*.log
+nohup.out
+logs/
+runtime/
+_fetch/
+/eval/results/
+/results/
+/inference/voxcpm-mp/
+/model-export/output_*.wav
+tts-cpu.wav
+tts_eval/
+*.tmp
+
+# ===== 本地环境配置 =====
+.env
+/inference/.debug-env
+
+# ===== IDE / 编辑器 =====
+.idea/
+.vscode/
+.claude/
+*.swp
+*.swo
+*~
+
+# ===== 系统文件 =====
+.DS_Store
+Thumbs.db
+
+# ===== 会话/任务临时文件 =====
+current_task.md
+task.md
