@@ -2,6 +2,7 @@
 # dtype/设备解析等辅助函数。
 import os
 from typing import List, Optional
+import soxr
 import torch
 import soundfile as sf
 from transformers import PreTrainedTokenizer
@@ -10,8 +11,8 @@ from transformers import PreTrainedTokenizer
 def load_audio(path: str, target_sr: int | None = None) -> tuple[torch.Tensor, int]:
     """加载音频文件为 float32 单声道张量，形状为 (channels, time)。
 
-    直接使用 soundfile 读取（torchaudio >= 2.10 把编解码工作委托给了
-    torchcodec，我们避免引入该依赖）。可选地重采样到 ``target_sr``。
+    直接使用 soundfile 读取、soxr 重采样，与 VoxCPM1.5 原仓的 ``_read_prompt``
+    一致（不引入 torchaudio / torchcodec）。可选地重采样到 ``target_sr``。
 
     Args:
         path: 音频文件路径。
@@ -25,9 +26,7 @@ def load_audio(path: str, target_sr: int | None = None) -> tuple[torch.Tensor, i
     if audio.size(0) > 1:
         audio = audio.mean(dim=0, keepdim=True)  # 多声道取平均，混合为单声道
     if target_sr is not None and sr != target_sr:
-        import torchaudio
-
-        audio = torchaudio.functional.resample(audio, sr, target_sr)  # 重采样到目标采样率
+        audio = torch.from_numpy(soxr.resample(audio[0].numpy(), sr, target_sr)).unsqueeze(0)  # 重采样到目标采样率
         sr = target_sr
     return audio, sr
 

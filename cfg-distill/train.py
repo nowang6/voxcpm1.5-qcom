@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""VoxCPM1-0.5B 全参数微调脚本。
+"""VoxCPM1.5-0.5B 全参数微调脚本。
 
 用法：
     python train.py --config conf/finetune_example.yaml
-    python train.py --pretrained_path /data/models/VoxCPM-0.5B --train_manifest data/train.jsonl ...
+    python train.py --pretrained_path /data/models/VoxCPM1.5 --train_manifest data/train.jsonl ...
 
 任何命令行参数都会覆盖 YAML 配置文件中的同名配置项。
 
@@ -49,13 +49,13 @@ def parse_args():
         argparse.Namespace: 训练所需的全部超参（data / 优化器 / 日志与保存三组）。
         未显式传入的参数值为 None，由 load_config 用默认值或 YAML 配置补齐。
     """
-    parser = argparse.ArgumentParser(description="VoxCPM1-0.5B full-parameter fine-tuning")
+    parser = argparse.ArgumentParser(description="VoxCPM1.5-0.5B full-parameter fine-tuning")
     parser.add_argument("--config", type=str, default="", help="YAML config file; CLI args override it")
     # data
     parser.add_argument("--pretrained_path", type=str, default=None)
     parser.add_argument("--train_manifest", type=str, default=None)
     parser.add_argument("--val_manifest", type=str, default=None)
-    parser.add_argument("--sample_rate", type=int, default=None, help="Must match the AudioVAE encoder rate (16000)")
+    parser.add_argument("--sample_rate", type=int, default=None, help="Must match the AudioVAE encoder rate (44100)")
     parser.add_argument("--max_batch_tokens", type=int, default=None,
                         help="If >0, drop samples longer than max_batch_tokens / batch_size to avoid OOM")
     # optimization
@@ -100,7 +100,7 @@ def load_config(args) -> dict:
         "pretrained_path": "",
         "train_manifest": "",
         "val_manifest": "",
-        "sample_rate": 16_000,
+        "sample_rate": 44_100,
         "max_batch_tokens": 0,
         "batch_size": 4,
         "grad_accum_steps": 1,

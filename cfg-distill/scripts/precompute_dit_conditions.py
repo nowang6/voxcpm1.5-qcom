@@ -7,8 +7,14 @@ packed sequences are then [103, ref, 104, text, 101, target, 102] with loss
 mask = target only. Patches whose loss mask is all zero (the ref segment)
 are NOT stored -- training only samples loss-carrying patches.
 
+Tensor shapes in ``__meta__.json`` are derived from the teacher config:
+``mu (dit_hidden,)``, ``x1`` / ``cond`` ``(feat_dim, patch_size)``, ``mask (1, patch_size)``
+(VoxCPM1.5-0.5B: 1024 / (64, 4) / (1, 4)). Input wav must already be at the
+AudioVAE sample rate (44.1 kHz for VoxCPM1.5) -- nothing is resampled here,
+a mismatch raises instead of silently producing wrong conditions.
+
 Output: <out_dir>/part_00 (block-packed LMDB, one key per 1024-patch block) + __meta__.json.
-Resume: scans the largest written block and continues from its end.
+Resume: estimates complete rows from committed patches and may replay some rows.
 """
 import argparse
 import json
@@ -33,11 +39,29 @@ def pack_block(patches):
     return b"".join(out)
 
 
+def resume_prefix(rows, start_patch, vae_fps, patch_size):
+    # 只写目标段。清单时长四舍五入到毫秒，按舍入区间上界估算。
+    # 宁可高估而重复，也不能低估而跳过尚未写完的行。
+    cum = 0
+    for i, row in enumerate(rows):
+        duration = float(row.get("duration", 0.0))
+        if not math.isfinite(duration) or duration <= 0:
+            return i, cum
+        need = math.ceil((duration + 0.0005) * vae_fps / patch_size)
+        if cum + need > start_patch:
+            return i, cum
+        cum += need
+    return len(rows), cum
+
+
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("--pretrained_path", default="/data/models/VoxCPM-0.5B")
-    p.add_argument("--manifest", default="tts-data/processed/manifests/train.jsonl")
-    p.add_argument("--out_dir", default="cfg-distill-precompute-data")
+    p.add_argument("--pretrained_path", default="/data/models/VoxCPM1.5")
+    p.add_argument(
+        "--manifest",
+        default="/data/datasets/cfg-distill/voxcpm1.5/processed-full-44k/manifests/train.jsonl",
+    )
+    p.add_argument("--out_dir", required=True, help="LMDB 输出目录（建议放 /data，全集约 130 GB）")
     p.add_argument("--batch_size", type=int, default=8)
     p.add_argument("--num_workers", type=int, default=8)
     p.add_argument("--block", type=int, default=1024)
@@ -59,6 +83,17 @@ def main():
     model = model.to(model.device)
     model.config.dtype = args.dtype
 
+    patch_size = model.patch_size
+    feat_dim = model.config.feat_dim
+    dit_hidden = model.config.dit_config.hidden_dim
+    vae_sr = model.audio_vae.sample_rate
+    vae_fps = model.audio_vae.sample_rate / model.audio_vae.hop_length  # 隐变量帧率（VoxCPM1.5 与 0.5B 均为 25 Hz）
+    print(
+        f"teacher: patch_size={patch_size} feat_dim={feat_dim} dit_hidden={dit_hidden} "
+        f"vae_sample_rate={vae_sr} vae_fps={vae_fps}",
+        flush=True,
+    )
+
     rows = []
     with open(args.manifest, encoding="utf-8") as f:
         for i, line in enumerate(f):
@@ -67,6 +102,14 @@ def main():
             rows.append(json.loads(line))
     rows.sort(key=lambda r: float(r.get("duration", 0.0)))
     print(f"manifest rows: {len(rows)} (with ref: {sum(1 for r in rows if r.get('ref_audio'))})", flush=True)
+
+    def _read_wav(path):
+        # 预计算不重采样：wav 必须已是 AudioVAE 采样率（由 prepare_tts_data.py 保证），
+        # 否则 AudioVAE.encode 的断言形同虚设（packer 传入的就是 vae.sample_rate），会静默产出错误条件
+        wav, sr = sf.read(path, dtype="float32")
+        if sr != vae_sr:
+            raise ValueError(f"{path}: {sr} Hz != AudioVAE {vae_sr} Hz, rerun scripts/prepare_tts_data.py")
+        return wav, sr
 
     class _LazyWavDataset(torch.utils.data.Dataset):
         def __init__(self, rows, tokenizer):
@@ -78,7 +121,7 @@ def main():
 
         def __getitem__(self, idx):
             r = self.rows[idx]
-            wav, sr = sf.read(r["audio"], dtype="float32")
+            wav, sr = _read_wav(r["audio"])
             sample = {
                 "text_ids": self.text_ids[idx],
                 "audio_array": wav,
@@ -88,7 +131,7 @@ def main():
                 "ref_audio_array": HFVoxCPMDataset._SENTINEL,
             }
             if r.get("ref_audio"):
-                rwav, rsr = sf.read(r["ref_audio"], dtype="float32")
+                rwav, rsr = _read_wav(r["ref_audio"])
                 if rwav.ndim > 1:
                     rwav = rwav.mean(axis=1)
                 sample["ref_audio_array"] = rwav
@@ -118,26 +161,30 @@ def main():
                 start_patch = (int(k[4:12]) + 1) * block
     if start_patch:
         print(f"resuming from patch {start_patch}", flush=True)
-    # rows sorted by duration; skip by cumulative patch count
-    cum = 0
-    skipped_rows = 0
-    for r in rows:
-        need = math.ceil(max(float(r.get("duration", 0.0)), 1e-6) * 25)
-        if cum + need > start_patch:
-            break
-        cum += need
-        skipped_rows += 1
+    skipped_rows, cum = resume_prefix(rows, start_patch, vae_fps, patch_size)
     if skipped_rows:
         rows = rows[skipped_rows:]
         print(f"skipped {skipped_rows} rows (~{cum} patches)", flush=True)
 
+    shapes = {
+        "mu": [dit_hidden],
+        "x1": [feat_dim, patch_size],
+        "cond": [feat_dim, patch_size],
+        "mask": [1, patch_size],
+    }
     with open(out_dir / "__meta__.json", "w") as f:
         json.dump({
             "total_patches": None,  # filled on completion
             "block": block,
-            "dtype": "bfloat16",
-            "shapes": {"mu": [1024], "x1": [64, 2], "cond": [64, 2], "mask": [1, 2]},
-            "layout": "[mu(P,1024) | x1(P,64,2) | cond(P,64,2) | mask(P,1,2)] bf16 raw bytes",
+            "dtype": "bfloat16",  # 块内存储精度（pack_block 固定 bf16，与 --dtype 的计算精度无关）
+            "shapes": shapes,
+            "layout": (
+                f"[mu(P,{dit_hidden}) | x1(P,{feat_dim},{patch_size}) | "
+                f"cond(P,{feat_dim},{patch_size}) | mask(P,1,{patch_size})] bf16 raw bytes"
+            ),
+            "patch_size": patch_size,
+            "sample_rate": vae_sr,
+            "pretrained_path": args.pretrained_path,
             "source_manifest": args.manifest,
         }, f, indent=2)
 
@@ -173,7 +220,8 @@ def main():
             txn.put(f"blk_{gb:08d}_n".encode(), str(len(take)).encode())
             gb += 1
             n_blocks += 1
-            if n_blocks % commit_every == 0:
+            # 末尾不足一块时与 __done__ 一起提交，续跑时才能按整块计数。
+            if n_blocks % commit_every == 0 and not force:
                 txn.commit()
                 txn = env.begin(write=True)
 

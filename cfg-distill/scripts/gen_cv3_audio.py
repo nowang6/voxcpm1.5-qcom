@@ -7,11 +7,11 @@ eval_all.sh;差异仅在生成端使用本仓库 API(VoxCPMTTS),并支持蒸馏�
 
 示例:
   # 基线
-  python scripts/gen_cv3_audio.py --model /data/models/VoxCPM-0.5B \
+  python scripts/gen_cv3_audio.py --model /data/models/VoxCPM1.5 \
       --cv3-root ~/code/CV3-Eval --out-root <decode-root>/baseline
   # 蒸馏
-  python scripts/gen_cv3_audio.py --model /data/models/VoxCPM-0.5B \
-      --dit-weights /data/models/voxcpm1-0.5b-distill/cfg/final/model.safetensors \
+  python scripts/gen_cv3_audio.py --model /data/models/VoxCPM1.5 \
+      --dit-weights /data/models/voxcpm1.5-0.5b-distill/k12_single_v1/final/model.safetensors \
       --cv3-root ~/code/CV3-Eval --out-root <decode-root>/distill
 
 支持断点续跑:已存在的 wav 会跳过。
@@ -39,7 +39,7 @@ def load_scp(path: Path):
 
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("--model", default="/data/models/VoxCPM-0.5B")
+    p.add_argument("--model", default="/data/models/VoxCPM1.5")
     p.add_argument("--cv3-root", required=True, help="CV3-Eval 仓库根目录")
     p.add_argument("--out-root", required=True, help="生成音频输出根目录")
     p.add_argument("--langs", nargs="+", default=ALL_LANGS)

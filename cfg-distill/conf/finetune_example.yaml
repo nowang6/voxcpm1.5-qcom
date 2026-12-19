@@ -1,12 +1,12 @@
-# VoxCPM1-0.5B 全参数微调配置示例
+# VoxCPM1.5-0.5B 全参数微调配置示例
 # 运行: python train.py --config conf/finetune_example.yaml
 # CLI 参数会覆盖这里的同名配置, 例如: python train.py --config conf/finetune_example.yaml --num_iters 100
 
-pretrained_path: /data/models/VoxCPM-0.5B
+pretrained_path: /data/models/VoxCPM1.5
 train_manifest: data/train.jsonl     # jsonl, 每行 {"text": "...", "audio": "/abs/path.wav"}
 val_manifest: ""                     # 留空则不验证
 
-sample_rate: 16000                   # 必须等于 AudioVAE 编码器采样率 (16000)
+sample_rate: 44100                   # 必须等于 AudioVAE 编码器采样率 (44100)
 
 batch_size: 4
 grad_accum_steps: 1                  # >1 可在不增加显存的情况下放大有效 batch

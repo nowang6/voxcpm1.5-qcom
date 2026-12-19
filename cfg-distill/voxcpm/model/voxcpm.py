@@ -1,11 +1,11 @@
 """
-VoxCPM1 (0.5B)：免分词器（Tokenizer-free）的语音生成模型。
+VoxCPM1.5 (0.5B)：免分词器（Tokenizer-free）的语音生成模型。
 
 本文件只包含核心模型类（结构搭建、训练前向、编译优化与加载入口）；
 配置定义在 config.py，生成/推理逻辑在 generation.py（Mixin），
 权重加载在 loader.py。
 
-从 OpenBMB/VoxCPM 抽取而来，仅保留单一架构（voxcpm v1 / VoxCPM-0.5B）
+从 OpenBMB/VoxCPM 抽取而来，仅保留单一架构（voxcpm / VoxCPM1.5-0.5B）
 且不含 LoRA：只支持全参数微调。
 """
 
@@ -33,7 +33,7 @@ from .utils import (
 
 
 class VoxCPMModel(VoxCPMGenerationMixin, nn.Module):
-    """VoxCPM1 (0.5B) 核心模型：文本-语义 LM + 残差声学 LM + 局部编码器 + 局部 DiT 流匹配解码器。
+    """VoxCPM1.5 (0.5B) 核心模型：文本-语义 LM + 残差声学 LM + 局部编码器 + 局部 DiT 流匹配解码器。
 
     生成与推理相关方法见 VoxCPMGenerationMixin（generation.py）。
     """
@@ -141,7 +141,7 @@ class VoxCPMModel(VoxCPMGenerationMixin, nn.Module):
         # 音频 VAE：编码器把波形压成隐变量，解码器把隐变量还原为波形
         self.audio_vae = audio_vae
         self.chunk_size = audio_vae.chunk_size  # VAE 每次解码的 chunk 大小（patch 数）
-        self.sample_rate = audio_vae.sample_rate  # VAE 采样率（16000 Hz）
+        self.sample_rate = audio_vae.sample_rate  # VAE 采样率（VoxCPM1.5 为 44100 Hz）
 
     def optimize(self, disable: bool = False):
         """使用 torch.compile 编译热点子模块以加速推理。

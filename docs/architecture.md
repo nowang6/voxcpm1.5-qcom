@@ -1,7 +1,7 @@
 # VoxCPM1.5-QNN 架构与设计决策
 
 VoxCPM1.5 在 Linux x86_64 主机上导出、量化和验证，在高通 ARM64 设备上用三个 CPU 核合成语音。
-VoxCPM1.5 目前只有官方权重，DiT 按有条件、无条件两路计算 CFG。**CFG 蒸馏版 DiT** 只在 VoxCPM-0.5B 上部署过，见[蒸馏](../cfg-distill/README.md)。
+VoxCPM1.5 目前只有官方权重，DiT 按有条件、无条件两路计算 CFG。**CFG 蒸馏版 DiT** 只在 VoxCPM-0.5B 上部署过；[蒸馏](../cfg-distill/README.md)代码已迁移到 VoxCPM1.5，首个学生权重已训出，待评测与下游适配。
 唯一合成入口 `tts-bin` 接收目标文本、参考音色特征和转写，输出 44.1 kHz PCM16 WAV。
 
 **代码仍按 VoxCPM-0.5B 实现。** 本文的层数、张量数和生成流程按 VoxCPM1.5 的配置与权重描述；标注"VoxCPM-0.5B"的表格、门槛和实测记录是旧模型的校准依据，替换前继续有效。两版差异和改动清单见[迁移说明](migration-voxcpm1.5.md)。
@@ -29,7 +29,7 @@ VoxCPM1.5 目前只有官方权重，DiT 按有条件、无条件两路计算 CF
 三者通过 GGUF 交换模型和分词器，通过 `assets/mock/` 共享对拍数据。
 量化使用 ggml 0.9.7，推理使用 ggml 0.22.0。两份源码禁止互换或单向同步，Q4_0 和 Q8_0 核心算法须逐字节一致（D2）。
 
-[蒸馏](../cfg-distill/README.md)只为 VoxCPM-0.5B 提供学生 DiT 权重，VoxCPM1.5 尚未蒸馏。[评测](../eval/README.md)在主机上用 `eval_all.sh` 对设备输出计算 CER/WER、SIM 和 DNSMOS。
+[蒸馏](../cfg-distill/README.md)已面向 VoxCPM1.5 重训学生 DiT（首个权重待评测），目前可部署的学生权重仍只有 VoxCPM-0.5B 版。[评测](../eval/README.md)在主机上用 `eval_all.sh` 对设备输出计算 CER/WER、SIM 和 DNSMOS。
 两者都不参与设备上的推理循环。
 
 ## 2. 产物契约

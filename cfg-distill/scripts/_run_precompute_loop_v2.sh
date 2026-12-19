@@ -40,7 +40,7 @@ while true; do
     fi
     echo "[$(date)] starting precompute attempt... (OUT=$OUT GPU=$GPU)" | tee -a "$LOG"
     python scripts/precompute_dit_conditions.py \
-        --pretrained_path "${VOXCPM_MODEL_DIR:-/data/models/VoxCPM-0.5B}" \
+        --pretrained_path "${VOXCPM_MODEL_DIR:-/data/models/VoxCPM1.5}" \
         --manifest "$MANIFEST" \
         --out_dir "$OUT" \
         --batch_size 8 --num_workers 8 >> "$LOG" 2>&1

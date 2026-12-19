@@ -1,10 +1,10 @@
 """
-VoxCPM1 (0.5B) 的生成与推理逻辑（VoxCPMGenerationMixin）。
+VoxCPM1.5 (0.5B) 的生成与推理逻辑（VoxCPMGenerationMixin）。
 
 包含：提示缓存构建/合并、输入序列拼装、坏例重试、以及逐 patch 的
 自回归推理循环。宿主类为 voxcpm.model.voxcpm.VoxCPMModel。
 
-从 OpenBMB/VoxCPM 抽取而来，仅保留单一架构（voxcpm v1 / VoxCPM-0.5B）。
+从 OpenBMB/VoxCPM 抽取而来，仅保留单一架构（voxcpm / VoxCPM1.5-0.5B）。
 """
 
 import sys

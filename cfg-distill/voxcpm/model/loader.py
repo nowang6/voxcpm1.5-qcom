@@ -1,7 +1,7 @@
 """
-VoxCPM1 (0.5B) 模型加载：从本地目录读取配置、分词器与权重。
+VoxCPM1.5 (0.5B) 模型加载：从本地目录读取配置、分词器与权重。
 
-从 OpenBMB/VoxCPM 抽取而来，仅保留单一架构（voxcpm v1 / VoxCPM-0.5B）。
+从 OpenBMB/VoxCPM 抽取而来，仅保留单一架构（voxcpm / VoxCPM1.5-0.5B）。
 """
 
 import os
@@ -70,9 +70,8 @@ def load_from_local(
         config = VoxCPMConfig.model_validate_json(_cfg_f.read())
     tokenizer = LlamaTokenizerFast.from_pretrained(path)
 
-    # AudioVAE：按配置构建并加载权重（优先 safetensors，回退 .pth）
-    audio_vae_config = getattr(config, "audio_vae_config", None)
-    audio_vae = AudioVAE(config=audio_vae_config) if audio_vae_config else AudioVAE()
+    # AudioVAE：按配置构建并加载权重（优先 safetensors，回退 .pth）；audio_vae_config 为必填项
+    audio_vae = AudioVAE(config=config.audio_vae_config)
     vae_state_dict = _load_checkpoint_state(
         os.path.join(path, "audiovae.safetensors"),
         os.path.join(path, "audiovae.pth"),

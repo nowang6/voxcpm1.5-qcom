@@ -3,6 +3,7 @@
 /models/
 /assets/weights*/
 /eval/models/
+/k12_tts_out/
 *.gguf
 *.safetensors
 *.bin

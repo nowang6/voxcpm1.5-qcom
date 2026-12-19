@@ -1,29 +1,30 @@
 [project]
-name = "fg-distill"
+name = "cfg-distill"
 version = "0.1.0"
-description = ""
+description = "VoxCPM1.5-0.5B LocDiT CFG 蒸馏：条件预计算、学生训练与推理对比"
 readme = "README.md"
 requires-python = ">=3.12"
+# torch / transformers 等版本与原仓 ~/code/voxcpm1.5-0.5b 的 uv.lock 一致，
+# 保证 vendored 参考实现（local_dit.py / minicpm4）与原仓数值行为相同。
 dependencies = [
-    "einops>=0.8.0",
+    "einops>=0.8.2",
     "huggingface-hub>=1.0.0",
     "inflect>=7.0.0",
     "datasets>=4.0.0",
-    "numpy>=2.0.0",
-    "pydantic>=2.0.0",
+    "numpy>=2.5.5",
+    "pydantic>=2.14.4",
     "pyyaml>=6.0.3",
     "regex>=2024.0.0",
-    "safetensors>=0.5.0",
+    "safetensors>=0.8.0",
     "sentencepiece>=0.2.1",
-    "soundfile>=0.13.0",
+    "soundfile>=0.14.0",
     "tensorboardX>=2.6.0",
-    "torch>=2.10.0,<2.11.0",
-    "torchaudio>=2.10.0,<2.11.0",
-    "tqdm>=4.67.3",
-    "transformers>=5.3.0",
+    "torch>=2.15.0",
+    "tqdm>=4.70.1",
+    "transformers>=5.27.1",
     "wetext>=0.1.0",
     "lmdb>=2.3.0",
-    "soxr>=1.1.0",
+    "soxr>=1.2.0",
 ]
 
 [dependency-groups]

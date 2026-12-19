@@ -4,7 +4,7 @@
 
 模型导出和量化在 Linux x86_64 主机上完成。端侧推理使用 C++ 和 ggml，目前支持 SM6650（Android）和 QCS8550（Ubuntu）。
 
-> **迁移状态**：文档已按 VoxCPM1.5 更新，代码仍按 VoxCPM-0.5B 实现。下面的命令在完成[迁移说明](docs/migration-voxcpm1.5.md)第 3 节的改动并通过第 4 节的验收前无法运行。
+> **迁移状态**：文档已按 VoxCPM1.5 更新，代码仍按 VoxCPM-0.5B 实现；`cfg-distill/` 除外，其代码已按 VoxCPM1.5 迁移并在训练。下面的命令在完成[迁移说明](docs/migration-voxcpm1.5.md)第 3 节的改动并通过第 4 节的验收前无法运行。
 
 ## 仓库结构
 
@@ -13,7 +13,7 @@
 | [`model-export/`](model-export/README.md) | 导出 GGUF 模型和分词器，校验模型输出 |
 | [`quantization/`](quantization/README.md) | 量化模型并检查精度 |
 | [`inference/`](inference/README.md) | 在设备上合成语音 |
-| [`cfg-distill/`](cfg-distill/README.md) | 训练蒸馏模型，减少 DiT 计算量。现有权重只适用于 VoxCPM-0.5B |
+| [`cfg-distill/`](cfg-distill/README.md) | 训练 VoxCPM1.5 蒸馏 DiT，减少 DiT 计算量。代码已迁移，首个学生权重（K12 教材 TTS 数据）已训出待评测；现有 0.5B 学生权重不可复用 |
 | [`eval/`](eval/README.md) | 评测朗读准确性、音色相似度和音质 |
 | `assets/` | 存放参考音频、测试数据和中间权重 |
 | `models/` | 存放模型和分词器的 GGUF 文件 |
@@ -21,7 +21,7 @@
 
 ## 从模型导出到端侧合成
 
-以下示例使用 VoxCPM1.5 官方权重。VoxCPM1.5 没有蒸馏 DiT，[蒸馏链路](cfg-distill/README.md)只适用于 VoxCPM-0.5B。每一步都从仓库根目录执行。
+以下示例使用 VoxCPM1.5 官方权重。VoxCPM1.5 的蒸馏 DiT 已训出首个权重但尚未接入下游，[蒸馏链路](cfg-distill/README.md)面向 VoxCPM1.5；导出示例使用官方权重。每一步都从仓库根目录执行。
 
 ### 1. 导出模型和分词器
 

@@ -1,4 +1,4 @@
-"""VoxCPM1-0.5B 全参数微调的训练工具集。"""
+"""VoxCPM1.5-0.5B 全参数微调与蒸馏数据准备的训练工具集。"""
 
 from .accelerator import Accelerator
 from .tracker import TrainingTracker

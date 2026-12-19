@@ -3,13 +3,17 @@
 
 只训练 DiT 估计器（及其 cfg 嵌入）；VoxCPMModel 的其余部分完全不参与训练。
 教师 = 原始权重的独立冻结副本（target 静止），学生 = 全网络 + 零初始化 cfg_mlp，
-单前向回归教师的 CFG-Zero* 组合速度场。详见 cfg_distill.md 与方案文档。
+单前向回归教师的 CFG-Zero* 组合速度场。详见 README.md。
+
+学生结构（层数、patch、特征维）全部取自 ``--pretrained_path/config.json``，
+LMDB 张量形状取自 ``--lmdb_dir/__meta__.json``：VoxCPM1.5-0.5B 为 8 层 DiT、
+patch 4、``x1``/``cond`` (64, 4)。
 
 用法:
-  python scripts/train_voxcpm_distill.py \
-      --lmdb_dir cfg-distill-precompute-data \
-      --w 2.0 --batch_size 256 --num_iters 20000 \
-      --save_path /data/models/voxcpm1-0.5b-distill/cfg
+  PYTHONPATH=. python scripts/train_voxcpm_distill.py \
+      --lmdb_dir /data/datasets/cfg-distill/voxcpm1.5/lmdb-v2-full \
+      --w 2.0 --batch_size 256 --num_iters <2 epoch 的步数> \
+      --save_path /data/models/voxcpm1.5-0.5b-distill/k12_single_v1
 """
 import argparse
 import json
@@ -255,8 +259,8 @@ def save_latest(student, opt, sched, step, path: Path):
 # ------------------------------------------------------------------ #
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("--pretrained_path", default="/data/models/VoxCPM-0.5B")
-    p.add_argument("--lmdb_dir", default="cfg-distill-precompute-data")
+    p.add_argument("--pretrained_path", default="/data/models/VoxCPM1.5")
+    p.add_argument("--lmdb_dir", default="/data/datasets/cfg-distill/voxcpm1.5/lmdb-v2-full")
     p.add_argument("--w", type=float, default=2.0, help="蒸馏目标使用的 CFG 引导强度（=推理时 cfg_value）")
     p.add_argument("--init_dit", default="", help="可选的 DiT checkpoint（如上一轮蒸馏产物），默认取预训练权重")
     p.add_argument("--batch_size", type=int, default=256)
@@ -281,7 +285,7 @@ def main():
     p.add_argument("--max_grad_norm", type=float, default=1.0)
     p.add_argument("--dtype", default="bfloat16", choices=["bfloat16", "float32"])
     p.add_argument("--seed", type=int, default=42)
-    p.add_argument("--save_path", default="/data/models/voxcpm1-0.5b-distill/cfg")
+    p.add_argument("--save_path", default="/data/models/voxcpm1.5-0.5b-distill/k12_single_v1")
     args = p.parse_args()
 
     torch.manual_seed(args.seed)
@@ -316,7 +320,7 @@ def main():
         raise FileNotFoundError(f"{args.lmdb_dir} 不是 v2 块打包格式（缺 __meta__.json）")
     ds = BlockConditionDataset(args.lmdb_dir)
     sampler = BlockShuffleSampler(ds.cum, args.seed)
-    print(f"dataset v2: {len(ds)} patches, {ds.n_blocks} blocks", file=sys.stderr)
+    print(f"dataset v2: {len(ds)} patches, {ds.n_blocks} blocks, shapes={ds.shapes}", file=sys.stderr)
     loader = DataLoader(
         ds,
         batch_size=args.batch_size,
@@ -333,8 +337,10 @@ def main():
     # 主干从教师初始化、只需小步微调；零初始化的 cfg 嵌入需要快得多 的学习率。
     # 冻结教师副本 + 学生全网络：回归目标静止，学生全容量（两个历史问题一次
     # 解决：共享权重的自蒸馏目标随更新移动会发散；cfg-only 又欠拟合）。
-    cfg_params = [pm for nm, pm in student.named_parameters() if "cfg_mlp" in nm]
-    base_params = [pm for nm, pm in student.named_parameters() if "cfg_mlp" not in nm]
+    # 按 requires_grad 过滤：teacher_estimator 挂到 student 上后也会出现在 named_parameters()
+    # 里（已冻结），不应进入优化器参数组。
+    cfg_params = [pm for nm, pm in student.named_parameters() if "cfg_mlp" in nm and pm.requires_grad]
+    base_params = [pm for nm, pm in student.named_parameters() if "cfg_mlp" not in nm and pm.requires_grad]
     assert cfg_params, "cfg_mlp params not found -- is init_cfg_embedding_zero() called?"
     if args.train_cfg_only:
         for pm in base_params:

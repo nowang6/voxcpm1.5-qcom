@@ -8,7 +8,7 @@ from voxcpm import VoxCPMTTS
 
 # 加载模型
 model = VoxCPMTTS(
-    voxcpm_model_path="/data/models/VoxCPM-0.5B",
+    voxcpm_model_path="/data/models/VoxCPM1.5",
     optimize=False,
 )
 
@@ -44,9 +44,10 @@ total_time = time.time() - start_time
 full_wav = np.concatenate(all_chunks)
 
 print(f"生成完成，共 {chunk_count} 个片段，总耗时 {total_time:.2f}s")
-print(f"音频总长度: {len(full_wav)} 采样点，采样率 16000Hz，时长约 {len(full_wav)/16000:.1f}s")
+sr = model.tts_model.sample_rate
+print(f"音频总长度: {len(full_wav)} 采样点，采样率 {sr}Hz，时长约 {len(full_wav)/sr:.1f}s")
 
 # 可选：保存到文件
 output_path = "output_streaming.wav"
-sf.write(output_path, full_wav, 16000)
+sf.write(output_path, full_wav, sr)
 print(f"已保存至 {output_path}")

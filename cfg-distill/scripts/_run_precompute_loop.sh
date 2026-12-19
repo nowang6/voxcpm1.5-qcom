@@ -8,14 +8,15 @@ cd "$(dirname "$0")/.." || exit 1
 source .venv/bin/activate
 export PYTHONPATH=. CUDA_VISIBLE_DEVICES=0
 
-OUT=cfg-distill-precompute-data
+OUT=/data/datasets/cfg-distill/voxcpm1.5/lmdb-v2-full
+MANIFEST=/data/datasets/cfg-distill/voxcpm1.5/processed-full-44k/manifests/train.jsonl
 LOG=/tmp/precompute_full.log
 
 check_done() {
     python - <<'PY' 2>/dev/null
 import lmdb, sys
 try:
-    env = lmdb.open(f'{__import__("os").environ.get("OUT","cfg-distill-precompute-data")}/part_00',
+    env = lmdb.open(f'{__import__("os").environ["OUT"]}/part_00',
                     readonly=True, lock=False, max_dbs=1)
     sys.stdout.write('1' if env.begin().get(b'__done__') else '0')
     env.close()
@@ -32,8 +33,8 @@ while true; do
     fi
     echo "[$(date)] starting precompute attempt..." | tee -a "$LOG"
     python scripts/precompute_dit_conditions.py \
-        --pretrained_path "${VOXCPM_MODEL_DIR:-/data/models/VoxCPM-0.5B}" \
-        --manifest tts-data/processed/manifests/train.jsonl \
+        --pretrained_path "${VOXCPM_MODEL_DIR:-/data/models/VoxCPM1.5}" \
+        --manifest "$MANIFEST" \
         --out_dir "$OUT" \
         --batch_size 8 --num_workers 8 >> "$LOG" 2>&1
     rc=$?

@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""VoxCPM1-0.5B 推理脚本。
+"""VoxCPM1.5-0.5B 推理脚本。
 
 示例：
     # 零样本语音合成（zero-shot TTS）
-    python infer.py --model_path /data/models/VoxCPM-0.5B \
+    python infer.py --model_path /data/models/VoxCPM1.5 \
         --text "你好，欢迎使用 VoxCPM 语音合成模型。" --output output.wav
 
     # 使用提示（音频）进行声音克隆
@@ -21,8 +21,8 @@ from voxcpm import VoxCPMTTS
 
 def main():
     """推理入口：解析命令行参数，加载模型，合成音频并写出 wav 文件。"""
-    parser = argparse.ArgumentParser(description="VoxCPM1-0.5B inference")
-    parser.add_argument("--model_path", type=str, default="/data/models/VoxCPM-0.5B",
+    parser = argparse.ArgumentParser(description="VoxCPM1.5-0.5B inference")
+    parser.add_argument("--model_path", type=str, default="/data/models/VoxCPM1.5",
                         help="Model dir (pretrained or finetuned checkpoint folder)")
     parser.add_argument("--text", type=str, required=True, help="Text to synthesize")
     parser.add_argument("--prompt_wav", type=str, default=None, help="Prompt audio for voice cloning")
@@ -59,7 +59,7 @@ def main():
         seed=args.seed,
     )
 
-    # 以模型原生采样率（16 kHz）写出 wav 文件
+    # 以模型原生采样率（VoxCPM1.5 为 44.1 kHz）写出 wav 文件
     sf.write(args.output, wav, voxcpm.tts_model.sample_rate)
     duration = len(wav) / voxcpm.tts_model.sample_rate  # 音频时长（秒）
     print(f"Saved {args.output} ({duration:.2f}s, {voxcpm.tts_model.sample_rate} Hz)")

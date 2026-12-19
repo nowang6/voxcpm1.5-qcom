@@ -23,7 +23,7 @@ def load_audio_text_datasets(
     val_manifest: str = "",
     text_column: str = DEFAULT_TEXT_COLUMN,
     audio_column: str = DEFAULT_AUDIO_COLUMN,
-    sample_rate: int = 16_000,
+    sample_rate: int = 44_100,
     num_proc: int = 1,
 ) -> Tuple[Dataset, Optional[Dataset]]:
     """加载包含 ``text`` 与 ``audio``（音频文件路径）两列的训练/验证 jsonl 清单文件。
@@ -69,7 +69,7 @@ def load_audio_text_datasets(
 def compute_sample_lengths(
     ds: Dataset,
     audio_vae_fps: float = 25,
-    patch_size: int = 2,
+    patch_size: int = 4,
 ) -> List[int]:
     """
     预估每个样本经过 packer 之后的大致序列长度（text+audio），用于过滤超长样本。
@@ -109,7 +109,7 @@ class HFVoxCPMDataset(TorchDataset):
     # 无参考音频样本的占位值：collate 后为 [-100]，packer unpad 后为空即视为无 ref
     _SENTINEL = [-100.0]
 
-    def __init__(self, dataset: Dataset, sample_rate: int = 16_000):
+    def __init__(self, dataset: Dataset, sample_rate: int = 44_100):
         self.dataset = dataset
         self.sample_rate = sample_rate
 
@@ -235,7 +235,7 @@ def build_dataloader(
     accelerator,
     batch_size: int,
     num_workers: int,
-    sample_rate: int = 16_000,
+    sample_rate: int = 44_100,
     drop_last: bool = False,
 ) -> torch.utils.data.DataLoader:
     """构建训练用数据加载器。

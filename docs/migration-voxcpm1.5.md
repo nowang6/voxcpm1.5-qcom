@@ -23,7 +23,7 @@
 | `max_length` | 4096 | 8192 |
 | BaseLM、FSQ、RoPE | 24 层、hidden 1024、16/2 头、词表 73448 | 完全相同 |
 | 分词器 | `tokenizer.json` 等 | 与旧版逐字节相同 |
-| CFG 蒸馏 DiT | `voxcpm1-0.5b-cfg-distill` 140k 在役 | 无。旧学生是 4 层、patch 2，与 1.5 结构不兼容 |
+| CFG 蒸馏 DiT | `voxcpm1-0.5b-cfg-distill` 140k 在役 | 重训中：cfg-distill 代码已按 1.5 迁移，首个学生 `k12_single_v1`（K12 教材 TTS 数据）已训出，待评测。旧学生是 4 层、patch 2，与 1.5 结构不兼容 |
 | 提示音频处理 | ZipEnhancer 降噪，torchaudio 重采样，可选文本规整 | soundfile 读取，soxr 重采样，不降噪、不规整 |
 | 原仓与 model-export 环境 | torch 2.10.0+cu128，transformers 5.17.0 | torch 2.15.0+cu132，transformers 5.27.1（原仓 `uv.lock`） |
 
@@ -92,7 +92,21 @@
 
 ### 3.5 cfg-distill
 
-现有的 vendored 代码、v2 LMDB（`x1`、`cond` 为 `(64,2)`）和 140k 学生权重都只对应 VoxCPM-0.5B。为 VoxCPM1.5 蒸馏须：换成 1.5 代码和 `/data/models/VoxCPM1.5` 教师，条件张量改为 `(64,4)`，学生改为 8 层，重新预计算并训练，重新记录首步 loss 基准。约束（教师冻结、`cfg_mlp` 零初始化、`distill_use_dt=False`、`t_sampling uniform`、`cfg_lr_mult 10`、`cfg_value` = 训练 `w`）不变。
+**代码迁移已完成（2026-12-19），冒烟通过，首个学生权重 `k12_single_v1` 已用 K12 教材 TTS 数据训出（验证 loss 0.0226，待 ASR 评测）。** 现有 vendored 代码只改配置默认值（8 层、patch 4、`max_length` 8192、AudioVAE 1.5 参数）和脚本里的路径、采样率、形状，蒸馏补丁（`cfg_mlp`、`compute_cfg_distill_loss`、`distill_solver`、`compute_dit_conditions`）与 DiT 代码原样保留——它们与原仓只差蒸馏补丁，数学不随模型规模变化。预计算新增输入采样率硬校验，`prepare_tts_data.py` 新增 `--subset_manifest` 子集模式，`build_k12_manifest.py` 从 K12 TTS 输出生成清单。依赖版本对齐原仓 `uv.lock`（torch 2.15.0、transformers 5.27.1），去掉 torchaudio 改用 soxr。
+
+旧的 140k 学生权重（4 层、patch 2）和 `/data/datasets/cfg-distill/train*` 的 v2 LMDB（`x1`、`cond` 为 `(64,2)`）只对应 VoxCPM-0.5B，不能复用。1.5 的数据、LMDB 与产物路径：`/data/datasets/cfg-distill/voxcpm1.5/{processed-*,lmdb-v2-*}`、`/data/models/voxcpm1.5-0.5b-distill/`。约束（教师冻结、`cfg_mlp` 零初始化、`distill_use_dt=False`、`t_sampling uniform`、`cfg_lr_mult 10`、`cfg_value` = 训练 `w`）不变；首步 loss 基准、吞吐与数据配方见 [cfg-distill/README](../cfg-distill/README.md)。
+
+**下游蒸馏路径尚未适配**，依赖 §3.1～§3.3 的官方 1.5 迁移先完成。1.5 蒸馏版预期张量数：FP32 621、GGUF 583（官方 579）。
+
+| 位置 | 待改 |
+|---|---|
+| `model-export/tools/common.py` `DISTILL_DIT_SAFETENSORS` | 指向 `/data/models/voxcpm1.5-0.5b-distill/model.safetensors` |
+| `model-export/tools/export_weights.py` | `DISTILL_DIT_TOTAL` 55 → 91（需先 `EXPECTED_TOTAL` 617） |
+| `model-export/tools/export_gguf.py` | 默认名 `voxcpm1.5-0.5b-distill-unified-*` |
+| `model-export/tools/verify_distill.py` `record_distill_dit.py` | "55 键"→ 91；开环参考形状 `[N,64,4]` |
+| `inference/tools/dit_replay.cpp` | `patch_size != 2` 校验 |
+| `inference/src/dit-qc.h` `dit_q8_mlp_slots` | 对 1.5 学生会选第 1～7 层 21 个 Q8_0，须按 D4 重校准 |
+| `quantization/validate_prefill_q4_0.py` `validate_block_level.py` | 基数 `468 → 579`，蒸馏版 583 |
 
 ## 4. 重新验收
 
@@ -100,6 +114,7 @@
 2. 重新录制 `assets/mock/`，重跑 `run_qa.sh` 的 L0、L1、L2 和主机 L4 Guard。门槛按 QA §6.5 校准，记录参考幅值、误差分布和校准依据。
 3. 设备 L2 → 设备 L4（DiT 影子先 `off`）→ 核对影子派生日志 → 再逐项开启影子并复验 L4 → 重测 RTF 基线。
 4. 重提提示特征后跑完整评测，替换[历史基线](../eval/README.md#历史基线sm6650-实测2026-10产物已下线仅作质量记录)。
+5. cfg-distill：首步 loss 与 README 记录的 1.5 基准相差不超过 ±10%，训练跑满计划步数且无 `DIVERGED`；选定检查点后 CV3 评测对比教师，再按上表接下游导出与 L4。
 
 旧模型的验收快照、门槛表和 RTF 记录保留在各文档中，作为校准依据和对照，不删除。
 
@@ -110,5 +125,5 @@
 | DiT 离线量化范围 | 第 1～7 层 SwiGLU 全部 Q8_0，还是只取部分层 |
 | DiT 影子默认值 | 官方模型下降精度风险已在 1.0 实测，需先定默认 `off` 再实验 |
 | 五列内核 | 扩展为 9 列内核，或等待蒸馏版再优化 |
-| CFG 蒸馏 | 是否为 1.5 重训。重训后每步只算一路，序列仍为 9 列 |
+| CFG 蒸馏 | 已决定重训（2026-12-19）：代码迁移完成，训练数据改为 K12 教材 TTS 音频（`k12_tts_out`，161.7 小时，单一音色），五库通用语料作备选配方（16 kHz 原生语料占 79% 的带宽风险待评估）。重训后每步只算一路，序列仍为 9 列 |
 | 提示音频前处理 | 原仓 1.5 不降噪、不规整。录制和对拍须与原仓一致 |

@@ -379,26 +379,26 @@ class CausalDecoder(nn.Module):
 
 
 class AudioVAEConfig(BaseModel):
-    """AudioVAE 配置项。
+    """AudioVAE 配置项（默认值对应 VoxCPM1.5-0.5B：44.1 kHz、hop 1764、5 级编解码）。
 
     字段说明:
         encoder_dim: 编码器基础通道数
-        encoder_rates: 编码器各级下采样步长（总压缩率为各元素之积）
+        encoder_rates: 编码器各级下采样步长（总压缩率为各元素之积，即 hop_length）
         latent_dim: 隐变量通道数
         decoder_dim: 解码器基础通道数
         decoder_rates: 解码器各级上采样倍率（与 encoder_rates 互为逆序）
         depthwise: 是否使用深度可分离卷积
-        sample_rate: 目标音频采样率（默认 16000 Hz）
+        sample_rate: 目标音频采样率（默认 44100 Hz）
         use_noise_block: 解码器是否使用噪声注入块
     """
 
-    encoder_dim: int = 128
-    encoder_rates: List[int] = [2, 5, 8, 8]
+    encoder_dim: int = 64
+    encoder_rates: List[int] = [2, 3, 6, 7, 7]
     latent_dim: int = 64
-    decoder_dim: int = 1536
-    decoder_rates: List[int] = [8, 8, 5, 2]
+    decoder_dim: int = 2048
+    decoder_rates: List[int] = [7, 7, 6, 3, 2]
     depthwise: bool = True
-    sample_rate: int = 16000
+    sample_rate: int = 44100
     use_noise_block: bool = False
 
 

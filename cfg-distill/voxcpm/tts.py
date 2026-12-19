@@ -1,5 +1,5 @@
 """
-VoxCPM1 (0.5B) 语音合成（TTS）流水线：模型加载 + 高层语音生成 API。
+VoxCPM1.5 (0.5B) 语音合成（TTS）流水线：模型加载 + 高层语音生成 API。
 
 从 OpenBMB/VoxCPM 精简而来：无 LoRA、无去噪器、单一架构。
 """

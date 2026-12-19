@@ -4,7 +4,7 @@ import soundfile as sf
 from voxcpm import VoxCPMTTS
 
 model = VoxCPMTTS(
-    voxcpm_model_path="/data/models/VoxCPM-0.5B",
+    voxcpm_model_path="/data/models/VoxCPM1.5",
     optimize=False
 )
 
@@ -28,5 +28,5 @@ wav = model.generate(
 )
 
 
-sf.write('output.wav', wav, 16000)
+sf.write('output.wav', wav, model.tts_model.sample_rate)
 print(f"生成完成，总耗时 {time.time() - start_time:.2f}s")

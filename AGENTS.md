@@ -2,7 +2,7 @@
 
 使用简体中文。先读 [架构与决策](docs/architecture.md)，再读相关子工程的 README。Python 仅用各子工程的 uv 环境，先 `source .venv/bin/activate`，禁用全局 Python。
 
-**迁移状态（2026-12-18）**：目标是 VoxCPM1.5，原仓 `~/code/voxcpm1.5-0.5b`，权重 `/data/models/VoxCPM1.5`，输出 44.1 kHz，每轮生成 4 个 latent 帧。文档已按新模型更新，**代码仍按 VoxCPM-0.5B 实现**。改代码前先读[迁移说明](docs/migration-voxcpm1.5.md)，按其第 3 节的清单修改，按第 4 节重新验收。下文标注"VoxCPM-0.5B"的配置和记录在替换前仍只描述旧模型。
+**迁移状态（2026-12-18）**：目标是 VoxCPM1.5，原仓 `~/code/voxcpm1.5-0.5b`，权重 `/data/models/VoxCPM1.5`，输出 44.1 kHz，每轮生成 4 个 latent 帧。文档已按新模型更新，**代码仍按 VoxCPM-0.5B 实现**；`cfg-distill/` 例外，其代码已于 2026-12-19 按 VoxCPM1.5 迁移并通过冒烟，首个学生权重 `k12_single_v1` 已训出（待评测）。改代码前先读[迁移说明](docs/migration-voxcpm1.5.md)，按其第 3 节的清单修改，按第 4 节重新验收。下文标注"VoxCPM-0.5B"的配置和记录在替换前仍只描述旧模型。
 
 ## 工作流与约束
 
@@ -12,7 +12,7 @@
 - [量化](quantization/README.md) → Q4_0 GGUF。必须用 `-DGGML_OPENMP=OFF`，用 `run_qa.sh` 跑 L0/L1。仅以 `prefill.npz` 为主验收依据，禁止按结果倒调门槛，调整须记录校准依据（D9）。
 - [推理](inference/README.md) 只用 `tts-bin` 合成。修改推理代码时遵守下方运行时约束。
 - [评测](eval/README.md) 用 `eval_all.sh` 计算 CER/WER、SIM、DNSMOS。`eval/scripts/device_eval.sh` 仅适用于 SM6650。
-- [蒸馏](cfg-distill/README.md) 仅适用于 VoxCPM-0.5B。现有学生权重对应 4 层 DiT 和 patch 2，不能用于 VoxCPM1.5。训练时保持教师冻结、`cfg_mlp` 零初始化、`distill_use_dt=False`、`t_sampling uniform`、`cfg_lr_mult 10`、推理 `cfg_value` = 训练 `w`。v2 训练 2 epoch（644,640 步，lr 2.5e-5），首步 loss 约 0.12，若约 0.04 立即停训检查权重。
+- [蒸馏](cfg-distill/README.md)面向 VoxCPM1.5：教师 `/data/models/VoxCPM1.5`，学生为 8 层 DiT + `cfg_mlp`（91 张量），条件张量 `x1`/`cond` 为 `(64,4)`，数据在 `/data/datasets/cfg-distill/voxcpm1.5/`，产物在 `/data/models/voxcpm1.5-0.5b-distill/`。训练数据是 K12 教材 TTS 音频 `k12_tts_out`（单一音色、44.1 kHz，转写取 `k12_tts_input.json` 的 `final` 字段），清单由 `scripts/build_k12_manifest.py` 生成。旧的 0.5B 学生权重（4 层、patch 2）和 `/data/datasets/cfg-distill/train*` 的 LMDB 不能复用。训练时保持教师冻结、`cfg_mlp` 零初始化、`distill_use_dt=False`、`t_sampling uniform`、`cfg_lr_mult 10`、推理 `cfg_value` = 训练 `w`（2.0），`num_iters` 按 LMDB 实际 patch 数取 2 epoch。1.5 的首步 loss 基准以 cfg-distill/README 记录为准，偏离基准 ±10% 以上停训检查权重；"首步约 0.12 / 约 0.04 停训"和"644,640 步"只是 0.5B v2 的历史记录。
 
 量化和推理的 ggml 分别为 0.9.7 和 0.22.0，禁止互换或单向同步。Q4_0/Q8_0 核心算法须逐字节一致。
 
