@@ -6,12 +6,14 @@
 
 import pytest
 import torch
+from dit import DitConfig
 from feat import FeatureEncoderStep
 from lm import BaseLMStep, LmConfig, PromptPrefill, ResidualLMStep, build_prefill_inputs
 from tools.common import WEIGHTS_DIR
 
 VOCAB = 101
 MAX_LEN = 64
+P = DitConfig().patch_size  # patch_size（1.5：4 帧）
 
 
 def _make_config() -> LmConfig:
@@ -42,11 +44,11 @@ def _mock_inputs(n_text: int, n_audio: int, seed: int = 0) -> dict:
     gen = torch.Generator().manual_seed(seed)
     text_ids = torch.randint(0, VOCAB, (n_text,), generator=gen)
     if n_audio > 0:
-        feat_all = torch.randn(1, n_text + 1 + n_audio, 2, 64, generator=gen)
+        feat_all = torch.randn(1, n_text + 1 + n_audio, P, 64, generator=gen)
         feat_all[:, : n_text + 1] = 0
         prompt_feat = feat_all[0, n_text + 1 :]
     else:
-        prompt_feat = torch.zeros(0, 2, 64)
+        prompt_feat = torch.zeros(0, P, 64)
     return build_prefill_inputs(text_ids.tolist(), prompt_feat, audio_start_token=VOCAB - 1)
 
 
@@ -61,7 +63,7 @@ def test_build_prefill_inputs_layout():
     assert inputs["text_token"].shape == (1, n_text + 1 + n_audio)
     assert int(inputs["text_token"][0, n_text]) == VOCAB - 1  # audio_start
     assert torch.equal(inputs["text_token"][0, n_text + 1 :], torch.zeros(n_audio, dtype=torch.long))
-    assert torch.equal(inputs["feat"][0, : n_text + 1], torch.zeros(n_text + 1, 2, 64))
+    assert torch.equal(inputs["feat"][0, : n_text + 1], torch.zeros(n_text + 1, P, 64))
     assert torch.equal(
         inputs["text_mask"] + inputs["feat_mask"], torch.ones(1, n_text + 1 + n_audio, dtype=torch.int32)
     )
@@ -73,7 +75,7 @@ def test_build_prefill_inputs_no_prompt():
     """T_a=0（无参考音频）：feat 全零、feat_mask 全零、t_prefill=L+1。"""
     inputs = _mock_inputs(4, 0, seed=4)
     assert inputs["t_prefill"] == 5
-    assert inputs["feat"].shape == (1, 5, 2, 64)
+    assert inputs["feat"].shape == (1, 5, P, 64)
     assert int(inputs["feat_mask"].sum()) == 0
 
 
@@ -94,7 +96,7 @@ def test_prefill_forward_shapes_and_kv():
             assert getattr(r, name).shape == (1, t, 1024), name
         assert r.lm_hidden.shape == (1, 1024)
         assert r.residual_hidden.shape == (1, 1024)
-        assert r.prefix_feat_cond.shape == (1, 2, 64)
+        assert r.prefix_feat_cond.shape == (1, P, 64)
         # 末位为音频位（T_a>0）时 lm_hidden 应为 fsq 值，与 enc_outputs 末位一致
         assert torch.equal(r.lm_hidden, r.enc_outputs[:, -1, :])
         # 双 KV cache 已灌装到 T
@@ -105,7 +107,7 @@ def test_prefill_forward_shapes_and_kv():
         # context_patches：有 prompt 时取尾 min(2, T_a) 个 patch；无 prompt 时 None
         if has_ctx:
             assert r.context_patches is not None
-            assert r.context_patches.shape == (1, min(2, n_audio), 2, 64)
+            assert r.context_patches.shape == (1, min(2, n_audio), P, 64)
             assert torch.equal(r.context_patches[0, -1], inputs["feat"][0, -1])
         else:
             assert r.context_patches is None
@@ -147,7 +149,7 @@ def test_prefill_seam_to_forward_step():
 def test_prefill_exceeds_capacity():
     """prefill 序列长超过 max_length 时断言报错。"""
     prefill = _make_prefill()
-    inputs = build_prefill_inputs([1] * MAX_LEN, torch.zeros(1, 2, 64))  # T = MAX_LEN + 1
+    inputs = build_prefill_inputs([1] * MAX_LEN, torch.zeros(1, P, 64))  # T = MAX_LEN + 1
     with pytest.raises(AssertionError):
         prefill.forward(**{k: inputs[k] for k in ("text_token", "text_mask", "feat", "feat_mask")})
 
@@ -165,3 +167,15 @@ def test_prefill_from_weights_smoke():
     r = prefill.forward(**{k: inputs[k] for k in ("text_token", "text_mask", "feat", "feat_mask")})
     assert torch.isfinite(r.lm_hidden).all()
     assert torch.isfinite(r.residual_hidden).all()
+
+
+@pytest.mark.parametrize("shape", [(44, 2, 64), (1, 4, 64), (0, 4, 64), (4, 64), (22, 4, 63)])
+def test_tts_rejects_incompatible_prompt(shape):
+    from tools.tts import validate_prompt
+
+    manifest = {"patch_size": P, "patch_len_samples": 7056, "sample_rate": 44100}
+    validate_prompt(torch.zeros(2, P, 64), manifest, DitConfig())
+    with pytest.raises(ValueError, match="prompt_feat"):
+        validate_prompt(torch.zeros(shape), manifest, DitConfig())
+    with pytest.raises(ValueError, match="manifest"):
+        validate_prompt(torch.zeros(2, P, 64), dict(manifest, patch_size=2), DitConfig())

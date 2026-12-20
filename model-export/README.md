@@ -1,6 +1,6 @@
 # model-export —— VoxCPM1.5 统一模型导出
 
-> 代码仍按 VoxCPM-0.5B 实现。本页的路径、张量数和命令描述 VoxCPM1.5 的目标状态，改动清单见[迁移说明](../docs/migration-voxcpm1.5.md#31-model-export)。
+> 代码已按 VoxCPM1.5 迁移（2026-12-20）：六腿对拍 `1e-6` 通过，`assets/mock/` 已重录（T=141，128 帧）。改动清单见[迁移说明](../docs/migration-voxcpm1.5.md#31-model-export)。
 
 ## 目录结构
 
@@ -38,7 +38,7 @@
 元数据（`voxcpm_*_config_*`，含 rope factor、hop_length、head_dim 等派生量），导出后
 读回逐字节自检（防静默丢张量/数据损坏）。
 
-VoxCPM-0.5B 的导出范围为官方 468 个、蒸馏 472 个 GGUF 张量，蒸馏版替换 `dit.*` 并增加 4 个 `dit.cfg_mlp.*`。`--dit-weights`、`tools.verify_distill` 和 `tools.record_distill_dit` 只对应旧模型，VoxCPM1.5 没有蒸馏权重。
+VoxCPM1.5 CFG 蒸馏版把 `dit.*` 换成学生权重并增加 4 个 `dit.cfg_mlp.*`：FP32 621 个、GGUF 583 个张量，元数据 `voxcpm_dit_config_use_distill=1`。学生权重默认取 `/data/models/voxcpm1.5-0.5b-distill/k12_single_v1/final/model.safetensors`（`tools/common.py:DISTILL_DIT_SAFETENSORS`）。默认检查点在导出和对拍前校验 SHA256，失配即停止。显式指定其他实验路径仍做结构校验。VoxCPM-0.5B 的导出范围为官方 468 个、蒸馏 472 个 GGUF 张量，仅作历史对照。
 
 ## 用法
 
@@ -56,9 +56,15 @@ python -m tools.export_weights
 #    sys.path 首位，import voxcpm 始终取原仓实现
 python -m tools.record_mock
 
-# 3. 统一权重 → 单 GGUF models/voxcpm1.5-0.5b-unified-fp16.gguf（579 张量 fp16，
+# 3. 可选的官方版导出（579 张量，仅用于单独实验，部署目标见 3′）
 #    fp16 转换检查有限性，写后读回逐字节校验，生成 *_info.json）
-python -m tools.export_gguf
+# python -m tools.export_gguf
+
+# 3'. CFG 蒸馏版：学生 DiT（91 张量）替换 dit.* → assets/weights-distill/unified.safetensors
+#     （621 张量）→ 教师对拍 → models/voxcpm1.5-0.5b-distill-unified-fp16.gguf（583 张量）
+python -m tools.export_weights --dit-weights
+python -m tools.verify_distill
+python -m tools.export_gguf --weights-dir ../assets/weights-distill
 
 # 4. tokenizer 词表 → models/voxcpm-tokenizer.gguf（零张量纯元数据 GGUF；
 #    --verify 与 assets/mock/prefill.npz 录制的 text_token 逐位对拍）
@@ -88,15 +94,15 @@ Base LM 单步 / Residual LM 单步 / Feature Encoder / Prompt Prefill）按 `1e
 
 ## 蒸馏 DiT 开环参考
 
-本节只对应 VoxCPM-0.5B 蒸馏模型。在 `model-export/` 用当前蒸馏检查点和同源的 `assets/weights-distill/unified.safetensors` 生成或复核参考文件。常规复验用第二条 Python 命令，生成命令会替换已有参考文件。
+在 `model-export/` 用当前蒸馏检查点和同源的 `assets/weights-distill/unified.safetensors` 生成或复核参考文件。常规复验用第二条 Python 命令，生成命令会替换已有参考文件。
 
 ```bash
 source .venv/bin/activate
-python -m tools.record_distill_dit
-python -m tools.record_distill_dit --check --gguf ../models/voxcpm1-0.5b-distill-unified-{fp16,q4_0}.gguf
+python -m tools.record_distill_dit --gguf ../models/voxcpm1.5-0.5b-distill-unified-fp16.gguf
+python -m tools.record_distill_dit --check --gguf ../models/voxcpm1.5-0.5b-distill-unified-{fp16,q4_0}.gguf
 ```
 
-[dit_distill.npz](../assets/mock/dit_distill.npz) 按原始帧索引保存 FP32 的 `mu [183,1024]`、`cond`、`x0`、`latent_ref`（后三者均为 `[183,64,2]`），另存求解网格 `t_span`、`cfg_value`、`sway_sampling_coef`、`distill_use_dt` 和 `checkpoint_sha256`。原始 `captures/` 保持不变。
+[dit_distill.npz](../assets/mock/dit_distill.npz) 按原始帧索引保存 FP32 的 `mu [N,1024]`、`cond`、`x0`、`latent_ref`（后三者均为 `[N,64,4]`，N 为 `manifest.json` 的 `num_frames`，当前录制为 128），另存求解网格 `t_span`、`cfg_value`、`sway_sampling_coef`、`distill_use_dt` 和 `checkpoint_sha256`。原始 `captures/` 保持不变。
 
 每帧单独输入官方录制的 mu、cond 和 x0。用训练仓蒸馏估计器和 [verify_distill 的参考求解器](tools/verify_distill.py) 计算 CPU FP32 输出，再用导出侧实现逐帧交叉验证，最大绝对误差须 ≤ 1e-6。固定 10 步、w=2、sway=1、dt 嵌入为零，使用 FP32 网格。可选的 `--gguf` 从检查点重算 F16 和相应的量化张量，检查待测模型是否同源。
 

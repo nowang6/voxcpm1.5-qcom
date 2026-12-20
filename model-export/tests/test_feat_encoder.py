@@ -5,8 +5,11 @@
 """
 
 import torch
+from dit import DitConfig
 from feat import EncConfig, FeatureEncoderStep, VoxCPMLocEnc
 from tools.common import WEIGHTS_DIR
+
+P = DitConfig().patch_size  # patch_size（1.5：4 帧）
 
 
 def _make_step() -> FeatureEncoderStep:
@@ -18,7 +21,7 @@ def _make_step() -> FeatureEncoderStep:
 
 def test_enc_config_defaults():
     cfg = EncConfig()
-    assert cfg.num_hidden_layers == 4
+    assert cfg.num_hidden_layers == 8
     assert cfg.hidden_size == 1024
     assert cfg.intermediate_size == 4096
     assert cfg.num_attention_heads == 16
@@ -29,9 +32,9 @@ def test_enc_config_defaults():
 
 
 def test_feat_encoder_structure():
-    """feat_encoder = in_proj + special_token + 4 层非因果 MiniCPMModel（无 KV cache）。"""
+    """feat_encoder = in_proj + special_token + 8 层非因果 MiniCPMModel（无 KV cache）。"""
     enc = VoxCPMLocEnc(EncConfig())
-    assert len(enc.encoder.layers) == 4
+    assert len(enc.encoder.layers) == 8
     assert enc.special_token.shape == (1, 1, 1, 1024)
     assert enc.in_proj.weight.shape == (1024, 64)
     assert enc.in_proj.bias.shape == (1024,)
@@ -46,7 +49,7 @@ def test_feat_encoder_structure():
 def test_forward_shapes_single_step():
     """AR 单步口径：[B,1,P,64] → [B,1,1024]。"""
     enc = _make_step().feat_encoder
-    out = enc(torch.randn(1, 1, 2, 64))
+    out = enc(torch.randn(1, 1, P, 64))
     assert out.shape == (1, 1, 1024)
     assert torch.isfinite(out).all()
 
@@ -54,7 +57,7 @@ def test_forward_shapes_single_step():
 def test_forward_shapes_prompt_mode():
     """Prompt 预填口径：[B,T,P,64] → [B,T,1024]（T 个 patch 各自编码）。"""
     enc = _make_step().feat_encoder
-    out = enc(torch.randn(1, 7, 2, 64))
+    out = enc(torch.randn(1, 7, P, 64))
     assert out.shape == (1, 7, 1024)
     assert torch.isfinite(out).all()
 
@@ -64,7 +67,7 @@ def test_special_token_shared_across_patches():
     与 [1,2,P,64] 一次前向的结果一致（batch 维不同的 GEMM 分块可能带来
     末位浮点差，用 tight allclose 而非 torch.equal）。"""
     enc = _make_step().feat_encoder
-    x = torch.randn(1, 2, 2, 64)
+    x = torch.randn(1, 2, P, 64)
     out_both = enc(x)
     out_p0 = enc(x[:, :1])
     out_p1 = enc(x[:, 1:])
@@ -73,9 +76,9 @@ def test_special_token_shared_across_patches():
 
 
 def test_forward_step_shapes():
-    """FeatureEncoderStep.forward_step：[B,2,64] → curr_embed [B,1024]。"""
+    """FeatureEncoderStep.forward_step：[B,P,64] → curr_embed [B,1024]。"""
     step = _make_step()
-    curr_embed = step.forward_step(torch.randn(1, 2, 64))
+    curr_embed = step.forward_step(torch.randn(1, P, 64))
     assert curr_embed.shape == (1, 1024)
     assert torch.isfinite(curr_embed).all()
 
@@ -83,7 +86,7 @@ def test_forward_step_shapes():
 def test_forward_step_matches_full_forward():
     """forward_step 与「unsqueeze(1) 全量前向 + enc_to_lm_proj + [:,0,:]」口径一致。"""
     step = _make_step()
-    pred_feat = torch.randn(1, 2, 64)
+    pred_feat = torch.randn(1, P, 64)
     via_step = step.forward_step(pred_feat)
     via_full = step.enc_to_lm_proj(step.feat_encoder(pred_feat.unsqueeze(1)))[:, 0, :]
     assert torch.equal(via_step, via_full)
@@ -97,7 +100,7 @@ def test_forward_determinism():
         step = FeatureEncoderStep(EncConfig())
         step.eval()
         gen = torch.Generator().manual_seed(123)
-        outputs.append(step.forward_step(torch.randn(1, 2, 64, generator=gen)))
+        outputs.append(step.forward_step(torch.randn(1, P, 64, generator=gen)))
     assert torch.equal(outputs[0], outputs[1])
 
 
@@ -108,6 +111,6 @@ def test_from_weights_smoke():
         pytest.skip("权重未导出，先运行 `python -m tools.export_weights`")
 
     step = FeatureEncoderStep.from_weights(WEIGHTS_DIR)
-    curr_embed = step.forward_step(torch.randn(1, 2, 64))
+    curr_embed = step.forward_step(torch.randn(1, P, 64))
     assert curr_embed.shape == (1, 1024)
     assert torch.isfinite(curr_embed).all()

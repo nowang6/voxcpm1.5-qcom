@@ -1,7 +1,7 @@
 """Prompt Prefill（阶段⑤'）导出模块：base_lm + residual_lm 全序列因果前向。
 
-逻辑逐行对齐 VoxCPM-0.5B voxcpm.py 的 _generate_with_prompt_cache（L654-689，
-输入拼接）与 _inference prefill 段（L794-854）：
+逻辑逐行对齐 VoxCPM1.5 voxcpm.py 的 _generate_with_prompt_cache（L608-748，
+输入拼接）与 _inference prefill 段（L757-854）：
 
     feat_embed     = enc_to_lm_proj(feat_encoder(feat))            # [B,T,1024]
     text_embed     = base_lm.embed_tokens(text_token) * scale_emb  # scale_emb=1.0（use_mup=False）
@@ -12,7 +12,7 @@
     lm_hidden      = enc[:, -1]                                    # DiT 条件（末位为音频位）
     residual_in    = enc + feat_mask·feat_embed                    # 仅音频位加 feat_embed
     res_raw, rkv   = residual_lm(residual_in, is_causal=True)
-    residual_lm.kv_cache.fill_caches(rkv)                          # [2,6,B,2,T,64]
+    residual_lm.kv_cache.fill_caches(rkv)                          # [2,8,B,2,T,64]
     residual_hidden= res_raw[:, -1]
 
 prefill 完成后两套 KV cache 的 current_length = T_prefill，AR 单步从
@@ -53,11 +53,11 @@ def build_prefill_inputs(
     """拼接 prefill 输入（逐行对齐 voxcpm.py L654-689）。
 
     text_token_ids:   tokenize(prompt_text + target_text) 的 id 序列（无 BOS）
-    prompt_audio_feat: [T_a, 2, 64] 参考音频 latent patch（T_a=0 表示无 prompt）
+    prompt_audio_feat: [T_a, P, 64] 参考音频 latent patch（P=patch_size，T_a=0 表示无 prompt）
 
     返回 dict：
         text_token [1,T] int64  = ids + [audio_start] + zeros(T_a)
-        feat       [1,T,2,64]   = zeros(L+1,2,64) ⊕ prompt_feat
+        feat       [1,T,P,64]   = zeros(L+1,P,64) ⊕ prompt_feat
         text_mask  [1,T]         = [1]*(L+1) + [0]*T_a（含 audio_start 位）
         feat_mask  [1,T]         = 1 - text_mask
         text_length / audio_length / t_prefill 标量
@@ -76,7 +76,10 @@ def build_prefill_inputs(
     text_token = torch.cat([ids, start, text_pad.to(ids.dtype)])
 
     feat = torch.cat(
-        [torch.zeros(text_length, 2, prompt_audio_feat.size(-1)), prompt_audio_feat.to(torch.float32)],
+        [
+            torch.zeros(text_length, prompt_audio_feat.size(1), prompt_audio_feat.size(-1)),
+            prompt_audio_feat.to(torch.float32),
+        ],
         dim=0,
     )
     text_mask = torch.cat([torch.ones(text_length), torch.zeros(audio_length)]).type(torch.int32)
@@ -111,8 +114,8 @@ class PrefillResult:
     residual_outputs: torch.Tensor  # [1,T,1024] residual_lm 末层 norm 输出
     residual_hidden: torch.Tensor   # [1,1024]   residual_outputs[:, -1]
 
-    prefix_feat_cond: torch.Tensor            # [1,2,64] feat[:,-1]（DiT 首帧 cond，[b,p,d] 口径）
-    context_patches: torch.Tensor | None      # [1,C,2,64] C=min(2,T_a)，流式 VAE 上下文；T_a=0 时 None
+    prefix_feat_cond: torch.Tensor            # [1,P,64] feat[:,-1]（DiT 首帧 cond，[b,p,d] 口径）
+    context_patches: torch.Tensor | None      # [1,C,P,64] C=min(2,T_a)，流式 VAE 上下文；T_a=0 时 None
 
 
 class PromptPrefill(nn.Module):
@@ -160,7 +163,7 @@ class PromptPrefill(nn.Module):
         device: str = "cpu",
         dtype: torch.dtype = torch.float32,
     ) -> None:
-        """分配两套静态定长 KV cache（base [2,24,…] / residual [2,6,…] 独立）。"""
+        """分配两套静态定长 KV cache（base [2,24,…] / residual [2,8,…] 独立）。"""
         self.base.setup_cache(batch_size, device, dtype)
         self.residual.setup_cache(batch_size, device, dtype)
 
@@ -177,9 +180,9 @@ class PromptPrefill(nn.Module):
         feat: torch.Tensor,
         feat_mask: torch.Tensor,
     ) -> PrefillResult:
-        """Prefill 九步（逐行对齐 voxcpm.py L794-854）。
+        """Prefill 九步（逐行对齐 voxcpm.py L757-854）。
 
-        text_token [B,T] int64 / text_mask、feat_mask [B,T] / feat [B,T,2,64]。
+        text_token [B,T] int64 / text_mask、feat_mask [B,T] / feat [B,T,P,64]（P=patch_size）。
         """
         B, T, P, D = feat.shape
         assert self.config.max_length >= T, f"prefill 序列长 {T} > KV 容量 {self.config.max_length}"

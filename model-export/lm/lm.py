@@ -1,6 +1,6 @@
 """Base LM 单步解码导出模块：base_lm + fsq_layer + stop 头一个整体。
 
-逻辑对齐 VoxCPM-0.5B voxcpm.py 自回归循环中的调用口径：
+逻辑对齐 VoxCPM1.5 voxcpm.py 自回归循环中的调用口径：
     raw_hidden = base_lm.forward_step(input_embed, position_id)
     fsq_hidden = fsq_layer(raw_hidden)                      # 真实量化，不跳过
     stop_logits = stop_head(stop_actn(stop_proj(fsq_hidden)))  # 作用在量化后 hidden
@@ -10,7 +10,7 @@ fsq_hidden 同时喂给 residual_lm（阶段④）与 lm_to_dit_proj（mu 拼接
 
 与参考实现的差异：
 - 权重从本仓导出的 unified.safetensors 加载（from_weights），不依赖
-  pytorch_model.bin；
+  model.safetensors；
 - embed_tokens（阶段⑤' Prefill 文本嵌入用）随 unified.safetensors 一起
   导出/加载；单步路径本身不使用（输入是连续 embedding），仅占内存；
 - 推理仓用途，forward_step 包裹 torch.no_grad。

@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # VoxCPM 推理侧一条龙：编译 → 打包 → 推送 → 上板运行 → 取回音频
-# 只覆盖推理侧，不含模型导出与量化（在役模型产物缺失时先在仓库根跑 bash scripts/e2e.sh）。
+# 只覆盖推理侧，不含模型导出与量化（模型产物缺失时按根 README 导出和量化）。
 # 纯 CPU backend。
 set -euo pipefail
 
 BASE="$(cd "$(dirname "$0")/.." && pwd)"   # inference/
 
 # 可用 MODEL 指定其他 GGUF 文件名。
-MODEL=${MODEL:-voxcpm1-0.5b-distill-unified-q4_0.gguf}
+MODEL=${MODEL:-voxcpm1.5-0.5b-distill-unified-q4_0.gguf}
 
 TOK_MODEL=voxcpm-tokenizer.gguf
 DEV_DIR=/data/local/tmp/voxcpm-mp
@@ -32,12 +32,15 @@ step "1. 编译"
   && cmake -S . -B build-host -DCMAKE_BUILD_TYPE=Release \
   && cmake --build build-host -j"$(nproc)" )
 
+# 发布前先用本次构建和同一 GGUF 验证 L2，失败时不清理设备目录。
+( cd "$BASE" && ./build-host/examples/voxcpm-prefill-forward --threads 3 --model "../models/$MODEL" )
+
 # -Wno-deprecated: NDK toolchain 声明 cmake_minimum_required(VERSION 3.6)，
 # CMake 4.x 在 project() 初始化阶段必报 deprecated 警告，仅能命令行压制
 # （注释须放在续行链外：行续行会让 # 注释吞掉整条逻辑行）
 ( cd "$BASE" \
   && cmake -Wno-deprecated -B build-android \
-       -DCMAKE_TOOLCHAIN_FILE=$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake \
+       -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake" \
        -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-35 \
        -DCMAKE_BUILD_TYPE=Release \
        -DGGML_CPU_ARM_ARCH=armv8.6-a+dotprod+i8mm )

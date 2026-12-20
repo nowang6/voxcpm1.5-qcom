@@ -1,4 +1,4 @@
-"""CausalDecoder 主体，忠实复制自 VoxCPM-0.5B/voxcpm/modules/audiovae/audio_vae.py。
+"""CausalDecoder 主体，忠实复制自 VoxCPM1.5/voxcpm/modules/audiovae/audio_vae.py。
 
 对应关系（原文件行号）：
     CausalDecoderBlock L174-207

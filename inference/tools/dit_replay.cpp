@@ -24,11 +24,14 @@ int main(int argc, char** argv) {
     if (!store->load_from_file(argv[1], backend) || !dit.load_from_store(store)) vio::die("DiT 加载失败");
     const auto& cfg = dit.config();
     if (!cfg.use_distill || cfg.temperature != 1 || cfg.n_timesteps != 10 || cfg.in_channels != 64 ||
-        cfg.out_channels != 64 || cfg.patch_size != 2 || cfg.hidden_size != 1024)
-        vio::die("需要 10 步 VoxCPM-0.5B 蒸馏模型");
-    auto read = [&](const char* name, const std::vector<int64_t>& shape) {
+        cfg.out_channels != 64 || (cfg.patch_size != 2 && cfg.patch_size != 4) || cfg.hidden_size != 1024)
+        vio::die("需要 10 步 VoxCPM 蒸馏模型（patch 2 或 4）");
+    const int patch = cfg.patch_size;
+    const int elements = cfg.in_channels * patch;
+    auto read = [&](const char* name, std::vector<int64_t> shape) {
         auto a = vio::read_npz_array(argv[2], name);
-        if (a.shape != shape || a.fortran_order || a.empty() ||
+        if (shape.front() == -1) shape.front() = a.dim(0);
+        if (a.shape != shape || a.dim(0) <= 0 || a.fortran_order || a.empty() ||
             !std::all_of(a.data.begin(), a.data.end(), [](float v) { return std::isfinite(v); }))
             vio::die(std::string("参考字段错误: ") + name);
         return a;
@@ -41,11 +44,11 @@ int main(int argc, char** argv) {
     for (size_t i = 0; i < grid.size(); ++i)
         if (std::abs(grid[i] - times.data[i]) > 1e-6f) vio::die("时间网格与参考数据不符");
 
-    constexpr int frames = 183;
-    const auto mus = read("mu", {frames, 1024});
-    const auto conds = read("cond", {frames, 64, 2});
-    const auto noise = read("x0", {frames, 64, 2});
-    const auto refs = read("latent_ref", {frames, 64, 2});
+    const auto mus = read("mu", {-1, 1024});
+    const auto frames = mus.dim(0);
+    const auto conds = read("cond", {frames, 64, patch});
+    const auto noise = read("x0", {frames, 64, patch});
+    const auto refs = read("latent_ref", {frames, 64, patch});
     if (!dit.ensure_derived_weights(backend)) vio::die("DiT 派生失败");
     CFMRunConfig run;
     run.use_distill = true;
@@ -55,9 +58,9 @@ int main(int argc, char** argv) {
     run.n_timesteps = cfg.n_timesteps;
     UnifiedCFM cfm(dit, run);
     VoxCPMContext ctx(ContextType::Graph, 4096, 65536);
-    auto* x0 = ctx.new_tensor_3d(GGML_TYPE_F32, 64, 2, 1);
+    auto* x0 = ctx.new_tensor_3d(GGML_TYPE_F32, 64, patch, 1);
     auto* mu = ctx.new_tensor_2d(GGML_TYPE_F32, 1024, 1);
-    auto* cond = ctx.new_tensor_3d(GGML_TYPE_F32, 64, 2, 1);
+    auto* cond = ctx.new_tensor_3d(GGML_TYPE_F32, 64, patch, 1);
     for (auto* input : {x0, mu, cond}) ggml_set_input(input);
     auto* out = cfm.forward(ctx, x0, mu, cond);
     ggml_set_output(out);
@@ -66,13 +69,13 @@ int main(int argc, char** argv) {
     backend.reserve_compute_memory(graph, "dit-replay");
     backend.alloc_graph(graph, "dit-replay");
 
-    std::vector<float> got(128), ref(128), z(128), prefix(128), scores;
+    std::vector<float> got(elements), ref(elements), z(elements), prefix(elements), scores;
     double sum = 0;
     std::puts("frame,latent_cos,max_abs");
-    for (int i = 0; i < frames; ++i) {
+    for (int64_t i = 0; i < frames; ++i) {
         // NPZ [N,C,T] 行主序转 ggml 的 C 连续布局。
-        for (int j = 0; j < 128; ++j) {
-            const int k = i * 128 + (j % 64) * 2 + j / 64;
+        for (int j = 0; j < elements; ++j) {
+            const auto k = i * elements + (j % 64) * patch + j / 64;
             z[j] = noise.data[k];
             prefix[j] = conds.data[k];
             ref[j] = refs.data[k];
@@ -86,11 +89,11 @@ int main(int argc, char** argv) {
         if (!std::isfinite(cos)) vio::die("DiT 输出非有限");
         float diff = 0;
         for (size_t j = 0; j < got.size(); ++j) diff = std::max(diff, std::abs(got[j] - ref[j]));
-        std::printf("%d,%.9f,%.9g\n", i, cos, diff);
+        std::printf("%lld,%.9f,%.9g\n", static_cast<long long>(i), cos, diff);
         scores.push_back(cos);
         sum += cos;
     }
     auto worst = std::min_element(scores.begin(), scores.end());
-    std::fprintf(stderr, "frames=%d frame0=%.9f mean=%.9f min=%.9f worst_frame=%td\n", frames, scores.front(),
-                 sum / frames, *worst, worst - scores.begin());
+    std::fprintf(stderr, "frames=%lld frame0=%.9f mean=%.9f min=%.9f worst_frame=%td\n", static_cast<long long>(frames),
+                 scores.front(), sum / frames, *worst, worst - scores.begin());
 }

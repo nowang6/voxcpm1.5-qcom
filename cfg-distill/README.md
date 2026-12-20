@@ -1,8 +1,8 @@
 # VoxCPM1.5-0.5B CFG 蒸馏
 
-> 2026-12-19 起本目录面向 **VoxCPM1.5-0.5B**：教师 `/data/models/VoxCPM1.5`（8 层 DiT、patch 4、44.1 kHz AudioVAE）。代码迁移完成并通过冒烟，**训练数据为 K12 教材 TTS 音频（`k12_tts_out`，单一音色，161.7 小时）**，首个学生权重 `k12_single_v1` 已训出（验证 loss 0.0226），待 ASR 评测与下游适配。VoxCPM-0.5B 的 140k 在役学生权重、v2 LMDB 和评测记录见[历史附录](#历史附录voxcpm-05b-v2)，不能复用。
+> 2026-12-19 起本目录面向 **VoxCPM1.5-0.5B**：教师 `/data/models/VoxCPM1.5`（8 层 DiT、patch 4、44.1 kHz AudioVAE）。代码迁移完成并通过冒烟，**训练数据为 K12 教材 TTS 音频（`k12_tts_out`，单一音色，161.7 小时）**，首个学生权重 `k12_single_v1` 已训出（验证 loss 0.0226），待 ASR 评测与推理适配。VoxCPM-0.5B 的 140k 在役学生权重、v2 LMDB 和评测记录见[历史附录](#历史附录voxcpm-05b-v2)，不能复用。
 
-蒸馏把 LocDiT 每个 Euler 步的有条件、无条件两路计算合成一路。VoxCPM1.5 每步序列为 9 列（1 个条件向量、4 个前缀位置、4 个带噪位置），官方版每步算 2 × 9 行，蒸馏后只算 9 行；生成一个音频 patch 仍用 10 步。本机 PyTorch eager 下 GPU 端 RTF 收益不稳定（实测 0.8～1.5×）：DiT 很小、kernel 启动开销主导，batch 2 与 batch 1 耗时接近；真正的收益在端侧 `tts-bin`（CPU 上计算量减半），须在下游适配后实测。
+蒸馏把 LocDiT 每个 Euler 步的有条件、无条件两路计算合成一路。VoxCPM1.5 每步序列为 9 列（1 个条件向量、4 个前缀位置、4 个带噪位置），官方版每步算 2 × 9 行，蒸馏后只算 9 行；生成一个音频 patch 仍用 10 步。历史 GPU 脚本的无克隆计时已移除。端侧合成与 RTF 使用 `tts-bin` 和克隆提示，固定 10 步、0.85 倍速，按[架构 §7.2](../docs/architecture.md#72-arm64-三核-cpu-基准)复测。
 
 | 目标 | 从哪里开始 |
 |---|---|
@@ -23,9 +23,9 @@
 | 冒烟（RTX 5060 Ti 16 GB） | 教师加载 `patch_size=4`、44100 Hz、DiT 8 层 91 张量；`load_dit_weights` `matched=87 missing=4 unexpected=0`；零初始化学生与教师条件分支输出差值为 0；预计算 `shapes` 为 `(64,4)`/`(1,4)`；20 步训练全部有限 |
 | 训练数据 | K12 教材 TTS `k12_tts_out`：94,042 条、161.7 小时、单一音色，清单 `/data/datasets/cfg-distill/voxcpm1.5/k12-manifest/`，LMDB `lmdb-v2-k12/` |
 | K12 训练 | `k12_single_v1` 已完成：28,620 步（2 epoch），首步 loss 0.093，最终训练/验证 loss 0.0226，见[首步 loss 基准](#首步-loss-基准)与[K12 v1 训练记录](#k12-v1-训练记录) |
-| 待办 | ASR/CER 评测（评测子工程需先 `uv sync` 并下载 ASR 模型）；下游导出、量化、推理适配后测端侧收益 |
+| 待办 | ASR/CER 评测（评测子工程需先 `uv sync` 并下载 ASR 模型）；精度验收和推理适配完成后测端侧收益 |
 | 五库语料 | 备选配方。1/20 子集已整理 61/133 个 shard（`processed-subset20-44k/`，可续跑），尚未预计算；带宽风险见[语料明细](#语料明细) |
-| 下游接入 | 未适配。导出、量化、推理的蒸馏路径仍按 0.5B 写死，且依赖官方 1.5 迁移，清单见[迁移说明 §3.5](../docs/migration-voxcpm1.5.md#35-cfg-distill) |
+| 下游接入 | 已导出 583 张量的蒸馏 GGUF，L0 通过，L1 和主机 L2 未通过。[迁移说明 §3.5](../docs/migration-voxcpm1.5.md#35-cfg-distill)列出剩余工作 |
 
 ## 配置环境
 
@@ -34,6 +34,7 @@
 ```
 /data/models/VoxCPM1.5/                              # 教师
 /data/datasets/cfg-distill/voxcpm1.5/
+  k12_tts_out/                                      # K12 音频和输入 JSON
   processed-<name>-44k/{audio/,manifests/,stats.json} # 整理后的 44.1 kHz wav 与清单
   lmdb-v2-<name>/{part_00/,__meta__.json}            # 预计算 LMDB
   logs/
@@ -50,15 +51,15 @@ python -c "import torch; print(torch.__version__, torch.cuda.is_available())"
 
 ### K12 TTS 数据
 
-当前训练数据是 K12 教材 TTS 音频 `~/code/voxcpm1.5-qcom/k12_tts_out/`（97,777 个 wav，49 GB，已是 44.1 kHz mono PCM16，单一音色合成），文本来自同目录 `k12_tts_input.json` 的 `final` 字段（文本规整后实际送入 TTS 的文本，`id` 与文件名序号一致）。音频原地引用（NVMe），不复制。
+当前训练数据是 K12 教材 TTS 音频 `/data/datasets/cfg-distill/voxcpm1.5/k12_tts_out/`（97,777 个 wav，49 GB，已是 44.1 kHz mono PCM16，单一音色合成），文本来自同目录 `k12_tts_input.json` 的 `final` 字段（文本规整后实际送入 TTS 的文本，`id` 与文件名序号一致）。清单直接引用共享目录。以下命令用于首次生成，已有 v1 快照时直接使用现有清单。
 
 ```bash
 PYTHONPATH=. python scripts/build_k12_manifest.py \
-    --wav_dir /home/niwang/code/voxcpm1.5-qcom/k12_tts_out \
+    --wav_dir /data/datasets/cfg-distill/voxcpm1.5/k12_tts_out \
     --out_dir /data/datasets/cfg-distill/voxcpm1.5/k12-manifest
 ```
 
-脚本读取 wav 头取时长，过滤 1–30 秒之外的样本，全部记为同一 speaker 并在全体内随机配 3–10 秒的 `ref_audio`，随机抽 500 条作验证集，另按行号从 `K12textbook/out/k12_tts_chunks_clean.jsonl` 补 `book_id` 和学段。2026-12-19 的结果：保留 94,042 条（3,735 条短于 1 秒被过滤），161.7 小时，train 93,542 / val 500，`ref_audio` 配对率 100%。`k12_tts_input.json` 共 246,156 条，后续合成的音频放回同一目录后重跑此命令即可（`--max_dur` 等参数可调）。
+脚本读取 wav 头取时长，过滤 1–30 秒之外的样本，全部记为同一 speaker 并在全体内随机配 3–10 秒的 `ref_audio`，随机抽 500 条作验证集，另按行号从 `K12textbook/out/k12_tts_chunks_clean.jsonl` 补 `book_id` 和学段。2026-12-19 的结果：保留 94,042 条（3,735 条短于 1 秒被过滤），161.7 小时，train 93,542 / val 500，`ref_audio` 配对率 100%。`k12_tts_input.json` 共 246,156 条，增加音频或修改参数后必须用新的 `--out_dir` 和新 LMDB 从头预计算。脚本拒绝覆盖非空目录，在 `__meta__.json` 记录随机种子、各清单行数及 SHA256。新快照会重新抽取验证集，不能沿用 v1 的验证结论。
 
 清单在 `<out_dir>/manifests/{train,val,k12tts}.jsonl`，直接交给[预计算](#2-预计算-dit-条件)。
 
@@ -75,7 +76,7 @@ PYTHONPATH=. python scripts/prepare_tts_data.py \
     --subset_manifest <demo>/manifests/train.jsonl <demo>/manifests/val.jsonl
 ```
 
-`--raw_dir` 默认 `/data/datasets`，五个数据集的 shard 布局见脚本内 `DATASET_SHARDS`。脚本把音频统一为 **44.1 kHz**（VoxCPM1.5 AudioVAE 的采样率）单声道 PCM16，保留时长 1–30 秒且文本非空的样本。每行清单包含 `audio`、`text`、`duration` 和 `ref_audio`，参考音频优先从同一说话人的 3–10 秒录音中随机选取。输出目录写入 `manifests/_mode.json`（模式、源清单、采样率、每 shard 上限和数据集并集），除数据集并集外，其他字段与已有记录不一致时拒绝运行，避免子集与全集的 `_partial` 互相污染。
+`--raw_dir` 默认 `/data/datasets`，五个数据集的 shard 布局见脚本内 `DATASET_SHARDS`。脚本把音频统一为 **44.1 kHz**（VoxCPM1.5 AudioVAE 的采样率）单声道 PCM16，保留时长 1–30 秒且文本非空的样本。每行清单包含 `audio`、`text`、`duration` 和 `ref_audio`，参考音频从同一说话人的 3–10 秒录音中随机选取，排除本条 uttid。仅有一个候选时可供组内其他样本使用，无可用候选时留空。历史配对率仅对应当时语料。子集源清单的文件主名必须互异。输出目录写入 `manifests/_mode.json`（模式、源清单、采样率、每 shard 上限和数据集并集），除数据集并集外，其他字段与已有记录不一致时拒绝运行，避免子集与全集的 `_partial` 互相污染。
 
 ```
 <out_dir>/
@@ -87,7 +88,7 @@ PYTHONPATH=. python scripts/prepare_tts_data.py \
   stats.json              # 条数/时长/过滤计数
 ```
 
-中断后重跑同一命令即可。脚本复用已有 WAV，并从 `manifests/_partial/<dataset>__<shard>.jsonl` 恢复已完成的分片。子集模式在读取 tar 成员字节前就跳过范围外的 uttid：WenetSpeech 每个 shard 约 11 GB 的 wav 全部排在 txt 之前，不跳过会把它们全部落临时文件。冒烟用 `--max_per_dataset N` 时注意它按 **每个 shard** 计数，且必须换 `--out_dir`。旧版子集强制不限量，可直接续跑。旧版 `full` 记录缺少上限，无法区分全量与冒烟，须换目录。
+中断后重跑同一命令即可。已有 WAV 须为 44.1 kHz 单声道 PCM16。无 `_mode.json` 的旧输出目录须换新目录。脚本从 `manifests/_partial/<dataset>__<shard>.jsonl` 恢复已完成的分片。子集模式在读取 tar 成员字节前就跳过范围外的 uttid：WenetSpeech 每个 shard 约 11 GB 的 wav 全部排在 txt 之前，不跳过会把它们全部落临时文件。冒烟用 `--max_per_dataset N` 时注意它按 **每个 shard** 计数，且必须换 `--out_dir`。旧版子集强制不限量，可直接续跑。旧版 `full` 记录缺少上限，无法区分全量与冒烟，须换目录。
 
 机械盘上 tar.gz 的流式读取必须带大缓冲：`tarfile` 默认经 8 KB 的 `BufferedReader` 读压缩流，配 128 KB 的内核 readahead 只有约 18 MB/s；脚本用 16 MB 缓冲打开（`TAR_STREAM_BUF`），实测约 200 MB/s。`--num_workers` 不宜过大，4 路并发时聚合约 115 MB/s；非子集模式也可以分批传 `--datasets`（`_mode.json` 取并集），已完成的分片从 `_partial` 续跑，但最后一次运行须包含全部数据集，`train/val.jsonl` 只覆盖当次传入的数据集。子集模式须一次覆盖所有目标和参考音频所属的数据集，脚本会在写盘前检查 `--datasets`，并在全部 WAV 校验通过后替换清单。
 
@@ -96,11 +97,12 @@ PYTHONPATH=. python scripts/prepare_tts_data.py \
 冻结 FeatEncoder、BaseLM、FSQ、ResidualLM 和投影层，将输出按 patch 缓存。训练时直接读取缓存，省去每轮重复运行 LM 的开销。
 
 ```bash
-# K12 TTS 数据（366 万 patch、11 GB，RTX 5060 Ti 约 3 小时）
+# 已有 v1 缓存可跳过。重算 K12 时用新目录，训练时同步替换下节的两个 LMDB 路径。
+# 366 万 patch、11 GB，RTX 5060 Ti 约 3 小时
 PYTHONPATH=. python scripts/precompute_dit_conditions.py \
     --pretrained_path /data/models/VoxCPM1.5 \
     --manifest /data/datasets/cfg-distill/voxcpm1.5/k12-manifest/manifests/train.jsonl \
-    --out_dir /data/datasets/cfg-distill/voxcpm1.5/lmdb-v2-k12 --batch_size 32 --num_workers 8
+    --out_dir /data/datasets/cfg-distill/voxcpm1.5/lmdb-v2-k12-repro --batch_size 32 --num_workers 8
 
 # 五库全量
 PYTHONPATH=. python scripts/precompute_dit_conditions.py \
@@ -120,9 +122,9 @@ PYTHONPATH=. python scripts/precompute_dit_conditions.py \
 | `cond` | `(64, 4)` | 前一个 patch 的音频特征 |
 | `mask` | `(1, 4)` | loss 权重 |
 
-形状从教师配置推导并写入 `__meta__.json`（连同 `patch_size`、`sample_rate`、`pretrained_path`），训练侧的 `BlockConditionDataset` 只读 `__meta__.json`。每个 patch 3080 字节，每秒音频 6.25 个 patch，每小时约 69 MB：1/20 子集约 6 GB，全量约 126 GB。
+形状从教师配置推导并写入 `__meta__.json`（连同 `patch_size`、`sample_rate`、`pretrained_path`），训练先对照教师配置核验路径、采样率、patch、全部张量形状与缓存精度。每个 patch 3080 字节，每秒音频 6.25 个 patch，每小时约 69 MB：1/20 子集约 6 GB，全量约 126 GB。
 
-**预计算中断后可能重复部分 patch。** 脚本按已写块数恢复，用时长估算应跳过的行数（每行按 `ceil((时长秒数 + 0.0005) × 25 ÷ patch_size)` 计，不含 ref 段）。按毫秒四舍五入的清单取舍入区间上界，避免低估漏行。续跑须保持清单、音频和分块参数不变。需要精确复现时，从空输出目录一次跑完。多卡分片和末块计数见 [LMDB 存储与合并](#lmdb-存储与合并)。
+**预计算中断后可能重复部分 patch。** 脚本按已写块数恢复，用时长估算应跳过的行数（每行按 `ceil((时长秒数 + 0.0005) × 25 ÷ patch_size)` 计，不含 ref 段）。按毫秒四舍五入的清单取舍入区间上界，避免低估漏行。续跑须保持清单、音频和分块参数不变。脚本核对清单 SHA256、样本上限、计算精度、分块大小和教师路径。旧缓存缺摘要时须用新目录预计算，已完成且元数据通过训练校验的 v1 LMDB 仍可直接训练。需要精确复现时，从空输出目录一次跑完。多卡分片和末块计数见 [LMDB 存储与合并](#lmdb-存储与合并)。
 
 ### 3. 训练学生模型
 
@@ -136,20 +138,20 @@ PYTHONPATH=. python scripts/train_voxcpm_distill.py \
     --w 2.0 --batch_size 256 --num_iters $(( 2 * N / 256 )) --num_workers 16 \
     --learning_rate 2.5e-5 --cfg_lr_mult 10 --warmup_steps 500 \
     --t_sampling uniform \
-    --save_path /data/models/voxcpm1.5-0.5b-distill/k12_single_v1
+    --save_path /data/models/voxcpm1.5-0.5b-distill/k12_repro
 ```
 
 `--num_iters` 按 LMDB 实际 patch 数取 2 epoch，开训后不得更改（调度器是单个余弦周期，改总步数会改变学习率曲线）。训练整个学生 DiT，保持 `--train_cfg_only` 关闭。时间步均匀采样以覆盖积分起点附近的大 t，`cfg_mlp` 学习率为主干的 10 倍。若用 `--init_dit` 热启动，只替换学生权重。
 
 - **新训练先看首步 loss**，规则见[首步 loss 基准](#首步-loss-基准)。
-- **续训时核对 step 和学习率**。重跑同一命令会自动读取 `latest.pt`，恢复学生与优化器，并按当前总步数重放调度器。数据顺序不恢复。要独立开新实验，请换用新的 `--save_path`。
-- **结束时检查日志**。确认跑满计划步数且没有 `DIVERGED`。触发发散保护也会写出 `final/`。
+- **续训时核对 step 和学习率**。`--save_path` 必填。已有 `final/` 时拒绝启动，未完成实验重跑同一命令会自动读取 `latest.pt`，恢复学生与优化器，并按当前总步数重放调度器。数据顺序不恢复。要独立开新实验，请换用新的 `--save_path`。
+- **结束时检查日志**。确认跑满计划步数且没有 `DIVERGED`。发散时只保存到 `diverged/` 并以非零状态退出。
 
 | 保存目录下的文件 | 默认写入时机 | 用途 |
 |---|---|---|
 | `latest.pt` | 每 200 步滚动更新 | 断点续训 |
 | `step_0016000/model.safetensors` 等 | 每 2,000 步（`--save_interval`） | 评测和部署选型 |
-| `final/model.safetensors` | 训练结束或触发发散保护 | 核对训练状态后评测 |
+| `final/model.safetensors` | 正常完成计划步数 | 核对训练状态后评测 |
 | `train.log` | 每 50 步 | `loss/lr/ips` 记录 |
 
 #### 首步 loss 基准
@@ -179,8 +181,8 @@ PYTHONPATH=. python scripts/train_voxcpm_distill.py \
 
 训练产物只包含学生 DiT 的 estimator 权重，91 个张量，键名不带 `feat_decoder.estimator.` 前缀，包含 `cfg_mlp`。其余模块继续使用官方权重。
 
-- **下游尚未适配**。`model-export` 的 `--dit-weights`/`tools.verify_distill`/`tools.record_distill_dit`、`inference` 的 `dit_replay` 和 `quantization` 的校验脚本都按 0.5B 写死（55 键、`(64,2)`、`patch_size == 2`），且依赖官方 1.5 迁移先完成；待改项见[迁移说明 §3.5](../docs/migration-voxcpm1.5.md#35-cfg-distill)。1.5 蒸馏版预期张量数：FP32 621、GGUF 583。
-- **本机推理对比**用 `scripts/test_distill_inference.py`：基线走教师 + CFG 双前向，再加载学生切到 `distill_solver`。`--dit_weights ""` 不加载学生，只切换求解器（零初始化学生 == 教师条件分支），用于训练前核对接线。推理须保持 `distill_use_dt=False`（学生恒以 dt=0 训练），并传 `cfg_value=2.0`。
+- **导出和量化已适配**。用 `--dit-weights`、`tools.verify_distill` 和 `tools.record_distill_dit` 处理 1.5 学生。FP32 共 621 个张量，GGUF 共 583 个。主机回放支持 128 帧 `[64,4]` 输入，候选的数值问题见 [L1 超差分析](../docs/precision-voxcpm15-20261220.md#5-原量化版超差复验)。
+- **本机推理对比**用 `PYTHONPATH=. python scripts/test_distill_inference.py --prompt_wav ../assets/zero_shot_prompt.wav --prompt_text "$(cat ../assets/zero_shot_prompt.txt)"`。脚本只报告生成耗时和音频统计。基线走教师 + CFG 双前向，再加载学生切到 `distill_solver`。`--dit_weights ""` 不加载学生，只切换求解器（零初始化学生 == 教师条件分支），用于训练前核对接线。推理须保持 `distill_use_dt=False`（学生恒以 dt=0 训练），并传 `cfg_value=2.0`。
 - **评测**用 `scripts/gen_cv3_audio.py` 生成 CV3-Eval 音频，再按[评测流程](../eval/README.md)用 `eval_all.sh` 计算 CER/WER、SIM、DNSMOS。输出为 44.1 kHz，评分模型的输入为 16 kHz，核对各脚本是否自行重采样。
 
 ```python
@@ -202,7 +204,7 @@ decoder.distill_use_dt = False
 
 | 项目 | 数值 |
 |---|---|
-| 来源 | `~/code/voxcpm1.5-qcom/k12_tts_out/`，由 `k12_tts_input.json`（246,156 条教材分块）合成，已合成 97,777 条 |
+| 来源 | `/data/datasets/cfg-distill/voxcpm1.5/k12_tts_out/`，由 `k12_tts_input.json`（246,156 条教材分块）合成，已合成 97,777 条 |
 | 音频 | 44.1 kHz mono PCM16，单一音色；中位 6.0 秒，范围 0.7～16.3 秒 |
 | 文本 | `final` 字段（规整后实际合成文本）；中文 83%、英文 17%（英文主要为小学英语教材） |
 | 学段 | 小学 43,651 条、初中 50,391 条（按保留下来的 94,042 条计） |
@@ -246,7 +248,7 @@ Emilia 可用 `--min_dnsmos` 过滤低质量样本，默认关闭。其官方 va
 | 续训学习率提前接近零 | 对照总步数与恢复步数。调度器若先恢复状态再快进，会重复累计步数。 |
 | 热启动后 loss 突升 | 核对教师副本是否来自官方权重。曾因教师也加载学生权重，loss 从约 0.03 跳到 0.7。 |
 | 训练 loss 低，合成错误多 | 用 ASR 评测完整生成结果。单独计算速度场 MSE 时按有效 mask 归一化，历史样本中约 26% 为填充，计入后 MSE 曾虚高约 3 倍。 |
-| 预计算报采样率不符 | 清单里的 wav 不是 44.1 kHz，多半是用了 0.5B 时代的 `tts-data/processed`；用 `prepare_tts_data.py` 重新整理。 |
+| 预计算报采样率不符 | 清单里的 wav 不是 44.1 kHz，多半是用了 0.5B 时代的 `tts-data/processed`；用 `prepare_tts_data.py` 指定全新 `--out_dir` 重新整理。 |
 | GPU 空闲，训练降到 1～2 it/s | 检查机械盘是否同时进行同步或打包。冒烟时 B=256、4 worker 约 8.7 it/s。 |
 
 ### 源码入口

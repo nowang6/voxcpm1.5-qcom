@@ -1,7 +1,7 @@
 #!/usr/bin/env python
 """L0 块级验证：量化产物全文件逐张量反量化 vs fp16 输入 GGUF（docs/quantization-qa.md §2 L0 层）。
 
-对全文件 468 个张量逐一校验，把量化误差约束在格式理论上界内：
+对全文件 579 个张量（VoxCPM1.5；蒸馏版 583）逐一校验，把量化误差约束在格式理论上界内：
 
 * 结构断言：类型直方图精确匹配（复用 validate_prefill_q4_0 的
   expected_histograms，自动识别在役 q4_0 策略 / 阶段⑥ q?k_mlp 实验族 /
@@ -22,7 +22,7 @@ fp16 自对照：--gguf 指向 fp16 基线时全部张量走保留组口径，�
 验证脚本自身正确性的前置哨兵（同 validate_prefill_q4_0 的 fp16 自对照）。
 
 用法（在 model-export 的 .venv 下）:
-    python validate_block_level.py --gguf ../models/voxcpm-0.5b-unified-q4_0.gguf
+    python validate_block_level.py --gguf ../models/voxcpm1.5-0.5b-distill-unified-q4_0.gguf
     python validate_block_level.py --gguf <候选产物>.gguf --report-only   # 诊断口径
 """
 from __future__ import annotations
@@ -42,14 +42,16 @@ from gguf.quants import dequantize
 
 # 复用主验收脚本的结构断言口径（直方图分档 / K 量化名称模式），防止两处漂移
 from validate_prefill_q4_0 import (
+    EXPECT_TOTAL as EXPECTED_TOTAL,
+)
+from validate_prefill_q4_0 import (
     Q4K_MLP_K_TYPES,
     Q4K_MLP_NAME_PATTERN,
+    checked_f16_groups,
     count_distill_extra,
     expected_histograms,
     mlp_k_type_in,
 )
-
-EXPECTED_TOTAL = 468  # 官方口径（与 tools/export_gguf.EXPECTED_TOTAL 一致）；蒸馏版 +4（dit.cfg_mlp.*）
 
 # 逐类型理论上界（相对张量全局 amax；分块上界对全局 amax 保守成立）+ 1% 余量。
 # 注意 ggml 量化类型的块 scale d 以 fp16 存储，d 的舍入（相对误差 ≤ 2^-11）
@@ -70,9 +72,8 @@ REL_GATES = {
 NEAR_ZERO_ROW_AMAX = 1e-3  # 近零行阈值（与 embed_tokens 块级专项同口径）
 
 
-def load_tensors(gguf_path: str) -> dict[str, tuple[np.ndarray, str]]:
+def load_tensors(reader: GGUFReader) -> dict[str, tuple[np.ndarray, str]]:
     """读取 GGUF 全部张量 → {name: (data, type_name)}（data 为原始存储视图）。"""
-    reader = GGUFReader(gguf_path)
     return {t.name: (t.data, t.tensor_type.name) for t in reader.tensors}
 
 
@@ -99,7 +100,7 @@ def main() -> None:
     ap.add_argument("--gguf", required=True, help="量化产物 GGUF 路径（或 fp16 基线自对照）")
     ap.add_argument(
         "--fp16",
-        default=str(Path(__file__).resolve().parent.parent / "models" / "voxcpm-0.5b-unified-fp16.gguf"),
+        default=str(Path(__file__).resolve().parent.parent / "models" / "voxcpm1.5-0.5b-distill-unified-fp16.gguf"),
         help="fp16 输入 GGUF（反量化对照基准）",
     )
     ap.add_argument("--report-only", action="store_true",
@@ -108,9 +109,10 @@ def main() -> None:
     args = ap.parse_args()
 
     print(f"[L0] 加载产物 {args.gguf}")
-    quant = load_tensors(args.gguf)
+    reader = GGUFReader(args.gguf)
+    quant = load_tensors(reader)
     print(f"[L0] 加载 fp16 基准 {args.fp16}")
-    ref = load_tensors(args.fp16)
+    ref = load_tensors(GGUFReader(args.fp16))
 
     # ---- 结构断言：名称集合 + 类型直方图 ----
     assert set(quant) == set(ref), (
@@ -131,7 +133,7 @@ def main() -> None:
 
     quantized = any(t in full_stats for t in ("Q4_0", "Q8_0") + Q4K_MLP_K_TYPES)
     if quantized:
-        expect_full, _ = expected_histograms(full_stats, distill_extra)
+        expect_full, _ = expected_histograms(full_stats, distill_extra, checked_f16_groups(reader))
         assert full_stats == expect_full, f"全文件类型直方图 {full_stats} ≠ 预期 {expect_full}"
         k_type = mlp_k_type_in(full_stats)
         if k_type is not None:

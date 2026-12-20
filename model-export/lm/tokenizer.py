@@ -1,6 +1,6 @@
 """VoxCPM 文本分词：LlamaTokenizerFast + 多字中文 token 拆分 wrapper。
 
-复刻 VoxCPM-0.5B voxcpm/model/utils.py:40-138 的 mask_multichar_chinese_tokens
+复刻 VoxCPM1.5 voxcpm/model/utils.py:40-140 的 mask_multichar_chinese_tokens
 （不 import voxcpm，仅依赖 transformers）：
 
     tokens = tokenizer.tokenize(text)            # 无 BOS、无特殊 token
@@ -8,7 +8,7 @@
     ids = tokenizer.convert_tokens_to_ids(tokens)
 
 tokenizer 文件（tokenizer.json / tokenizer_config.json / special_tokens_map.json）
-来自官方模型目录（默认 /data/models/VoxCPM-0.5B），本地加载无网络。
+来自官方模型目录（默认 /data/models/VoxCPM1.5，分词器文件与 0.5B 逐字节相同），本地加载无网络。
 词表 73448 与 base_lm.embed_tokens 完全对齐。
 
 parity 校验：对录制文本 tokenize 的结果必须与 tools/record_mock 录制的
@@ -19,7 +19,7 @@ prefill.npz["text_token"] 前 len(ids) 位逐位一致（tools.tts 内置硬校�
 from collections.abc import Callable
 from pathlib import Path
 
-DEFAULT_MODEL_DIR = "/data/models/VoxCPM-0.5B"
+DEFAULT_MODEL_DIR = "/data/models/VoxCPM1.5"
 
 
 def build_text_tokenizer(model_dir: str | Path = DEFAULT_MODEL_DIR) -> Callable[[str], list[int]]:

@@ -1,7 +1,7 @@
 #!/usr/bin/env python
 """文本 → 语音端到端工具（阶段①~⑤' 统一管线，无 mock）。
 
-链路（对齐 VoxCPM-0.5B voxcpm.py 的 generate 主路径）：
+链路（对齐 VoxCPM1.5 voxcpm.py 的 generate 主路径）：
 
     文本 tokenize（lm/tokenizer.py，与原仓 wrapper 逐位一致）
       → build_prefill_inputs（text_token + [101] + zeros；feat = zeros ⊕ prompt latent）
@@ -13,10 +13,10 @@
             stop      = argmax(stop_head(SiLU(stop_proj(lm_hidden))))==1 且 i>min_len
             curr_embed = enc_to_lm_proj(feat_encoder(pred_feat))  # ⑤ 真实反馈
             ③ base_lm 单步（fsq 后作 lm_hidden）→ ④ residual_lm 单步
-      → ① AudioVAE 流式解码（窗口尾部 1280 采样拼接）→ wav
+      → ① AudioVAE 流式解码（窗口尾部 patch_len 采样拼接）→ wav
 
 参考音色：assets/mock/prefill.npz 的 prompt_feat（tools/record_mock 对原仓
-真实推理录制的 prompt latent，denoise 后；非 mock）。⑥ AudioVAE Encoder
+真实推理录制的 prompt latent，原仓 1.5 不降噪；非 mock）。⑥ AudioVAE Encoder
 暂缓，故不支持任意参考 wav。
 
 噪声来源：默认 torch.Generator(--seed) 现采；--x0-dir 时逐帧取录制
@@ -49,10 +49,11 @@ from dit.config import DitConfig
 from dit.sampler import sample_patch_distill
 from feat import FeatureEncoderStep
 from lm import PromptPrefill, build_prefill_inputs
+from lm.prefill import STREAMING_PREFIX_LEN
 from lm.tokenizer import DEFAULT_MODEL_DIR, build_text_tokenizer
-from vae import AudioVAE
+from vae import AudioVAE, AudioVAEConfig
 
-from tools.common import ASSETS, MOCK_DIR, WEIGHTS_DIR, WEIGHTS_DISTILL_DIR, read_manifest
+from tools.common import ASSETS, MOCK_DIR, WEIGHTS_DIR, WEIGHTS_DISTILL_DIR, decode_window, read_manifest
 
 MANIFEST_PATH = MOCK_DIR / "manifest.json"
 OUT_DIR = ASSETS / "out"
@@ -95,6 +96,20 @@ def rearrange_latent(patches: list[torch.Tensor]) -> torch.Tensor:
     return z.permute(0, 3, 1, 2).reshape(b, d, -1)
 
 
+def validate_prompt(feat: torch.Tensor, manifest: dict, config: DitConfig) -> None:
+    vae = AudioVAEConfig()
+    if (manifest["patch_size"] != config.patch_size
+            or manifest["patch_len_samples"] != config.patch_size * vae.hop_length
+            or manifest["sample_rate"] != vae.sample_rate):
+        raise ValueError("manifest 的 patch_size、采样点数或采样率与模型不符，请重新录制")
+    shape = (config.patch_size, config.in_channels)
+    if feat.ndim != 3 or feat.shape[1:] != shape or feat.shape[0] < STREAMING_PREFIX_LEN - 1:
+        raise ValueError(f"prompt_feat 形状 {tuple(feat.shape)}，预期 [T_a,{shape[0]},{shape[1]}]，"
+                         f"T_a 至少为 {STREAMING_PREFIX_LEN - 1}，请按 inference/README.md 重新提取")
+    if not torch.isfinite(feat).all():
+        raise ValueError("prompt_feat 含非有限值")
+
+
 def main() -> None:
     args = parse_args()
     device = "cpu"
@@ -123,8 +138,16 @@ def main() -> None:
     print(f"  target_text: {text}")
 
     # ---------------- 参考音色 latent 资产（真实录制，非 mock） ----------------
-    prompt_npz = np.load(args.prompt_feat)
-    prompt_feat = torch.from_numpy(prompt_npz["prompt_feat"]).to(device)  # [T_a,2,64]
+    config = DitConfig(use_distill=args.distill)
+    with np.load(args.prompt_feat) as prompt_npz:
+        prompt_feat = torch.from_numpy(prompt_npz["prompt_feat"]).to(device)  # [T_a,P,64]
+        validate_prompt(prompt_feat, manifest, config)
+        if args.x0_dir is not None:
+            if not {"text_token", "audio_length"}.issubset(prompt_npz.files):
+                raise ValueError("--x0-dir 对拍需要同批录制的 prefill.npz")
+            rec_ids = prompt_npz["text_token"]
+            if int(prompt_npz["audio_length"].item()) != prompt_feat.size(0):
+                raise ValueError("录制的 audio_length 与 prompt_feat 不符")
     audio_length = prompt_feat.size(0)
     print(f"  prompt latent: {tuple(prompt_feat.shape)}（来自 {Path(args.prompt_feat).name}）")
 
@@ -134,12 +157,8 @@ def main() -> None:
     target_text_length = len(tokenize(text))
 
     # --x0-dir 模式硬校验：输入文本/tokenizer 必须与录制完全一致，否则对比无意义
-    if args.x0_dir is not None:
-        rec_ids = prompt_npz["text_token"][: len(text_token_ids)]
-        assert (np.array(text_token_ids, dtype=np.int64) == rec_ids).all(), (
-            "--x0-dir 模式要求 --text/--prompt-text 与录制一致（tokenizer parity 失败）"
-        )
-        assert int(prompt_npz["audio_length"]) == audio_length
+    if args.x0_dir is not None and not np.array_equal(text_token_ids, rec_ids[:len(text_token_ids)]):
+        raise ValueError("--x0-dir 模式要求 --text/--prompt-text 与录制一致（tokenizer parity 失败）")
 
     # ---------------- 加载模型（统一权重，fp32；VAE 恒 fp32） ----------------
     print("加载 PromptPrefill + DiT + FeatureEncoder + AudioVAE（unified.safetensors）…")
@@ -157,7 +176,7 @@ def main() -> None:
             "请先运行 python -m tools.export_weights --dit-weights"
         )
         dit = VoxCPMLocDiT.from_weights(
-            WEIGHTS_DISTILL_DIR, config=DitConfig(use_distill=True), device=device)
+            WEIGHTS_DISTILL_DIR, config=config, device=device)
     else:
         dit = VoxCPMLocDiT.from_weights(WEIGHTS_DIR, device=device)
     feat = FeatureEncoderStep.from_weights(WEIGHTS_DIR, device=device)
@@ -180,10 +199,12 @@ def main() -> None:
 
     lm_hidden = r.lm_hidden                    # 末位（音频位，fsq 后）
     residual_hidden = r.residual_hidden
-    prefix_feat_cond = r.prefix_feat_cond      # [1,2,64] prompt 末尾 patch
+    prefix_feat_cond = r.prefix_feat_cond      # [1,P,64] prompt 末尾 patch
     pred_feat_seq = (
         list(r.context_patches.split(1, dim=1)) if r.context_patches is not None else []
     )
+
+    context_count = len(pred_feat_seq)
 
     # max_len = min(按文本长度估的上限, 调用方上限)（voxcpm.py L712-714）
     effective_max = min(int(target_text_length * 6.0 + 10), args.max_len, ar_cap)
@@ -203,7 +224,7 @@ def main() -> None:
         """第 i 帧初始噪声：优先录制 x0；dtype 对齐 mu（sampler 以 mu.dtype 为基准）。"""
         if i < len(x0_captures):
             return torch.from_numpy(x0_captures[i]).to(device=device, dtype=dtype)
-        shape = (B, 64, 2)
+        shape = (B, config.in_channels, config.patch_size)
         noise = (
             torch.randn(*shape, generator=gen) if gen is not None else torch.randn(*shape)
         ) * manifest.get("temperature", 1.0)
@@ -259,13 +280,13 @@ def main() -> None:
             elif i % 20 == 0:
                 print(f"  [m5] frame {i:4d}: mu cos={mu_cos:.6f}，latent cos={latent_cos:.6f}{tag}")
 
-        pred_feat = latent.transpose(1, 2).to(dtype)  # [1,2,64]
+        pred_feat = latent.transpose(1, 2).to(dtype)  # [1,P,64]
         prefix_feat_cond = pred_feat
-        pred_feat_seq.append(pred_feat.unsqueeze(1))  # [1,1,2,64]
+        pred_feat_seq.append(pred_feat.unsqueeze(1))  # [1,1,P,64]
 
-        if streaming:  # 窗口 = 尾 3 patch（首窗含 prompt 垫片），解码取尾部 1280 采样
-            z = rearrange_latent(pred_feat_seq[-3:])
-            chunks.append(vae.decode(z.float()).reshape(-1)[-patch_len:])
+        if streaming:  # 窗口 = 尾 3 patch（首窗含 prompt 垫片），解码取尾部 patch_len 采样
+            z = rearrange_latent(pred_feat_seq[-STREAMING_PREFIX_LEN:])
+            chunks.append(decode_window(vae, z, patch_len))
 
         # 停止判定（作用在本帧 fsq 后 lm_hidden 上）
         stop_logits = prefill.base.stop_head(prefill.base.stop_actn(prefill.base.stop_proj(lm_hidden)))
@@ -301,8 +322,7 @@ def main() -> None:
     else:
         z_all = rearrange_latent(pred_feat_seq)
         wav = vae.decode(z_all.float()).reshape(-1).cpu().numpy()
-        if audio_length > 0:  # 裁掉 prompt 垫片（voxcpm.py L748，streaming_prefix_len=3）
-            wav = wav[patch_len * 2 :]
+        wav = wav[patch_len * context_count :]
     output = Path(args.output)
     sf.write(output, wav, sr)
     print(f"[wav] {output}（{len(wav) / sr:.2f} s，{len(wav)} 采样 @ {sr} Hz）")

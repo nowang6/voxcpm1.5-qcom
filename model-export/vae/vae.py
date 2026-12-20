@@ -1,4 +1,4 @@
-"""AudioVAE 封装（CausalEncoder + CausalDecoder），逻辑对齐 VoxCPM-0.5B audio_vae.py L281-377。
+"""AudioVAE 封装（CausalEncoder + CausalDecoder），逻辑对齐 VoxCPM1.5 audio_vae.py L281-377。
 
 与原实现的差异：
 - 权重从本仓导出的 safetensors 加载（from_weights），不依赖 audiovae.pth；
@@ -76,7 +76,7 @@ class AudioVAE(nn.Module):
 
     # ------------------------------------------------------------------ 前向
     def preprocess(self, audio_data: torch.Tensor, sample_rate: int | None = None) -> torch.Tensor:
-        """右侧补零到 hop_length(640) 的整数倍，与原实现 L335-344 一致。"""
+        """右侧补零到 hop_length(1764) 的整数倍，与原实现 L335-344 一致。"""
         if sample_rate is None:
             sample_rate = self.sample_rate
         assert sample_rate == self.sample_rate

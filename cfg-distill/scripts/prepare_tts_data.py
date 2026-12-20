@@ -28,7 +28,7 @@
 manifest 每行字段：audio / text / duration / ref_audio / dataset / speaker / uttid，
 带官方 valid 的数据集额外带 ``split``（``train`` / ``valid``），
 与 scripts/precompute_dit_conditions.py 及 train.py 的输入约定一致。
-ref_audio 为同 (dataset, speaker) 组内随机选取的 3-10s 样本（组内独苗或无候选时为空串）。
+ref_audio 为同 (dataset, speaker) 组内随机选取的 3-10s 样本（排除自身 uttid 后无候选时为空串）。
 
 子集模式（``--subset_manifest``）：只整理给定清单（如历史 demo 子集的 train/val.jsonl）中
 出现过的 uttid 及其 ref_audio，并把清单逐行重写到新目录（text/duration/配对/划分原样保留）。
@@ -139,6 +139,12 @@ def _wav_path(out_dir, dataset, speaker, uttid):
     return out_dir / "audio" / dataset / _safe_name(speaker) / f"{_safe_name(uttid)}.wav"
 
 
+def check_cached_wav(path, info):
+    if info.samplerate != TARGET_SR or info.channels != 1 or info.subtype != "PCM_16":
+        raise ValueError(f"{path}: {info.samplerate} Hz / {info.channels} ch / {info.subtype}，"
+                         f"预期 {TARGET_SR} Hz mono PCM16，请换 --out_dir")
+
+
 def _emit(rows, stats, *, dataset, uttid, speaker, text, src, out_dir, cfg,
           fast_copy=False, extra=None):
     """解码 + 过滤 + 写 wav + 追加 manifest 行。被各数据集处理器共用。
@@ -163,16 +169,16 @@ def _emit(rows, stats, *, dataset, uttid, speaker, text, src, out_dir, cfg,
     if src is None or wav_path.exists():
         try:
             info = sf.info(wav_path)
-            duration = info.frames / float(info.samplerate)
-            stats["reuse_existing"] += 1
         except Exception:  # noqa: BLE001 —— 截断/损坏的缓存文件回退重解码
             # 上次运行被中断时可能留下截断文件；有源字节则重新解码，否则丢弃
             if src is None:
                 stats["corrupt_existing"] += 1
                 return
             wav_path.unlink(missing_ok=True)
-            src = src
         else:
+            check_cached_wav(wav_path, info)
+            duration = info.frames / float(info.samplerate)
+            stats["reuse_existing"] += 1
             src = None
     if src is not None:
         duration = None
@@ -468,14 +474,16 @@ def assign_ref_audio(rows, ref_min_dur, ref_max_dur, seed):
     n_paired = 0
     for idxs in groups.values():
         # 组内符合 prompt 时长区间的候选
-        cand = [i for i in idxs if ref_min_dur <= rows[i]["duration"] <= ref_max_dur]
-        if len(cand) < 2:
-            continue
+        cand = list({rows[i]["uttid"]: rows[i]["audio"] for i in idxs
+                     if ref_min_dur <= rows[i]["duration"] <= ref_max_dur}.items())
         for i in idxs:
-            j = rng.choice(cand)
-            if j == i:
-                j = cand[(cand.index(i) + 1) % len(cand)]
-            rows[i]["ref_audio"] = rows[j]["audio"]
+            rows[i]["ref_audio"] = ""
+            if not cand or (len(cand) == 1 and cand[0][0] == rows[i]["uttid"]):
+                continue
+            pos = rng.randrange(len(cand))
+            if cand[pos][0] == rows[i]["uttid"]:
+                pos = (pos + 1) % len(cand)
+            rows[i]["ref_audio"] = cand[pos][1]
             n_paired += 1
     return n_paired
 
@@ -527,12 +535,20 @@ def write_manifests(rows_by_dataset, out_dir, val_per_dataset, seed):
     return stats
 
 
+def check_subset_names(paths):
+    counts = Counter(Path(p).stem for p in paths)
+    duplicates = [name for name, n in counts.items() if n > 1]
+    if duplicates:
+        raise SystemExit(f"子集清单输出名重复：{duplicates}，请先重命名源清单")
+
+
 def write_subset_manifests(subset_paths, out_dir):
     """子集模式：按源清单逐行重写 ``audio`` / ``ref_audio`` 到 ``out_dir``。
 
     text、duration、ref 配对与 train/val 划分原样保留（与源清单逐行一致），
     任一 wav 未生成即报错列出，避免带缺口的清单进入预计算。
     """
+    check_subset_names(subset_paths)
     man_dir = out_dir / "manifests"
     man_dir.mkdir(parents=True, exist_ok=True)
     # 全部清单的目标和参考音频都存在后再替换正式文件。
@@ -553,6 +569,8 @@ def write_subset_manifests(subset_paths, out_dir):
                     for p in (r["audio"], r.get("ref_audio")):
                         if p and not Path(p).exists():
                             missing.append(p)
+                        elif p:
+                            check_cached_wav(p, sf.info(p))
                     g.write(json.dumps(r, ensure_ascii=False) + "\n")
                     n += 1
             counts[name] = n
@@ -594,6 +612,7 @@ def main():
     # 子集模式：收集范围键（目标 uttid ∪ ref_audio），并强制关闭 max_per_dataset（两者语义冲突）
     subset = None
     if args.subset_manifest:
+        check_subset_names(args.subset_manifest)
         subset = load_subset_keys(args.subset_manifest)
         missing = sorted(subset.keys() - set(args.datasets))
         if missing:
@@ -626,6 +645,8 @@ def main():
             raise SystemExit(f"{out_dir} 已按其他模式整理过（{old}），拒绝混用；请换 --out_dir")
         mode["datasets"] = sorted(set(old.get("datasets", [])) | set(args.datasets))
     else:
+        if (out_dir / "audio").exists() or any(man_dir.iterdir()):
+            raise SystemExit(f"{out_dir} 存在无 _mode.json 的旧数据，无法确认采样率和模式，请换 --out_dir")
         mode["datasets"] = sorted(args.datasets)
     mode_path.write_text(json.dumps(mode, ensure_ascii=False, indent=2), encoding="utf-8")
 
@@ -662,6 +683,8 @@ def main():
                 if pp.exists():
                     with open(pp, encoding="utf-8") as f:
                         rows = [json.loads(line) for line in f]
+                    for row in rows:
+                        check_cached_wav(row["audio"], sf.info(row["audio"]))
                     rows_by_dataset[dataset].extend(rows)
                     n_resumed += 1
                     continue
@@ -672,21 +695,26 @@ def main():
     )
 
     # shard 级并行处理，汇总 rows 与过滤统计
+    failed = 0
     with Pool(args.num_workers) as pool:
         for dataset, shard, rows, stats, err in pool.imap_unordered(_worker, tasks):
             if err:
                 print(f"[error] {shard}: {err}", flush=True)
+                failed += 1
+                continue
             rows_by_dataset[dataset].extend(rows)
             filter_stats[dataset].update(stats)
-            if not err:
-                # 原子写 partial checkpoint，进程被 kill 也不会留下半个文件
-                pp = _partial_path(dataset, shard)
-                tmp = pp.with_suffix(".jsonl.tmp")
-                with open(tmp, "w", encoding="utf-8") as f:
-                    for r in rows:
-                        f.write(json.dumps(r, ensure_ascii=False) + "\n")
-                tmp.rename(pp)
+            # 原子写 partial checkpoint，进程被 kill 也不会留下半个文件
+            pp = _partial_path(dataset, shard)
+            tmp = pp.with_suffix(".jsonl.tmp")
+            with open(tmp, "w", encoding="utf-8") as f:
+                for r in rows:
+                    f.write(json.dumps(r, ensure_ascii=False) + "\n")
+            tmp.rename(pp)
             print(f"[done] {dataset} {Path(shard).name}: +{len(rows)} 条 {dict(stats)}", flush=True)
+
+    if failed:
+        raise SystemExit(f"{failed} 个分片失败，已保留成功分片，未更新清单")
 
     # 同 speaker ref_audio 配对 + 写 manifest
     all_rows = [r for rows in rows_by_dataset.values() for r in rows]

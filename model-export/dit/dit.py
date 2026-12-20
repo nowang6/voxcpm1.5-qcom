@@ -1,7 +1,7 @@
-"""VoxCPMLocDiT 独立实现（CFM 单步估计器），逻辑对齐 VoxCPM-0.5B locdit/local_dit.py。
+"""VoxCPMLocDiT 独立实现（CFM 单步估计器），逻辑对齐 VoxCPM1.5 locdit/local_dit.py。
 
 与原实现的差异：
-- 权重从本仓导出的 safetensors 加载（from_weights），不依赖 pytorch_model.bin；
+- 权重从本仓导出的 safetensors 加载（from_weights），不依赖 model.safetensors；
 - decoder 为本仓零依赖 MiniCPM 子集（dit/minicpm.py），只返回 hidden；
 - 推理仓用途，forward 包裹 torch.no_grad。
 """

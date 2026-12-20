@@ -2,14 +2,14 @@
 """阶段③ Base LM 量化产物 模型级数值验证。
 
 读取 quantization 产出的 unified GGUF（q4_0 策略产物：base_lm 全 Q8_0 +
-audio_vae 卷积 q4_0 + dit 保 F16），反量化 base_lm.*/fsq_layer.*/stop_*
+AudioVAE 与 DiT 离线混合精度），反量化 base_lm.*/fsq_layer.*/stop_*
 子树（224 张量），注入本仓 BaseLMStep，复刻 tools.verify 腿 3 的 mock 协议
 （T_past ∈ {0,10,50,100} × 链式 2 步、相同 seed 的 randn embed / randn
 past_kv），与原仓库 fp32 参考（MiniCPMModel.forward_step + fsq_layer +
 stop 头）对照，报告 raw_hidden / fsq_hidden / stop_logits / kv_cache 的
 max|Δ| 与 Pearson。
 
-最终产物（base_lm 全 Q8_0）实测汇总（8 组对拍最大值）：
+VoxCPM-0.5B 历史产物（base_lm 全 Q8_0）实测汇总（8 组对拍最大值）：
   raw  max|Δ|=1.05e-01  min Pearson=0.99983
   fsq  max|Δ|=3.46e-02（< 1/3 FSQ 网格步长 1/9）  min Pearson=0.99795
   stop max|Δ|=1.08e-01  min Pearson=1.00000
@@ -17,7 +17,7 @@ max|Δ| 与 Pearson。
 
 用法（在 model-export 的 .venv 下）:
     python ../quantization/validate_base_lm_q4_0.py \
-        --gguf ../models/voxcpm-0.5b-unified-q4_0.gguf
+        --gguf ../models/voxcpm1.5-0.5b-distill-unified-q4_0.gguf
 """
 from __future__ import annotations
 
@@ -36,19 +36,18 @@ import torch.nn.functional as F
 from gguf import GGUFReader
 from gguf.quants import dequantize
 from lm import BaseLMStep
-from lm.config import LmConfig
 from tools.verify import _fill_mock_kv, build_orig_base_lm_parts
+from validate_prefill_q4_0 import lm_config_from_gguf
 
 LM_PREFIXES = ("base_lm.", "fsq_layer.", "stop_proj.", "stop_head.")
 
 
-def load_lm_state_dict(gguf_path: str) -> tuple[dict[str, torch.Tensor], dict[str, int]]:
+def load_lm_state_dict(reader: GGUFReader) -> tuple[dict[str, torch.Tensor], dict[str, int]]:
     """从 GGUF 反量化 Base LM 子树，返回 (prefixed state_dict, 类型统计)。
 
     embed_tokens（阶段⑤' 随 GGUF 导出，量化侧 Q8_0）不参与单步前向，过滤掉
     （本脚本用 vocab_size=0 构造 BaseLMStep，避免 287 MiB 冗余加载）。
     """
-    reader = GGUFReader(gguf_path)
     sd: dict[str, torch.Tensor] = {}
     stats: dict[str, int] = {}
     for t in reader.tensors:
@@ -77,12 +76,14 @@ def main() -> None:
     device = args.device
 
     print(f"[Q4] 加载并反量化 {args.gguf} …")
-    sd, stats = load_lm_state_dict(args.gguf)
+    reader = GGUFReader(args.gguf)
+    config = lm_config_from_gguf(reader)
+    sd, stats = load_lm_state_dict(reader)
     print(f"[Q4] Base LM 子树 {len(sd)} 张量: {dict(sorted(stats.items()))}")
     assert len(sd) == 224, f"预期 224 个 LM 张量，实得 {len(sd)}"
 
     print(f"[Q4] 构造 BaseLMStep 并注入反量化权重（device={device}）…")
-    mine = BaseLMStep(LmConfig(vocab_size=0))  # 单步验证不含 embed_tokens（已过滤）
+    mine = BaseLMStep(config.model_copy(update={"vocab_size": 0}))  # 单步验证不含 embed_tokens（已过滤）
     mine.load_state_dict(sd, strict=True)
     mine.to(device=device, dtype=torch.float32)
     mine.eval()
@@ -97,14 +98,16 @@ def main() -> None:
     for t_past in (0, 10, 50, 100):  # 与 tools.verify 腿 3 完全相同的协议
         for step_i in range(2):
             gen = torch.Generator().manual_seed(t_past * 100 + step_i)
-            input_embed = torch.randn(1, 1024, generator=gen).to(device)
+            input_embed = torch.randn(1, config.hidden_size, generator=gen).to(device)
             position_id = torch.tensor([t_past + step_i]).to(device)
 
             if step_i == 0:
                 mine.base_lm.kv_cache.kv_cache.zero_()
                 orig_lm.kv_cache.kv_cache.zero_()
-                _fill_mock_kv(mine.base_lm.kv_cache, t_past, seed=t_past, num_layers=24, nkv=2, head_dim=64)
-                _fill_mock_kv(orig_lm.kv_cache, t_past, seed=t_past, num_layers=24, nkv=2, head_dim=64)
+                _fill_mock_kv(mine.base_lm.kv_cache, t_past, seed=t_past, num_layers=config.num_hidden_layers,
+                              nkv=config.num_key_value_heads, head_dim=config.head_dim)
+                _fill_mock_kv(orig_lm.kv_cache, t_past, seed=t_past, num_layers=config.num_hidden_layers,
+                              nkv=config.num_key_value_heads, head_dim=config.head_dim)
 
             out = mine.forward_step(input_embed, position_id)
             with contextlib.redirect_stdout(io.StringIO()), torch.no_grad():

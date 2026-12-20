@@ -2,7 +2,7 @@
 
 使用简体中文。先读 [架构与决策](docs/architecture.md)，再读相关子工程的 README。Python 仅用各子工程的 uv 环境，先 `source .venv/bin/activate`，禁用全局 Python。
 
-**迁移状态（2026-12-18）**：目标是 VoxCPM1.5，原仓 `~/code/voxcpm1.5-0.5b`，权重 `/data/models/VoxCPM1.5`，输出 44.1 kHz，每轮生成 4 个 latent 帧。文档已按新模型更新，**代码仍按 VoxCPM-0.5B 实现**；`cfg-distill/` 例外，其代码已于 2026-12-19 按 VoxCPM1.5 迁移并通过冒烟，首个学生权重 `k12_single_v1` 已训出（待评测）。改代码前先读[迁移说明](docs/migration-voxcpm1.5.md)，按其第 3 节的清单修改，按第 4 节重新验收。下文标注"VoxCPM-0.5B"的配置和记录在替换前仍只描述旧模型。
+**迁移状态（2026-12-20）**：目标是 VoxCPM1.5，原仓 `~/code/voxcpm1.5-0.5b`，权重 `/data/models/VoxCPM1.5`，输出 44.1 kHz，每轮生成 4 个 latent 帧。`cfg-distill/`（2026-12-19）、`model-export/` 与 `quantization/`（2026-12-20）已按 VoxCPM1.5 迁移：六腿对拍 `1e-6` 通过，`assets/mock/` 已重录（T=141，128 帧），蒸馏产物 `models/voxcpm1.5-0.5b-distill-unified-{fp16,q4_0}.gguf`（583 张量）已导出并量化，L0 通过，L1 有 13/15 项通过，`lm_hidden` 和 `seam_fsq` 超差。主机 L2 已能运行，按原门槛未通过。见 [L1 超差分析](docs/precision-voxcpm15-20261220.md#5-原量化版超差复验)。**产物未通过验收**。推理工具已适配新夹具，合成、L4 与评测仍待迁移。改代码前先读[迁移说明](docs/migration-voxcpm1.5.md)，按其第 3 节的清单修改，按第 4 节重新验收。下文标注"VoxCPM-0.5B"的配置和记录在替换前仍只描述旧模型。
 
 ## 工作流与约束
 
@@ -20,7 +20,7 @@
 
 - **内存**由 WeightStore 管权重，模型持久 buffer 存派生张量和 KV，KV 禁入 gallocr arena，图 arena 只存激活。CPU gallocr 一次 reserve 后复用。base/res 共享 arena，禁止在 `tensor_set` 与本图 compute 之间执行其他图。
 - **KV** 先清零。seq 用 sink cpy 写槽位 view，step 用 `ggml_set_rows` 按运行时位置写。读取用全长 view 和前缀 mask。GQA 用 `flash_attn_ext`，禁止手动 repeat。
-- **蒸馏 DiT（VoxCPM-0.5B）** 在役配置保持 GGUF 精度。37 个二维权重中，28 个保留 F16，仅重排第 1～3 层已有的 9 个 Q8_0 SwiGLU 矩阵。VoxCPM1.5 目前没有蒸馏权重，官方 DiT 不走这条保护路径，其影子默认值见[待决策](docs/migration-voxcpm1.5.md#5-待决策)。
+- **蒸馏 DiT** 保持 GGUF 精度。VoxCPM1.5 学生有 65 个二维矩阵，44 个保留 F16，仅允许重排第 1～7 层已有的 21 个 Q8_0 SwiGLU 矩阵。影子先用 `off`，启用重排时检查 `q8_copy=21` 且所有转精度计数为 0，并复验 L4 和蒸馏开环。旧 VoxCPM-0.5B 蒸馏版为 28 个 F16 与 9 个 Q8_0。官方版不走蒸馏保护。
 - 静态图在循环外构建，循环内只用 `tensor_set` 换输入，紧接本图的 compute。详见[架构文档 §6](docs/architecture.md#6-推理运行时)。
 
 ## 合成、对拍与 RTF
@@ -30,7 +30,7 @@
 - **RTF** 固定 `--timesteps 10 --enable-time-stretch --tempo 0.85`。用 (prefill + decode) 除以变速后音频时长，排除加载、建图和 warmup。取回音频和日志，报告板型、后端、绑核、线程数、prefill、decode、合计及 RTF。
 - **`tts-bin` 默认启用在役影子权重**。VoxCPM-0.5B 蒸馏版在端侧合成和测 RTF 时须显式设置 `VOXCPM_DIT_QC=cpu_q4 VOXCPM_DIT_QC_SCOPE=mlp VOXCPM_PREFILL_QC=cpu_q8`，与设备脚本一致。VoxCPM1.5 官方 DiT 在 `cpu_q4 + mlp` 下会把全部 MLP 降为 Q4_0，这类降精度在 1.0 上已被否决，适配完成前 DiT 影子先用 `off`。x86 主机无 I8MM，影子派生自动跳过。开关和派生日志见[影子权重专题](docs/shadow-weights.md)。
 - **影子开关的数值以 L4 为准**。须确认 cond0 校验通过、frame0 mu cos ≥ 0.999 且 stop 正常触发。换板型或重新构建后，先用同一影子配置跑 L4；未通过的配置，其音频和 RTF 均无效。
-- **五列内核行分配**由 `VOXCPM_DIT_ROW_SPLIT` 控制。本项只适用于 VoxCPM-0.5B 蒸馏版。VoxCPM1.5 官方双分支采用九列输入，回退 ggml，无需五列内核报告，见[迁移说明](docs/migration-voxcpm1.5.md#33-inference)。Linux 默认 `auto`，Android 默认 `off`。五列内核未启用时不改变线程池。换板或比较 RTF 前，按实际模式核对收尾的 `[dit-split]` 日志。加权结果须为 `auto`、`pin_requested=1`，各形状均定稿并给出 `bounds` 和测量窗实测的 `cpu=` 映射。自动绑核要求 2～8 线程且可用 CPU 数等于线程数。回退或测量未完成时须单列。`even` 核对绑核请求与均分，`off` 核对均分，两者均无需边界和测量窗。Android 的默认线程池独立于行分配。见[推理说明](inference/README.md#dit-五列矩阵乘法)。
+- **五列内核行分配**由 `VOXCPM_DIT_ROW_SPLIT` 控制。本项只适用于 VoxCPM-0.5B 蒸馏版。VoxCPM1.5 蒸馏单分支和官方双分支均采用九列输入，回退 ggml，无需五列内核报告，见[迁移说明](docs/migration-voxcpm1.5.md#33-inference)。Linux 默认 `auto`，Android 默认 `off`。五列内核未启用时不改变线程池。换板或比较 RTF 前，按实际模式核对收尾的 `[dit-split]` 日志。加权结果须为 `auto`、`pin_requested=1`，各形状均定稿并给出 `bounds` 和测量窗实测的 `cpu=` 映射。自动绑核要求 2～8 线程且可用 CPU 数等于线程数。回退或测量未完成时须单列。`even` 核对绑核请求与均分，`off` 核对均分，两者均无需边界和测量窗。Android 的默认线程池独立于行分配。见[推理说明](inference/README.md#dit-五列矩阵乘法)。
 
 ## 端侧运行
 

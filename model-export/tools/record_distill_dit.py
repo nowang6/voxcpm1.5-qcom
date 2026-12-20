@@ -1,7 +1,6 @@
 """从原始录制输入生成蒸馏 DiT 开环 FP32 对拍数据，不修改官方 captures。"""
 
 import argparse
-import hashlib
 import tempfile
 from pathlib import Path
 
@@ -9,10 +8,14 @@ import numpy as np
 import torch
 from dit.sampler import make_t_span, sample_patch_distill
 
-from tools.common import DISTILL_DIT_SAFETENSORS, MOCK_DIR, PASS_THRESHOLD, read_manifest
+from tools.common import DISTILL_DIT_SHA256, DISTILL_DIT_TOTAL, MOCK_DIR, PASS_THRESHOLD, read_manifest
 from tools.verify_distill import (
     N_TIMESTEPS,
     SWAY,
+    B,
+    C,
+    H,
+    T,
     W,
     build_student,
     build_teacher,
@@ -27,7 +30,7 @@ def load_inputs() -> dict[str, np.ndarray]:
     frames = manifest["frames"]
     if not frames or len(frames) != manifest["num_frames"]:
         raise ValueError("manifest 帧数不一致")
-    shapes = {"mu": (1, 1024), "cond": (1, 64, 2), "x0": (1, 64, 2)}
+    shapes = {"mu": (B, H), "cond": (B, C, T), "x0": (B, C, T)}  # patch_size=4
     inputs = {key: [] for key in shapes}
     for i, frame in enumerate(frames):
         if frame["index"] != i or frame["file"] != f"captures/frame_{i:04d}.npz":
@@ -47,7 +50,7 @@ def generate(gguf_paths: list[Path]) -> dict[str, np.ndarray]:
     reference = build_teacher()
     student = build_student()
     src, dst = reference.state_dict(), student.state_dict()
-    if len(src) != 55 or src.keys() != dst.keys() or any(not torch.equal(src[k], dst[k]) for k in src):
+    if len(src) != DISTILL_DIT_TOTAL or src.keys() != dst.keys() or any(not torch.equal(src[k], dst[k]) for k in src):
         raise ValueError("蒸馏检查点与导出的 dit.* 权重不同源")
     # GGUF 先导出 F16，再按文件中各张量的类型复算，排除同名异源的模型。
     for path in gguf_paths:
@@ -80,7 +83,7 @@ def generate(gguf_paths: list[Path]) -> dict[str, np.ndarray]:
         cfg_value=np.array([W], dtype=np.float32),
         sway_sampling_coef=np.array([SWAY], dtype=np.float32),
         distill_use_dt=np.array([0], dtype=np.int32),
-        checkpoint_sha256=np.array(hashlib.sha256(DISTILL_DIT_SAFETENSORS.read_bytes()).hexdigest()),
+        checkpoint_sha256=np.array(DISTILL_DIT_SHA256),
     )
     return data
 

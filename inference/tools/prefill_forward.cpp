@@ -2,15 +2,15 @@
  * @file prefill_forward.cpp
  * @brief Prompt Prefill（阶段⑤'）全序列重放 / 对拍小工具
  *
- * 加载 unified GGUF（468 张量，含 base_lm.embed_tokens），对照
+ * 加载 unified GGUF（含 base_lm.embed_tokens），对照
  * ../assets/mock 三份资产复现 PromptPrefill.forward 九步：
  *
- *   prefill.npz   text_token/text_mask/feat_mask/feat [T=130 真实录制]
+ *   prefill.npz   text_token/text_mask/feat_mask/feat [T=141 真实录制]
  *                 + 九步中间量 golden（feat_encoder_out / feat_embed /
  *                   prefill_base_in / prefill_base_out / fsq_raw /
  *                   prefill_res_in / prefill_res_out）
- *   lm_init.npz   prefill 后双 KV cache 快照（base_kv [2,24,1,2,130,64] /
- *                 res_kv [2,6,1,2,130,64] + enc_last/res_last 末位 raw hidden）
+ *   lm_init.npz   prefill 后双 KV cache 快照（base_kv [2,24,1,2,T,64] /
+ *                 res_kv [2,8,1,2,T,64] + enc_last/res_last 末位 raw hidden）
  *   lm_steps.npz  AR 逐步录制（缝合验证：prefill 后 position=T 续写第 0 帧）
  *
  * golden 口径（易错点，消费侧须知）：
@@ -69,7 +69,7 @@ namespace fs = std::filesystem;
 // =============================================================================
 
 struct Options {
-    std::string model_path = "../models/voxcpm1-0.5b-distill-unified-q4_0.gguf";
+    std::string model_path = "../models/voxcpm1.5-0.5b-distill-unified-q4_0.gguf";
     std::string mock_dir = "../assets/mock";
     int n_threads = 4;
     int bench = 1;
@@ -283,7 +283,7 @@ int main(int argc, char** argv) {
         residual.config().n_layer, base.config().hidden_size, base.config().n_heads, base.config().n_kv_heads,
         base.config().head_dim);
 
-    // ---- 输入读取（prefill.npz：T=130 真实录制）----
+    // ---- 输入读取（prefill.npz：T=141 真实录制）----
     const std::string pf_path = (mock_dir / "prefill.npz").string();
     const NpyArray tok_a = vio::read_npz_array(pf_path, "text_token");
     const NpyArray tm_a = vio::read_npz_array(pf_path, "text_mask");
@@ -291,8 +291,8 @@ int main(int argc, char** argv) {
     const NpyArray feat_a = vio::read_npz_array(pf_path, "feat");
     if (tok_a.empty() || tm_a.empty() || fm_a.empty() || feat_a.empty())
         die("prefill.npz 缺少 text_token/text_mask/feat_mask/feat: " + pf_path);
-    if (feat_a.shape.size() != 3 || feat_a.dim(1) != 2 || feat_a.dim(2) != feat.config().in_dim)
-        die("feat 形状不是 [T,2,64]");
+    if (feat_a.shape.size() != 3 || feat_a.dim(1) != pcfg.patch_size || feat_a.dim(2) != feat.config().in_dim)
+        die("feat 形状与 GGUF 的 [T,patch_size,in_dim] 不符");
     const int T = static_cast<int>(feat_a.dim(0));
     const int H = base.config().hidden_size;
     if (T > voxcpm::prefill_max_len)
@@ -320,7 +320,7 @@ int main(int argc, char** argv) {
     if (text_length + audio_length != T || t_prefill != T) die("text_length+audio_length != T（资产不同步？）");
     if (tok[static_cast<size_t>(text_length - 1)] != pcfg.audio_start_token)
         die("text_token[text_length-1] != audio_start_token");
-    for (size_t i = 0; i < static_cast<size_t>(text_length) * 2 * feat.config().in_dim; ++i) {
+    for (size_t i = 0; i < static_cast<size_t>(text_length) * pcfg.patch_size * feat.config().in_dim; ++i) {
         if (std::fabs(feat_a.data[i]) > 1e-6f) die("feat 文本位非零（资产不同步？）");
     }
     std::fprintf(stderr, "[Prefill] T=%d（text %d + audio %d）\n", T, text_length, audio_length);
@@ -379,7 +379,7 @@ int main(int argc, char** argv) {
     ggml_tensor* tok_t = graph_ctx.new_tensor_1d(GGML_TYPE_I32, T);
     ggml_tensor* tm_t = graph_ctx.new_tensor_1d(GGML_TYPE_F32, T);
     ggml_tensor* fm_t = graph_ctx.new_tensor_1d(GGML_TYPE_F32, T);
-    ggml_tensor* feat_t = graph_ctx.new_tensor_3d(GGML_TYPE_F32, feat.config().in_dim, 2, T);
+    ggml_tensor* feat_t = graph_ctx.new_tensor_3d(GGML_TYPE_F32, feat.config().in_dim, pcfg.patch_size, T);
     ggml_set_input(tok_t);
     ggml_set_input(tm_t);
     ggml_set_input(fm_t);
@@ -427,7 +427,7 @@ int main(int argc, char** argv) {
         backend.tensor_set(tm_t, tm_a.data.data(), 0, static_cast<size_t>(T) * sizeof(float));
         backend.tensor_set(fm_t, fm_a.data.data(), 0, static_cast<size_t>(T) * sizeof(float));
         backend.tensor_set(feat_t, feat_a.data.data(), 0,
-                           static_cast<size_t>(T) * 2 * feat.config().in_dim * sizeof(float));
+                           static_cast<size_t>(T) * pcfg.patch_size * feat.config().in_dim * sizeof(float));
         profiler.begin_call("prefill");
         const auto t0 = Clock::now();
         const ggml_status st = backend.compute(graph);
@@ -540,9 +540,9 @@ int main(int argc, char** argv) {
         if (!ok_res) ++failures;
         std::fprintf(stderr,
                      "  base_kv (2,24,1,2,%d,64)  max|Δ|=%.4e r=%.6f  gate(<0.52)  %s\n"
-                     "  res_kv  (2,6,1,2,%d,64)   max|Δ|=%.4e r=%.6f  gate(<0.30)  %s\n",
-                     T, d_base.max_abs, vio::pearson(d_base), ok_base ? "OK" : "FAIL", T, d_res.max_abs,
-                     vio::pearson(d_res), ok_res ? "OK" : "FAIL");
+                     "  res_kv  (2,%d,1,2,%d,64)   max|Δ|=%.4e r=%.6f  gate(<0.30)  %s\n",
+                     T, d_base.max_abs, vio::pearson(d_base), ok_base ? "OK" : "FAIL", residual.config().n_layer, T,
+                     d_res.max_abs, vio::pearson(d_res), ok_res ? "OK" : "FAIL");
     }
 
     // ---- 缝合验证：prefill 后 position=T 续写单步（③④；set_rows 静态拓扑）----

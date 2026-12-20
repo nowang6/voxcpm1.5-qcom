@@ -3,25 +3,28 @@ import time
 import soundfile as sf
 from voxcpm import VoxCPM
 
+# VoxCPM1.5 接口：VoxCPM(路径, optimize=False)，from_pretrained 直接转发；
+# 无 load_denoiser，generate_streaming 无 normalize/denoise（原仓 1.5 不降噪、不规整）。
 model = VoxCPM.from_pretrained(
-    "/data/models/VoxCPM-0.5B",
-    load_denoiser=True,
+    "/data/models/VoxCPM1.5",
     optimize=False,
 )
 
+# 录制夹具文本：0.5B 原文 + 追加一句。1.5 每帧 160 ms，仅原文约 90 帧，
+# 低于 QA §6.4 L4 Guard 的"至少 100 帧"要求；夹具一经钉住不再改。
 text = (
     '迈特芯专注于端侧大模型AI协处理器芯片研发，致力于为终端及具身智能市场提供新一代高词元效率的AI端侧芯片，'
     '赋能端侧个人智能体的本地化高效运行。'
+    '让智能触手可及，让计算无处不在，让每一台终端都拥有属于自己的智慧。'
 )
-#text = "香蕉的英文是banana， B A N A N A， 香蕉，banana"
 
-PROMPT_PATH = '../zero_shot_prompt.wav'
+PROMPT_PATH = '../assets/zero_shot_prompt.wav'
 PROMPT_TEXT = '希望你以后能够做得比我还好呦。'
 
 start_time = time.time()
 
 sample_rate = model.tts_model.sample_rate
-with sf.SoundFile("output_voxcpm_0.5b_cloned.wav", mode="w", samplerate=sample_rate, channels=1) as f:
+with sf.SoundFile("output_voxcpm1.5_cloned.wav", mode="w", samplerate=sample_rate, channels=1) as f:
     # retry_badcase 在流式模式下不受支持（模型内部会警告并自动关闭），因此省略相关参数
     for i, chunk in enumerate(
         model.generate_streaming(
@@ -31,8 +34,6 @@ with sf.SoundFile("output_voxcpm_0.5b_cloned.wav", mode="w", samplerate=sample_r
             # LM guidance on LocDiT, higher for better adherence to the prompt, but maybe worse
             cfg_value=2.0,
             inference_timesteps=10,   # LocDiT inference timesteps, higher for better result, lower for fast speed
-            normalize=True,           # enable external TN tool
-            denoise=True,             # enable external Denoise tool
         )
     ):
         f.write(chunk)

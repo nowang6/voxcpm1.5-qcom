@@ -1,4 +1,4 @@
-"""CausalEncoder 主体，忠实复制自 VoxCPM-0.5B/voxcpm/modules/audiovae/audio_vae.py L101-157。
+"""CausalEncoder 主体，忠实复制自 VoxCPM1.5/voxcpm/modules/audiovae/audio_vae.py L101-157。
 
 对应关系（原文件行号）：
     CausalEncoderBlock L101-120

@@ -1,26 +1,26 @@
 """从官方 checkpoint 导出统一权重（AudioVAE Decoder + UnifiedCFM/DiT + Base LM + Residual LM
 + Feature Encoder + Prompt Prefill 一个整体）：
 
-/data/models/VoxCPM-0.5B/audiovae.pth      decoder.*                → audio_vae.decoder.*
-/data/models/VoxCPM-0.5B/pytorch_model.bin feat_decoder.estimator.* → dit.*
-                                           base_lm.*（含 embed_tokens，阶段⑤'）→ base_lm.*
-                                           fsq_layer.*              → fsq_layer.*
-                                           stop_proj.*/stop_head.*  → 原样
-                                           residual_lm.*            → 原样
-                                           lm_to_dit_proj.*/res_to_dit_proj.* → 原样
-                                           feat_encoder.*           → 原样
-                                           enc_to_lm_proj.*         → 原样
-    → assets/weights/unified.safetensors（499 张量，fp32）
+/data/models/VoxCPM1.5/audiovae.pth      decoder.*                → audio_vae.decoder.*
+/data/models/VoxCPM1.5/model.safetensors feat_decoder.estimator.* → dit.*
+                                         base_lm.*（含 embed_tokens，阶段⑤'）→ base_lm.*
+                                         fsq_layer.*              → fsq_layer.*
+                                         stop_proj.*/stop_head.*  → 原样
+                                         residual_lm.*            → 原样
+                                         lm_to_dit_proj.*/res_to_dit_proj.* → 原样
+                                         feat_encoder.*           → 原样
+                                         enc_to_lm_proj.*         → 原样
+    → assets/weights/unified.safetensors（617 张量，fp32）
 
 CFG 蒸馏（--dit-weights）：dit.* 改由蒸馏 safetensors（estimator 裸键名，
-55 张量 = 51 同名覆盖 + cfg_mlp 4 键）整体提供，其余 8 组仍取官方 checkpoint
-（LM 栈/VAE 冻结未变）→ assets/weights-distill/unified.safetensors（503 张量，fp32）。
+91 张量 = 87 同名覆盖 + cfg_mlp 4 键）整体提供，其余 8 组仍取官方 checkpoint
+（LM 栈/VAE 冻结未变）→ assets/weights-distill/unified.safetensors（621 张量，fp32）。
 
 fp32 不降精度（DiT 侧 bf16→fp32 无损上转）；VAE weight_norm 旧式
-weight_g/weight_v 键名原样保留（torch 2.10 parametrization 的 load_state_dict
-直接兼容，GGUF 导出时才合并）。VAE encoder 不在统一导出范围（阶段⑥再议）；
-base_lm.embed_tokens（[73448,1024]，Prefill 文本嵌入）随阶段⑤' 纳入；
-residual_lm 为 lm_config 深拷贝仅改 6 层（无 embed_tokens 键，原样保留）。
+weight_g/weight_v 键名原样保留（load_state_dict 直接兼容，GGUF 导出时才合并）。
+VAE encoder 不在统一导出范围（阶段⑥再议）；base_lm.embed_tokens（[73448,1024]，
+Prefill 文本嵌入）随阶段⑤' 纳入；residual_lm 为 lm_config 深拷贝仅改 8 层
+（无 embed_tokens 键，原样保留）。
 
 用法: python -m tools.export_weights [--dit-weights PATH] [--output PATH]
 """
@@ -31,14 +31,16 @@ import argparse
 from pathlib import Path
 
 import torch
-from safetensors.torch import load_file, save_file
+from safetensors.torch import save_file
 
 from .common import (
     AUDIOVAE_PTH,
     DISTILL_DIT_SAFETENSORS,
-    PYTORCH_MODEL_BIN,
+    DISTILL_DIT_TOTAL,
     UNIFIED_DISTILL_WEIGHTS_PATH,
     UNIFIED_WEIGHTS_PATH,
+    load_distill_state_dict,
+    load_orig_state_dict,
 )
 
 VAE_SRC_PREFIX, VAE_DST_PREFIX = "decoder.", "audio_vae.decoder."
@@ -50,10 +52,9 @@ RESIDUAL_SRC_PREFIX, RESIDUAL_DST_PREFIX = "residual_lm.", "residual_lm."
 DIT_PROJ_PREFIXES = ("lm_to_dit_proj.", "res_to_dit_proj.")  # 原样保留前缀
 FEAT_PREFIXES = ("feat_encoder.", "enc_to_lm_proj.")  # 原样保留前缀（阶段⑤）
 
-EXPECTED_TOTAL = 499  # 122(audio_vae.decoder) + 51(dit) + 225(base_lm 218 含 embed_tokens + fsq 4 + stop 3)
-                      # + 59(residual_lm 55 + lm_to_dit_proj 2 + res_to_dit_proj 2)
-                      # + 42(feat_encoder 40 + enc_to_lm_proj 2)
-DISTILL_DIT_TOTAL = 55  # 蒸馏 safetensors：51 个与 base estimator 同名键 + cfg_mlp 4 键
+EXPECTED_TOTAL = 617  # 150(audio_vae.decoder) + 87(dit) + 225(base_lm 218 含 embed_tokens + fsq 4 + stop 3)
+                      # + 77(residual_lm 73 + lm_to_dit_proj 2 + res_to_dit_proj 2)
+                      # + 78(feat_encoder 76 + enc_to_lm_proj 2)
 
 
 def collect(full_sd: dict, src_prefix: str, dst_prefix: str) -> dict[str, torch.Tensor]:
@@ -70,10 +71,10 @@ def collect(full_sd: dict, src_prefix: str, dst_prefix: str) -> dict[str, torch.
 def collect_dit_distill(path) -> dict[str, torch.Tensor]:
     """蒸馏 safetensors（estimator 裸键名）→ dit.* 统一前缀 + fp32。
 
-    回归绊线：必须恰为 55 键，且 51 个非 cfg_mlp 键与 checkpoint estimator
+    回归绊线：必须恰为 91 键，且 87 个非 cfg_mlp 键与 checkpoint estimator
     键集完全一致——防蒸馏 checkpoint 结构漂移静默混入。
     """
-    raw = load_file(str(path), device="cpu")
+    raw = load_distill_state_dict(Path(path))
     assert len(raw) == DISTILL_DIT_TOTAL, f"蒸馏权重键数 {len(raw)} != {DISTILL_DIT_TOTAL}"
     cfg_keys = {k for k in raw if k.startswith("cfg_mlp.")}
     assert len(cfg_keys) == 4, f"cfg_mlp 键应为 4 个，实际 {sorted(cfg_keys)}"
@@ -89,7 +90,7 @@ def export(dit_weights=None, output=None) -> None:
     print(f"audiovae.pth metadata.kwargs = {vae_payload['metadata']['kwargs']}")
     decoder_sd = collect(vae_payload["state_dict"], VAE_SRC_PREFIX, VAE_DST_PREFIX)
 
-    lm_sd = torch.load(PYTORCH_MODEL_BIN, map_location="cpu", weights_only=True)["state_dict"]
+    lm_sd = load_orig_state_dict()
 
     if dit_weights is not None:
         dit_sd = collect_dit_distill(dit_weights)
@@ -158,7 +159,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument(
         "--dit-weights", nargs="?", const=str(DISTILL_DIT_SAFETENSORS), default=None,
-        help=f"CFG 蒸馏 DiT safetensors（estimator 裸键名，55 张量），"
+        help=f"CFG 蒸馏 DiT safetensors（estimator 裸键名，91 张量），"
              f"不带值时默认 {DISTILL_DIT_SAFETENSORS}；给定后输出切换到 weights-distill 目录",
     )
     parser.add_argument("--output", default=None, help="输出 safetensors 路径（默认按模式选择）")

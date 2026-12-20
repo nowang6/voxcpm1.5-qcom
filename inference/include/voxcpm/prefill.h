@@ -3,7 +3,7 @@
  * @brief VoxCPM Prompt Prefill 编排（阶段⑤'）
  *
  * 将 prompt 文本 token 序列 + prompt 特征序列一次性送入 base_lm（24 层）+
- * residual_lm（6 层）做全序列因果前向，灌装两套 KV cache，产出 lm_hidden /
+ * residual_lm（层数取自 GGUF）做全序列因果前向，灌装两套 KV cache，产出 lm_hidden /
  * residual_hidden 等自回归循环种子。
  *
  * 与 model-export/lm/prefill.py::PromptPrefill.forward 九步逐行对齐（组合式
@@ -52,13 +52,14 @@ constexpr int prefill_max_len = 512;
 // =============================================================================
 
 struct PrefillConfig {
+    int patch_size = 0;  // 必须从同一 GGUF 的 DiT 配置读取
     int vocab_size = 73448;
     float scale_emb = 12.0f;  // use_mup=false 时不生效（乘 1.0）
     bool use_mup = false;
     int audio_start_token = 101;
     int max_length = 4096;  // 与 BaseLM/ResidualLM KV 容量一致
 
-    /** 从 GGUF 元数据加载；任何字段缺失都使用默认值 */
+    /** 从 GGUF 元数据加载；patch_size 必填 */
     void load_from_store(const VoxCPMWeightStore& store);
 };
 
@@ -77,7 +78,7 @@ struct PrefillOutputs {
     ggml_tensor* residual_inputs = nullptr;   // [H, T]
     ggml_tensor* residual_outputs = nullptr;  // [H, T] residual_lm 末层 norm
     ggml_tensor* residual_hidden = nullptr;   // [H]    residual_outputs 末位
-    /** KV cache 写入节点（base 24×2 + residual 6×2 = 60 个 cpy），本图内无
+    /** KV cache 写入节点（每层 K 和 V 各一个 cpy），本图内无
      *  下游读取（kv_sync 依赖边除外），必须 build_forward_expand 进图 */
     std::vector<ggml_tensor*> sinks;
 };

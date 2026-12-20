@@ -1,30 +1,31 @@
 {
-  "created": "2026-10-14T10:24:33",
-  "torch_version": "2.10.0+cu128",
-  "source": "/home/niwang/code/voxcpm-qnn/model-export/main.py 字面执行（runpy，voxcpm 实现取自原仓）+ from_pretrained 录制钩子",
+  "created": "2026-12-20T08:06:00",
+  "torch_version": "2.15.0+cu132",
+  "source": "/home/niwang/code/voxcpm1.5-qcom/model-export/main.py 字面执行（runpy，voxcpm 实现取自原仓）+ from_pretrained 录制钩子",
   "seed": 20260920,
-  "text": "迈特芯专注于端侧大模型AI协处理器芯片研发，致力于为终端及具身智能市场提供新一代高词元效率的AI端侧芯片，赋能端侧个人智能体的本地化高效运行。",
+  "text": "迈特芯专注于端侧大模型AI协处理器芯片研发，致力于为终端及具身智能市场提供新一代高词元效率的AI端侧芯片，赋能端侧个人智能体的本地化高效运行。让智能触手可及，让计算无处不在，让每一台终端都拥有属于自己的智慧。",
   "prompt_text": "希望你以后能够做得比我还好呦。",
-  "sample_rate": 16000,
-  "hop_length": 640,
-  "patch_len_samples": 1280,
+  "sample_rate": 44100,
+  "hop_length": 1764,
+  "patch_size": 4,
+  "patch_len_samples": 7056,
   "n_timesteps": 10,
   "cfg_value": 2.0,
   "sway_sampling_coef": 1.0,
   "temperature": 1.0,
   "min_len": 2,
-  "num_frames": 183,
-  "num_windows": 183,
-  "reference_samples": 234240,
+  "num_frames": 128,
+  "num_windows": 128,
+  "reference_samples": 903168,
   "lm_init": "lm_init.npz",
   "lm_steps": "lm_steps.npz",
   "prefill": {
     "file": "prefill.npz",
-    "t_prefill": 130,
-    "text_length": 86,
-    "audio_length": 44,
+    "t_prefill": 141,
+    "text_length": 119,
+    "audio_length": 22,
     "min_len": 2,
-    "max_len": 430,
+    "max_len": 628,
     "inference_timesteps": 10,
     "cfg_value": 2.0,
     "streaming_prefix_len": 3
@@ -40,12 +41,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -73,12 +74,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -106,12 +107,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -139,12 +140,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -172,12 +173,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -205,12 +206,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -238,12 +239,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -271,12 +272,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -304,12 +305,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -337,12 +338,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -370,12 +371,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -403,12 +404,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -436,12 +437,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -469,12 +470,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -502,12 +503,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -535,12 +536,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -568,12 +569,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -601,12 +602,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -634,12 +635,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -667,12 +668,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -700,12 +701,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -733,12 +734,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -766,12 +767,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -799,12 +800,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -832,12 +833,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -865,12 +866,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -898,12 +899,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -931,12 +932,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -964,12 +965,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -997,12 +998,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -1030,12 +1031,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -1063,12 +1064,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -1096,12 +1097,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -1129,12 +1130,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -1162,12 +1163,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -1195,12 +1196,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -1228,12 +1229,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -1261,12 +1262,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -1294,12 +1295,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -1327,12 +1328,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -1360,12 +1361,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -1393,12 +1394,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -1426,12 +1427,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -1459,12 +1460,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -1492,12 +1493,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -1525,12 +1526,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -1558,12 +1559,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -1591,12 +1592,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -1624,12 +1625,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -1657,12 +1658,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -1690,12 +1691,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -1723,12 +1724,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -1756,12 +1757,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -1789,12 +1790,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -1822,12 +1823,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -1855,12 +1856,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -1888,12 +1889,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -1921,12 +1922,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -1954,12 +1955,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -1987,12 +1988,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -2020,12 +2021,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -2053,12 +2054,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -2086,12 +2087,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -2119,12 +2120,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -2152,12 +2153,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -2185,12 +2186,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -2218,12 +2219,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -2251,12 +2252,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -2284,12 +2285,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -2317,12 +2318,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -2350,12 +2351,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -2383,12 +2384,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -2416,12 +2417,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -2449,12 +2450,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -2482,12 +2483,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -2515,12 +2516,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -2548,12 +2549,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -2581,12 +2582,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -2614,12 +2615,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -2647,12 +2648,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -2680,12 +2681,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -2713,12 +2714,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -2746,12 +2747,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -2779,12 +2780,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -2812,12 +2813,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -2845,12 +2846,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -2878,12 +2879,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -2911,12 +2912,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -2944,12 +2945,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -2977,12 +2978,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -3010,12 +3011,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -3043,12 +3044,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -3076,12 +3077,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -3109,12 +3110,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -3142,12 +3143,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -3175,12 +3176,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -3208,12 +3209,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -3241,12 +3242,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -3274,12 +3275,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -3307,12 +3308,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -3340,12 +3341,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -3373,12 +3374,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -3406,12 +3407,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -3439,12 +3440,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -3472,12 +3473,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -3505,12 +3506,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -3538,12 +3539,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -3571,12 +3572,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -3604,12 +3605,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -3637,12 +3638,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -3670,12 +3671,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -3703,12 +3704,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -3736,12 +3737,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -3769,12 +3770,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -3802,12 +3803,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -3835,12 +3836,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -3868,12 +3869,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -3901,12 +3902,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -3934,12 +3935,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -3967,12 +3968,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -4000,12 +4001,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -4033,12 +4034,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -4066,12 +4067,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -4099,12 +4100,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -4132,12 +4133,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -4165,12 +4166,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -4198,12 +4199,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -4231,1827 +4232,12 @@
       "cond_shape": [
         1,
         64,
-        2
+        4
       ],
       "x0_shape": [
         1,
         64,
-        2
-      ],
-      "cfg_value": 2.0,
-      "use_cfg_zero_star": true,
-      "t_span": [
-        1.0,
-        0.953125,
-        0.91015625,
-        0.8515625,
-        0.7890625,
-        0.70703125,
-        0.609375,
-        0.4921875,
-        0.349609375,
-        0.1884765625,
-        0.0
-      ]
-    },
-    {
-      "index": 128,
-      "file": "captures/frame_0128.npz",
-      "mu_shape": [
-        1,
-        1024
-      ],
-      "cond_shape": [
-        1,
-        64,
-        2
-      ],
-      "x0_shape": [
-        1,
-        64,
-        2
-      ],
-      "cfg_value": 2.0,
-      "use_cfg_zero_star": true,
-      "t_span": [
-        1.0,
-        0.953125,
-        0.91015625,
-        0.8515625,
-        0.7890625,
-        0.70703125,
-        0.609375,
-        0.4921875,
-        0.349609375,
-        0.1884765625,
-        0.0
-      ]
-    },
-    {
-      "index": 129,
-      "file": "captures/frame_0129.npz",
-      "mu_shape": [
-        1,
-        1024
-      ],
-      "cond_shape": [
-        1,
-        64,
-        2
-      ],
-      "x0_shape": [
-        1,
-        64,
-        2
-      ],
-      "cfg_value": 2.0,
-      "use_cfg_zero_star": true,
-      "t_span": [
-        1.0,
-        0.953125,
-        0.91015625,
-        0.8515625,
-        0.7890625,
-        0.70703125,
-        0.609375,
-        0.4921875,
-        0.349609375,
-        0.1884765625,
-        0.0
-      ]
-    },
-    {
-      "index": 130,
-      "file": "captures/frame_0130.npz",
-      "mu_shape": [
-        1,
-        1024
-      ],
-      "cond_shape": [
-        1,
-        64,
-        2
-      ],
-      "x0_shape": [
-        1,
-        64,
-        2
-      ],
-      "cfg_value": 2.0,
-      "use_cfg_zero_star": true,
-      "t_span": [
-        1.0,
-        0.953125,
-        0.91015625,
-        0.8515625,
-        0.7890625,
-        0.70703125,
-        0.609375,
-        0.4921875,
-        0.349609375,
-        0.1884765625,
-        0.0
-      ]
-    },
-    {
-      "index": 131,
-      "file": "captures/frame_0131.npz",
-      "mu_shape": [
-        1,
-        1024
-      ],
-      "cond_shape": [
-        1,
-        64,
-        2
-      ],
-      "x0_shape": [
-        1,
-        64,
-        2
-      ],
-      "cfg_value": 2.0,
-      "use_cfg_zero_star": true,
-      "t_span": [
-        1.0,
-        0.953125,
-        0.91015625,
-        0.8515625,
-        0.7890625,
-        0.70703125,
-        0.609375,
-        0.4921875,
-        0.349609375,
-        0.1884765625,
-        0.0
-      ]
-    },
-    {
-      "index": 132,
-      "file": "captures/frame_0132.npz",
-      "mu_shape": [
-        1,
-        1024
-      ],
-      "cond_shape": [
-        1,
-        64,
-        2
-      ],
-      "x0_shape": [
-        1,
-        64,
-        2
-      ],
-      "cfg_value": 2.0,
-      "use_cfg_zero_star": true,
-      "t_span": [
-        1.0,
-        0.953125,
-        0.91015625,
-        0.8515625,
-        0.7890625,
-        0.70703125,
-        0.609375,
-        0.4921875,
-        0.349609375,
-        0.1884765625,
-        0.0
-      ]
-    },
-    {
-      "index": 133,
-      "file": "captures/frame_0133.npz",
-      "mu_shape": [
-        1,
-        1024
-      ],
-      "cond_shape": [
-        1,
-        64,
-        2
-      ],
-      "x0_shape": [
-        1,
-        64,
-        2
-      ],
-      "cfg_value": 2.0,
-      "use_cfg_zero_star": true,
-      "t_span": [
-        1.0,
-        0.953125,
-        0.91015625,
-        0.8515625,
-        0.7890625,
-        0.70703125,
-        0.609375,
-        0.4921875,
-        0.349609375,
-        0.1884765625,
-        0.0
-      ]
-    },
-    {
-      "index": 134,
-      "file": "captures/frame_0134.npz",
-      "mu_shape": [
-        1,
-        1024
-      ],
-      "cond_shape": [
-        1,
-        64,
-        2
-      ],
-      "x0_shape": [
-        1,
-        64,
-        2
-      ],
-      "cfg_value": 2.0,
-      "use_cfg_zero_star": true,
-      "t_span": [
-        1.0,
-        0.953125,
-        0.91015625,
-        0.8515625,
-        0.7890625,
-        0.70703125,
-        0.609375,
-        0.4921875,
-        0.349609375,
-        0.1884765625,
-        0.0
-      ]
-    },
-    {
-      "index": 135,
-      "file": "captures/frame_0135.npz",
-      "mu_shape": [
-        1,
-        1024
-      ],
-      "cond_shape": [
-        1,
-        64,
-        2
-      ],
-      "x0_shape": [
-        1,
-        64,
-        2
-      ],
-      "cfg_value": 2.0,
-      "use_cfg_zero_star": true,
-      "t_span": [
-        1.0,
-        0.953125,
-        0.91015625,
-        0.8515625,
-        0.7890625,
-        0.70703125,
-        0.609375,
-        0.4921875,
-        0.349609375,
-        0.1884765625,
-        0.0
-      ]
-    },
-    {
-      "index": 136,
-      "file": "captures/frame_0136.npz",
-      "mu_shape": [
-        1,
-        1024
-      ],
-      "cond_shape": [
-        1,
-        64,
-        2
-      ],
-      "x0_shape": [
-        1,
-        64,
-        2
-      ],
-      "cfg_value": 2.0,
-      "use_cfg_zero_star": true,
-      "t_span": [
-        1.0,
-        0.953125,
-        0.91015625,
-        0.8515625,
-        0.7890625,
-        0.70703125,
-        0.609375,
-        0.4921875,
-        0.349609375,
-        0.1884765625,
-        0.0
-      ]
-    },
-    {
-      "index": 137,
-      "file": "captures/frame_0137.npz",
-      "mu_shape": [
-        1,
-        1024
-      ],
-      "cond_shape": [
-        1,
-        64,
-        2
-      ],
-      "x0_shape": [
-        1,
-        64,
-        2
-      ],
-      "cfg_value": 2.0,
-      "use_cfg_zero_star": true,
-      "t_span": [
-        1.0,
-        0.953125,
-        0.91015625,
-        0.8515625,
-        0.7890625,
-        0.70703125,
-        0.609375,
-        0.4921875,
-        0.349609375,
-        0.1884765625,
-        0.0
-      ]
-    },
-    {
-      "index": 138,
-      "file": "captures/frame_0138.npz",
-      "mu_shape": [
-        1,
-        1024
-      ],
-      "cond_shape": [
-        1,
-        64,
-        2
-      ],
-      "x0_shape": [
-        1,
-        64,
-        2
-      ],
-      "cfg_value": 2.0,
-      "use_cfg_zero_star": true,
-      "t_span": [
-        1.0,
-        0.953125,
-        0.91015625,
-        0.8515625,
-        0.7890625,
-        0.70703125,
-        0.609375,
-        0.4921875,
-        0.349609375,
-        0.1884765625,
-        0.0
-      ]
-    },
-    {
-      "index": 139,
-      "file": "captures/frame_0139.npz",
-      "mu_shape": [
-        1,
-        1024
-      ],
-      "cond_shape": [
-        1,
-        64,
-        2
-      ],
-      "x0_shape": [
-        1,
-        64,
-        2
-      ],
-      "cfg_value": 2.0,
-      "use_cfg_zero_star": true,
-      "t_span": [
-        1.0,
-        0.953125,
-        0.91015625,
-        0.8515625,
-        0.7890625,
-        0.70703125,
-        0.609375,
-        0.4921875,
-        0.349609375,
-        0.1884765625,
-        0.0
-      ]
-    },
-    {
-      "index": 140,
-      "file": "captures/frame_0140.npz",
-      "mu_shape": [
-        1,
-        1024
-      ],
-      "cond_shape": [
-        1,
-        64,
-        2
-      ],
-      "x0_shape": [
-        1,
-        64,
-        2
-      ],
-      "cfg_value": 2.0,
-      "use_cfg_zero_star": true,
-      "t_span": [
-        1.0,
-        0.953125,
-        0.91015625,
-        0.8515625,
-        0.7890625,
-        0.70703125,
-        0.609375,
-        0.4921875,
-        0.349609375,
-        0.1884765625,
-        0.0
-      ]
-    },
-    {
-      "index": 141,
-      "file": "captures/frame_0141.npz",
-      "mu_shape": [
-        1,
-        1024
-      ],
-      "cond_shape": [
-        1,
-        64,
-        2
-      ],
-      "x0_shape": [
-        1,
-        64,
-        2
-      ],
-      "cfg_value": 2.0,
-      "use_cfg_zero_star": true,
-      "t_span": [
-        1.0,
-        0.953125,
-        0.91015625,
-        0.8515625,
-        0.7890625,
-        0.70703125,
-        0.609375,
-        0.4921875,
-        0.349609375,
-        0.1884765625,
-        0.0
-      ]
-    },
-    {
-      "index": 142,
-      "file": "captures/frame_0142.npz",
-      "mu_shape": [
-        1,
-        1024
-      ],
-      "cond_shape": [
-        1,
-        64,
-        2
-      ],
-      "x0_shape": [
-        1,
-        64,
-        2
-      ],
-      "cfg_value": 2.0,
-      "use_cfg_zero_star": true,
-      "t_span": [
-        1.0,
-        0.953125,
-        0.91015625,
-        0.8515625,
-        0.7890625,
-        0.70703125,
-        0.609375,
-        0.4921875,
-        0.349609375,
-        0.1884765625,
-        0.0
-      ]
-    },
-    {
-      "index": 143,
-      "file": "captures/frame_0143.npz",
-      "mu_shape": [
-        1,
-        1024
-      ],
-      "cond_shape": [
-        1,
-        64,
-        2
-      ],
-      "x0_shape": [
-        1,
-        64,
-        2
-      ],
-      "cfg_value": 2.0,
-      "use_cfg_zero_star": true,
-      "t_span": [
-        1.0,
-        0.953125,
-        0.91015625,
-        0.8515625,
-        0.7890625,
-        0.70703125,
-        0.609375,
-        0.4921875,
-        0.349609375,
-        0.1884765625,
-        0.0
-      ]
-    },
-    {
-      "index": 144,
-      "file": "captures/frame_0144.npz",
-      "mu_shape": [
-        1,
-        1024
-      ],
-      "cond_shape": [
-        1,
-        64,
-        2
-      ],
-      "x0_shape": [
-        1,
-        64,
-        2
-      ],
-      "cfg_value": 2.0,
-      "use_cfg_zero_star": true,
-      "t_span": [
-        1.0,
-        0.953125,
-        0.91015625,
-        0.8515625,
-        0.7890625,
-        0.70703125,
-        0.609375,
-        0.4921875,
-        0.349609375,
-        0.1884765625,
-        0.0
-      ]
-    },
-    {
-      "index": 145,
-      "file": "captures/frame_0145.npz",
-      "mu_shape": [
-        1,
-        1024
-      ],
-      "cond_shape": [
-        1,
-        64,
-        2
-      ],
-      "x0_shape": [
-        1,
-        64,
-        2
-      ],
-      "cfg_value": 2.0,
-      "use_cfg_zero_star": true,
-      "t_span": [
-        1.0,
-        0.953125,
-        0.91015625,
-        0.8515625,
-        0.7890625,
-        0.70703125,
-        0.609375,
-        0.4921875,
-        0.349609375,
-        0.1884765625,
-        0.0
-      ]
-    },
-    {
-      "index": 146,
-      "file": "captures/frame_0146.npz",
-      "mu_shape": [
-        1,
-        1024
-      ],
-      "cond_shape": [
-        1,
-        64,
-        2
-      ],
-      "x0_shape": [
-        1,
-        64,
-        2
-      ],
-      "cfg_value": 2.0,
-      "use_cfg_zero_star": true,
-      "t_span": [
-        1.0,
-        0.953125,
-        0.91015625,
-        0.8515625,
-        0.7890625,
-        0.70703125,
-        0.609375,
-        0.4921875,
-        0.349609375,
-        0.1884765625,
-        0.0
-      ]
-    },
-    {
-      "index": 147,
-      "file": "captures/frame_0147.npz",
-      "mu_shape": [
-        1,
-        1024
-      ],
-      "cond_shape": [
-        1,
-        64,
-        2
-      ],
-      "x0_shape": [
-        1,
-        64,
-        2
-      ],
-      "cfg_value": 2.0,
-      "use_cfg_zero_star": true,
-      "t_span": [
-        1.0,
-        0.953125,
-        0.91015625,
-        0.8515625,
-        0.7890625,
-        0.70703125,
-        0.609375,
-        0.4921875,
-        0.349609375,
-        0.1884765625,
-        0.0
-      ]
-    },
-    {
-      "index": 148,
-      "file": "captures/frame_0148.npz",
-      "mu_shape": [
-        1,
-        1024
-      ],
-      "cond_shape": [
-        1,
-        64,
-        2
-      ],
-      "x0_shape": [
-        1,
-        64,
-        2
-      ],
-      "cfg_value": 2.0,
-      "use_cfg_zero_star": true,
-      "t_span": [
-        1.0,
-        0.953125,
-        0.91015625,
-        0.8515625,
-        0.7890625,
-        0.70703125,
-        0.609375,
-        0.4921875,
-        0.349609375,
-        0.1884765625,
-        0.0
-      ]
-    },
-    {
-      "index": 149,
-      "file": "captures/frame_0149.npz",
-      "mu_shape": [
-        1,
-        1024
-      ],
-      "cond_shape": [
-        1,
-        64,
-        2
-      ],
-      "x0_shape": [
-        1,
-        64,
-        2
-      ],
-      "cfg_value": 2.0,
-      "use_cfg_zero_star": true,
-      "t_span": [
-        1.0,
-        0.953125,
-        0.91015625,
-        0.8515625,
-        0.7890625,
-        0.70703125,
-        0.609375,
-        0.4921875,
-        0.349609375,
-        0.1884765625,
-        0.0
-      ]
-    },
-    {
-      "index": 150,
-      "file": "captures/frame_0150.npz",
-      "mu_shape": [
-        1,
-        1024
-      ],
-      "cond_shape": [
-        1,
-        64,
-        2
-      ],
-      "x0_shape": [
-        1,
-        64,
-        2
-      ],
-      "cfg_value": 2.0,
-      "use_cfg_zero_star": true,
-      "t_span": [
-        1.0,
-        0.953125,
-        0.91015625,
-        0.8515625,
-        0.7890625,
-        0.70703125,
-        0.609375,
-        0.4921875,
-        0.349609375,
-        0.1884765625,
-        0.0
-      ]
-    },
-    {
-      "index": 151,
-      "file": "captures/frame_0151.npz",
-      "mu_shape": [
-        1,
-        1024
-      ],
-      "cond_shape": [
-        1,
-        64,
-        2
-      ],
-      "x0_shape": [
-        1,
-        64,
-        2
-      ],
-      "cfg_value": 2.0,
-      "use_cfg_zero_star": true,
-      "t_span": [
-        1.0,
-        0.953125,
-        0.91015625,
-        0.8515625,
-        0.7890625,
-        0.70703125,
-        0.609375,
-        0.4921875,
-        0.349609375,
-        0.1884765625,
-        0.0
-      ]
-    },
-    {
-      "index": 152,
-      "file": "captures/frame_0152.npz",
-      "mu_shape": [
-        1,
-        1024
-      ],
-      "cond_shape": [
-        1,
-        64,
-        2
-      ],
-      "x0_shape": [
-        1,
-        64,
-        2
-      ],
-      "cfg_value": 2.0,
-      "use_cfg_zero_star": true,
-      "t_span": [
-        1.0,
-        0.953125,
-        0.91015625,
-        0.8515625,
-        0.7890625,
-        0.70703125,
-        0.609375,
-        0.4921875,
-        0.349609375,
-        0.1884765625,
-        0.0
-      ]
-    },
-    {
-      "index": 153,
-      "file": "captures/frame_0153.npz",
-      "mu_shape": [
-        1,
-        1024
-      ],
-      "cond_shape": [
-        1,
-        64,
-        2
-      ],
-      "x0_shape": [
-        1,
-        64,
-        2
-      ],
-      "cfg_value": 2.0,
-      "use_cfg_zero_star": true,
-      "t_span": [
-        1.0,
-        0.953125,
-        0.91015625,
-        0.8515625,
-        0.7890625,
-        0.70703125,
-        0.609375,
-        0.4921875,
-        0.349609375,
-        0.1884765625,
-        0.0
-      ]
-    },
-    {
-      "index": 154,
-      "file": "captures/frame_0154.npz",
-      "mu_shape": [
-        1,
-        1024
-      ],
-      "cond_shape": [
-        1,
-        64,
-        2
-      ],
-      "x0_shape": [
-        1,
-        64,
-        2
-      ],
-      "cfg_value": 2.0,
-      "use_cfg_zero_star": true,
-      "t_span": [
-        1.0,
-        0.953125,
-        0.91015625,
-        0.8515625,
-        0.7890625,
-        0.70703125,
-        0.609375,
-        0.4921875,
-        0.349609375,
-        0.1884765625,
-        0.0
-      ]
-    },
-    {
-      "index": 155,
-      "file": "captures/frame_0155.npz",
-      "mu_shape": [
-        1,
-        1024
-      ],
-      "cond_shape": [
-        1,
-        64,
-        2
-      ],
-      "x0_shape": [
-        1,
-        64,
-        2
-      ],
-      "cfg_value": 2.0,
-      "use_cfg_zero_star": true,
-      "t_span": [
-        1.0,
-        0.953125,
-        0.91015625,
-        0.8515625,
-        0.7890625,
-        0.70703125,
-        0.609375,
-        0.4921875,
-        0.349609375,
-        0.1884765625,
-        0.0
-      ]
-    },
-    {
-      "index": 156,
-      "file": "captures/frame_0156.npz",
-      "mu_shape": [
-        1,
-        1024
-      ],
-      "cond_shape": [
-        1,
-        64,
-        2
-      ],
-      "x0_shape": [
-        1,
-        64,
-        2
-      ],
-      "cfg_value": 2.0,
-      "use_cfg_zero_star": true,
-      "t_span": [
-        1.0,
-        0.953125,
-        0.91015625,
-        0.8515625,
-        0.7890625,
-        0.70703125,
-        0.609375,
-        0.4921875,
-        0.349609375,
-        0.1884765625,
-        0.0
-      ]
-    },
-    {
-      "index": 157,
-      "file": "captures/frame_0157.npz",
-      "mu_shape": [
-        1,
-        1024
-      ],
-      "cond_shape": [
-        1,
-        64,
-        2
-      ],
-      "x0_shape": [
-        1,
-        64,
-        2
-      ],
-      "cfg_value": 2.0,
-      "use_cfg_zero_star": true,
-      "t_span": [
-        1.0,
-        0.953125,
-        0.91015625,
-        0.8515625,
-        0.7890625,
-        0.70703125,
-        0.609375,
-        0.4921875,
-        0.349609375,
-        0.1884765625,
-        0.0
-      ]
-    },
-    {
-      "index": 158,
-      "file": "captures/frame_0158.npz",
-      "mu_shape": [
-        1,
-        1024
-      ],
-      "cond_shape": [
-        1,
-        64,
-        2
-      ],
-      "x0_shape": [
-        1,
-        64,
-        2
-      ],
-      "cfg_value": 2.0,
-      "use_cfg_zero_star": true,
-      "t_span": [
-        1.0,
-        0.953125,
-        0.91015625,
-        0.8515625,
-        0.7890625,
-        0.70703125,
-        0.609375,
-        0.4921875,
-        0.349609375,
-        0.1884765625,
-        0.0
-      ]
-    },
-    {
-      "index": 159,
-      "file": "captures/frame_0159.npz",
-      "mu_shape": [
-        1,
-        1024
-      ],
-      "cond_shape": [
-        1,
-        64,
-        2
-      ],
-      "x0_shape": [
-        1,
-        64,
-        2
-      ],
-      "cfg_value": 2.0,
-      "use_cfg_zero_star": true,
-      "t_span": [
-        1.0,
-        0.953125,
-        0.91015625,
-        0.8515625,
-        0.7890625,
-        0.70703125,
-        0.609375,
-        0.4921875,
-        0.349609375,
-        0.1884765625,
-        0.0
-      ]
-    },
-    {
-      "index": 160,
-      "file": "captures/frame_0160.npz",
-      "mu_shape": [
-        1,
-        1024
-      ],
-      "cond_shape": [
-        1,
-        64,
-        2
-      ],
-      "x0_shape": [
-        1,
-        64,
-        2
-      ],
-      "cfg_value": 2.0,
-      "use_cfg_zero_star": true,
-      "t_span": [
-        1.0,
-        0.953125,
-        0.91015625,
-        0.8515625,
-        0.7890625,
-        0.70703125,
-        0.609375,
-        0.4921875,
-        0.349609375,
-        0.1884765625,
-        0.0
-      ]
-    },
-    {
-      "index": 161,
-      "file": "captures/frame_0161.npz",
-      "mu_shape": [
-        1,
-        1024
-      ],
-      "cond_shape": [
-        1,
-        64,
-        2
-      ],
-      "x0_shape": [
-        1,
-        64,
-        2
-      ],
-      "cfg_value": 2.0,
-      "use_cfg_zero_star": true,
-      "t_span": [
-        1.0,
-        0.953125,
-        0.91015625,
-        0.8515625,
-        0.7890625,
-        0.70703125,
-        0.609375,
-        0.4921875,
-        0.349609375,
-        0.1884765625,
-        0.0
-      ]
-    },
-    {
-      "index": 162,
-      "file": "captures/frame_0162.npz",
-      "mu_shape": [
-        1,
-        1024
-      ],
-      "cond_shape": [
-        1,
-        64,
-        2
-      ],
-      "x0_shape": [
-        1,
-        64,
-        2
-      ],
-      "cfg_value": 2.0,
-      "use_cfg_zero_star": true,
-      "t_span": [
-        1.0,
-        0.953125,
-        0.91015625,
-        0.8515625,
-        0.7890625,
-        0.70703125,
-        0.609375,
-        0.4921875,
-        0.349609375,
-        0.1884765625,
-        0.0
-      ]
-    },
-    {
-      "index": 163,
-      "file": "captures/frame_0163.npz",
-      "mu_shape": [
-        1,
-        1024
-      ],
-      "cond_shape": [
-        1,
-        64,
-        2
-      ],
-      "x0_shape": [
-        1,
-        64,
-        2
-      ],
-      "cfg_value": 2.0,
-      "use_cfg_zero_star": true,
-      "t_span": [
-        1.0,
-        0.953125,
-        0.91015625,
-        0.8515625,
-        0.7890625,
-        0.70703125,
-        0.609375,
-        0.4921875,
-        0.349609375,
-        0.1884765625,
-        0.0
-      ]
-    },
-    {
-      "index": 164,
-      "file": "captures/frame_0164.npz",
-      "mu_shape": [
-        1,
-        1024
-      ],
-      "cond_shape": [
-        1,
-        64,
-        2
-      ],
-      "x0_shape": [
-        1,
-        64,
-        2
-      ],
-      "cfg_value": 2.0,
-      "use_cfg_zero_star": true,
-      "t_span": [
-        1.0,
-        0.953125,
-        0.91015625,
-        0.8515625,
-        0.7890625,
-        0.70703125,
-        0.609375,
-        0.4921875,
-        0.349609375,
-        0.1884765625,
-        0.0
-      ]
-    },
-    {
-      "index": 165,
-      "file": "captures/frame_0165.npz",
-      "mu_shape": [
-        1,
-        1024
-      ],
-      "cond_shape": [
-        1,
-        64,
-        2
-      ],
-      "x0_shape": [
-        1,
-        64,
-        2
-      ],
-      "cfg_value": 2.0,
-      "use_cfg_zero_star": true,
-      "t_span": [
-        1.0,
-        0.953125,
-        0.91015625,
-        0.8515625,
-        0.7890625,
-        0.70703125,
-        0.609375,
-        0.4921875,
-        0.349609375,
-        0.1884765625,
-        0.0
-      ]
-    },
-    {
-      "index": 166,
-      "file": "captures/frame_0166.npz",
-      "mu_shape": [
-        1,
-        1024
-      ],
-      "cond_shape": [
-        1,
-        64,
-        2
-      ],
-      "x0_shape": [
-        1,
-        64,
-        2
-      ],
-      "cfg_value": 2.0,
-      "use_cfg_zero_star": true,
-      "t_span": [
-        1.0,
-        0.953125,
-        0.91015625,
-        0.8515625,
-        0.7890625,
-        0.70703125,
-        0.609375,
-        0.4921875,
-        0.349609375,
-        0.1884765625,
-        0.0
-      ]
-    },
-    {
-      "index": 167,
-      "file": "captures/frame_0167.npz",
-      "mu_shape": [
-        1,
-        1024
-      ],
-      "cond_shape": [
-        1,
-        64,
-        2
-      ],
-      "x0_shape": [
-        1,
-        64,
-        2
-      ],
-      "cfg_value": 2.0,
-      "use_cfg_zero_star": true,
-      "t_span": [
-        1.0,
-        0.953125,
-        0.91015625,
-        0.8515625,
-        0.7890625,
-        0.70703125,
-        0.609375,
-        0.4921875,
-        0.349609375,
-        0.1884765625,
-        0.0
-      ]
-    },
-    {
-      "index": 168,
-      "file": "captures/frame_0168.npz",
-      "mu_shape": [
-        1,
-        1024
-      ],
-      "cond_shape": [
-        1,
-        64,
-        2
-      ],
-      "x0_shape": [
-        1,
-        64,
-        2
-      ],
-      "cfg_value": 2.0,
-      "use_cfg_zero_star": true,
-      "t_span": [
-        1.0,
-        0.953125,
-        0.91015625,
-        0.8515625,
-        0.7890625,
-        0.70703125,
-        0.609375,
-        0.4921875,
-        0.349609375,
-        0.1884765625,
-        0.0
-      ]
-    },
-    {
-      "index": 169,
-      "file": "captures/frame_0169.npz",
-      "mu_shape": [
-        1,
-        1024
-      ],
-      "cond_shape": [
-        1,
-        64,
-        2
-      ],
-      "x0_shape": [
-        1,
-        64,
-        2
-      ],
-      "cfg_value": 2.0,
-      "use_cfg_zero_star": true,
-      "t_span": [
-        1.0,
-        0.953125,
-        0.91015625,
-        0.8515625,
-        0.7890625,
-        0.70703125,
-        0.609375,
-        0.4921875,
-        0.349609375,
-        0.1884765625,
-        0.0
-      ]
-    },
-    {
-      "index": 170,
-      "file": "captures/frame_0170.npz",
-      "mu_shape": [
-        1,
-        1024
-      ],
-      "cond_shape": [
-        1,
-        64,
-        2
-      ],
-      "x0_shape": [
-        1,
-        64,
-        2
-      ],
-      "cfg_value": 2.0,
-      "use_cfg_zero_star": true,
-      "t_span": [
-        1.0,
-        0.953125,
-        0.91015625,
-        0.8515625,
-        0.7890625,
-        0.70703125,
-        0.609375,
-        0.4921875,
-        0.349609375,
-        0.1884765625,
-        0.0
-      ]
-    },
-    {
-      "index": 171,
-      "file": "captures/frame_0171.npz",
-      "mu_shape": [
-        1,
-        1024
-      ],
-      "cond_shape": [
-        1,
-        64,
-        2
-      ],
-      "x0_shape": [
-        1,
-        64,
-        2
-      ],
-      "cfg_value": 2.0,
-      "use_cfg_zero_star": true,
-      "t_span": [
-        1.0,
-        0.953125,
-        0.91015625,
-        0.8515625,
-        0.7890625,
-        0.70703125,
-        0.609375,
-        0.4921875,
-        0.349609375,
-        0.1884765625,
-        0.0
-      ]
-    },
-    {
-      "index": 172,
-      "file": "captures/frame_0172.npz",
-      "mu_shape": [
-        1,
-        1024
-      ],
-      "cond_shape": [
-        1,
-        64,
-        2
-      ],
-      "x0_shape": [
-        1,
-        64,
-        2
-      ],
-      "cfg_value": 2.0,
-      "use_cfg_zero_star": true,
-      "t_span": [
-        1.0,
-        0.953125,
-        0.91015625,
-        0.8515625,
-        0.7890625,
-        0.70703125,
-        0.609375,
-        0.4921875,
-        0.349609375,
-        0.1884765625,
-        0.0
-      ]
-    },
-    {
-      "index": 173,
-      "file": "captures/frame_0173.npz",
-      "mu_shape": [
-        1,
-        1024
-      ],
-      "cond_shape": [
-        1,
-        64,
-        2
-      ],
-      "x0_shape": [
-        1,
-        64,
-        2
-      ],
-      "cfg_value": 2.0,
-      "use_cfg_zero_star": true,
-      "t_span": [
-        1.0,
-        0.953125,
-        0.91015625,
-        0.8515625,
-        0.7890625,
-        0.70703125,
-        0.609375,
-        0.4921875,
-        0.349609375,
-        0.1884765625,
-        0.0
-      ]
-    },
-    {
-      "index": 174,
-      "file": "captures/frame_0174.npz",
-      "mu_shape": [
-        1,
-        1024
-      ],
-      "cond_shape": [
-        1,
-        64,
-        2
-      ],
-      "x0_shape": [
-        1,
-        64,
-        2
-      ],
-      "cfg_value": 2.0,
-      "use_cfg_zero_star": true,
-      "t_span": [
-        1.0,
-        0.953125,
-        0.91015625,
-        0.8515625,
-        0.7890625,
-        0.70703125,
-        0.609375,
-        0.4921875,
-        0.349609375,
-        0.1884765625,
-        0.0
-      ]
-    },
-    {
-      "index": 175,
-      "file": "captures/frame_0175.npz",
-      "mu_shape": [
-        1,
-        1024
-      ],
-      "cond_shape": [
-        1,
-        64,
-        2
-      ],
-      "x0_shape": [
-        1,
-        64,
-        2
-      ],
-      "cfg_value": 2.0,
-      "use_cfg_zero_star": true,
-      "t_span": [
-        1.0,
-        0.953125,
-        0.91015625,
-        0.8515625,
-        0.7890625,
-        0.70703125,
-        0.609375,
-        0.4921875,
-        0.349609375,
-        0.1884765625,
-        0.0
-      ]
-    },
-    {
-      "index": 176,
-      "file": "captures/frame_0176.npz",
-      "mu_shape": [
-        1,
-        1024
-      ],
-      "cond_shape": [
-        1,
-        64,
-        2
-      ],
-      "x0_shape": [
-        1,
-        64,
-        2
-      ],
-      "cfg_value": 2.0,
-      "use_cfg_zero_star": true,
-      "t_span": [
-        1.0,
-        0.953125,
-        0.91015625,
-        0.8515625,
-        0.7890625,
-        0.70703125,
-        0.609375,
-        0.4921875,
-        0.349609375,
-        0.1884765625,
-        0.0
-      ]
-    },
-    {
-      "index": 177,
-      "file": "captures/frame_0177.npz",
-      "mu_shape": [
-        1,
-        1024
-      ],
-      "cond_shape": [
-        1,
-        64,
-        2
-      ],
-      "x0_shape": [
-        1,
-        64,
-        2
-      ],
-      "cfg_value": 2.0,
-      "use_cfg_zero_star": true,
-      "t_span": [
-        1.0,
-        0.953125,
-        0.91015625,
-        0.8515625,
-        0.7890625,
-        0.70703125,
-        0.609375,
-        0.4921875,
-        0.349609375,
-        0.1884765625,
-        0.0
-      ]
-    },
-    {
-      "index": 178,
-      "file": "captures/frame_0178.npz",
-      "mu_shape": [
-        1,
-        1024
-      ],
-      "cond_shape": [
-        1,
-        64,
-        2
-      ],
-      "x0_shape": [
-        1,
-        64,
-        2
-      ],
-      "cfg_value": 2.0,
-      "use_cfg_zero_star": true,
-      "t_span": [
-        1.0,
-        0.953125,
-        0.91015625,
-        0.8515625,
-        0.7890625,
-        0.70703125,
-        0.609375,
-        0.4921875,
-        0.349609375,
-        0.1884765625,
-        0.0
-      ]
-    },
-    {
-      "index": 179,
-      "file": "captures/frame_0179.npz",
-      "mu_shape": [
-        1,
-        1024
-      ],
-      "cond_shape": [
-        1,
-        64,
-        2
-      ],
-      "x0_shape": [
-        1,
-        64,
-        2
-      ],
-      "cfg_value": 2.0,
-      "use_cfg_zero_star": true,
-      "t_span": [
-        1.0,
-        0.953125,
-        0.91015625,
-        0.8515625,
-        0.7890625,
-        0.70703125,
-        0.609375,
-        0.4921875,
-        0.349609375,
-        0.1884765625,
-        0.0
-      ]
-    },
-    {
-      "index": 180,
-      "file": "captures/frame_0180.npz",
-      "mu_shape": [
-        1,
-        1024
-      ],
-      "cond_shape": [
-        1,
-        64,
-        2
-      ],
-      "x0_shape": [
-        1,
-        64,
-        2
-      ],
-      "cfg_value": 2.0,
-      "use_cfg_zero_star": true,
-      "t_span": [
-        1.0,
-        0.953125,
-        0.91015625,
-        0.8515625,
-        0.7890625,
-        0.70703125,
-        0.609375,
-        0.4921875,
-        0.349609375,
-        0.1884765625,
-        0.0
-      ]
-    },
-    {
-      "index": 181,
-      "file": "captures/frame_0181.npz",
-      "mu_shape": [
-        1,
-        1024
-      ],
-      "cond_shape": [
-        1,
-        64,
-        2
-      ],
-      "x0_shape": [
-        1,
-        64,
-        2
-      ],
-      "cfg_value": 2.0,
-      "use_cfg_zero_star": true,
-      "t_span": [
-        1.0,
-        0.953125,
-        0.91015625,
-        0.8515625,
-        0.7890625,
-        0.70703125,
-        0.609375,
-        0.4921875,
-        0.349609375,
-        0.1884765625,
-        0.0
-      ]
-    },
-    {
-      "index": 182,
-      "file": "captures/frame_0182.npz",
-      "mu_shape": [
-        1,
-        1024
-      ],
-      "cond_shape": [
-        1,
-        64,
-        2
-      ],
-      "x0_shape": [
-        1,
-        64,
-        2
+        4
       ],
       "cfg_value": 2.0,
       "use_cfg_zero_star": true,
@@ -6077,7 +4263,7 @@
       "z_shape": [
         1,
         64,
-        6
+        12
       ]
     },
     {
@@ -6086,7 +4272,7 @@
       "z_shape": [
         1,
         64,
-        6
+        12
       ]
     },
     {
@@ -6095,7 +4281,7 @@
       "z_shape": [
         1,
         64,
-        6
+        12
       ]
     },
     {
@@ -6104,7 +4290,7 @@
       "z_shape": [
         1,
         64,
-        6
+        12
       ]
     },
     {
@@ -6113,7 +4299,7 @@
       "z_shape": [
         1,
         64,
-        6
+        12
       ]
     },
     {
@@ -6122,7 +4308,7 @@
       "z_shape": [
         1,
         64,
-        6
+        12
       ]
     },
     {
@@ -6131,7 +4317,7 @@
       "z_shape": [
         1,
         64,
-        6
+        12
       ]
     },
     {
@@ -6140,7 +4326,7 @@
       "z_shape": [
         1,
         64,
-        6
+        12
       ]
     },
     {
@@ -6149,7 +4335,7 @@
       "z_shape": [
         1,
         64,
-        6
+        12
       ]
     },
     {
@@ -6158,7 +4344,7 @@
       "z_shape": [
         1,
         64,
-        6
+        12
       ]
     },
     {
@@ -6167,7 +4353,7 @@
       "z_shape": [
         1,
         64,
-        6
+        12
       ]
     },
     {
@@ -6176,7 +4362,7 @@
       "z_shape": [
         1,
         64,
-        6
+        12
       ]
     },
     {
@@ -6185,7 +4371,7 @@
       "z_shape": [
         1,
         64,
-        6
+        12
       ]
     },
     {
@@ -6194,7 +4380,7 @@
       "z_shape": [
         1,
         64,
-        6
+        12
       ]
     },
     {
@@ -6203,7 +4389,7 @@
       "z_shape": [
         1,
         64,
-        6
+        12
       ]
     },
     {
@@ -6212,7 +4398,7 @@
       "z_shape": [
         1,
         64,
-        6
+        12
       ]
     },
     {
@@ -6221,7 +4407,7 @@
       "z_shape": [
         1,
         64,
-        6
+        12
       ]
     },
     {
@@ -6230,7 +4416,7 @@
       "z_shape": [
         1,
         64,
-        6
+        12
       ]
     },
     {
@@ -6239,7 +4425,7 @@
       "z_shape": [
         1,
         64,
-        6
+        12
       ]
     },
     {
@@ -6248,7 +4434,7 @@
       "z_shape": [
         1,
         64,
-        6
+        12
       ]
     },
     {
@@ -6257,7 +4443,7 @@
       "z_shape": [
         1,
         64,
-        6
+        12
       ]
     },
     {
@@ -6266,7 +4452,7 @@
       "z_shape": [
         1,
         64,
-        6
+        12
       ]
     },
     {
@@ -6275,7 +4461,7 @@
       "z_shape": [
         1,
         64,
-        6
+        12
       ]
     },
     {
@@ -6284,7 +4470,7 @@
       "z_shape": [
         1,
         64,
-        6
+        12
       ]
     },
     {
@@ -6293,7 +4479,7 @@
       "z_shape": [
         1,
         64,
-        6
+        12
       ]
     },
     {
@@ -6302,7 +4488,7 @@
       "z_shape": [
         1,
         64,
-        6
+        12
       ]
     },
     {
@@ -6311,7 +4497,7 @@
       "z_shape": [
         1,
         64,
-        6
+        12
       ]
     },
     {
@@ -6320,7 +4506,7 @@
       "z_shape": [
         1,
         64,
-        6
+        12
       ]
     },
     {
@@ -6329,7 +4515,7 @@
       "z_shape": [
         1,
         64,
-        6
+        12
       ]
     },
     {
@@ -6338,7 +4524,7 @@
       "z_shape": [
         1,
         64,
-        6
+        12
       ]
     },
     {
@@ -6347,7 +4533,7 @@
       "z_shape": [
         1,
         64,
-        6
+        12
       ]
     },
     {
@@ -6356,7 +4542,7 @@
       "z_shape": [
         1,
         64,
-        6
+        12
       ]
     },
     {
@@ -6365,7 +4551,7 @@
       "z_shape": [
         1,
         64,
-        6
+        12
       ]
     },
     {
@@ -6374,7 +4560,7 @@
       "z_shape": [
         1,
         64,
-        6
+        12
       ]
     },
     {
@@ -6383,7 +4569,7 @@
       "z_shape": [
         1,
         64,
-        6
+        12
       ]
     },
     {
@@ -6392,7 +4578,7 @@
       "z_shape": [
         1,
         64,
-        6
+        12
       ]
     },
     {
@@ -6401,7 +4587,7 @@
       "z_shape": [
         1,
         64,
-        6
+        12
       ]
     },
     {
@@ -6410,7 +4596,7 @@
       "z_shape": [
         1,
         64,
-        6
+        12
       ]
     },
     {
@@ -6419,7 +4605,7 @@
       "z_shape": [
         1,
         64,
-        6
+        12
       ]
     },
     {
@@ -6428,7 +4614,7 @@
       "z_shape": [
         1,
         64,
-        6
+        12
       ]
     },
     {
@@ -6437,7 +4623,7 @@
       "z_shape": [
         1,
         64,
-        6
+        12
       ]
     },
     {
@@ -6446,7 +4632,7 @@
       "z_shape": [
         1,
         64,
-        6
+        12
       ]
     },
     {
@@ -6455,7 +4641,7 @@
       "z_shape": [
         1,
         64,
-        6
+        12
       ]
     },
     {
@@ -6464,7 +4650,7 @@
       "z_shape": [
         1,
         64,
-        6
+        12
       ]
     },
     {
@@ -6473,7 +4659,7 @@
       "z_shape": [
         1,
         64,
-        6
+        12
       ]
     },
     {
@@ -6482,7 +4668,7 @@
       "z_shape": [
         1,
         64,
-        6
+        12
       ]
     },
     {
@@ -6491,7 +4677,7 @@
       "z_shape": [
         1,
         64,
-        6
+        12
       ]
     },
     {
@@ -6500,7 +4686,7 @@
       "z_shape": [
         1,
         64,
-        6
+        12
       ]
     },
     {
@@ -6509,7 +4695,7 @@
       "z_shape": [
         1,
         64,
-        6
+        12
       ]
     },
     {
@@ -6518,7 +4704,7 @@
       "z_shape": [
         1,
         64,
-        6
+        12
       ]
     },
     {
@@ -6527,7 +4713,7 @@
       "z_shape": [
         1,
         64,
-        6
+        12
       ]
     },
     {
@@ -6536,7 +4722,7 @@
       "z_shape": [
         1,
         64,
-        6
+        12
       ]
     },
     {
@@ -6545,7 +4731,7 @@
       "z_shape": [
         1,
         64,
-        6
+        12
       ]
     },
     {
@@ -6554,7 +4740,7 @@
       "z_shape": [
         1,
         64,
-        6
+        12
       ]
     },
     {
@@ -6563,7 +4749,7 @@
       "z_shape": [
         1,
         64,
-        6
+        12
       ]
     },
     {
@@ -6572,7 +4758,7 @@
       "z_shape": [
         1,
         64,
-        6
+        12
       ]
     },
     {
@@ -6581,7 +4767,7 @@
       "z_shape": [
         1,
         64,
-        6
+        12
       ]
     },
     {
@@ -6590,7 +4776,7 @@
       "z_shape": [
         1,
         64,
-        6
+        12
       ]
     },
     {
@@ -6599,7 +4785,7 @@
       "z_shape": [
         1,
         64,
-        6
+        12
       ]
     },
     {
@@ -6608,7 +4794,7 @@
       "z_shape": [
         1,
         64,
-        6
+        12
       ]
     },
     {
@@ -6617,7 +4803,7 @@
       "z_shape": [
         1,
         64,
-        6
+        12
       ]
     },
     {
@@ -6626,7 +4812,7 @@
       "z_shape": [
         1,
         64,
-        6
+        12
       ]
     },
     {
@@ -6635,7 +4821,7 @@
       "z_shape": [
         1,
         64,
-        6
+        12
       ]
     },
     {
@@ -6644,7 +4830,7 @@
       "z_shape": [
         1,
         64,
-        6
+        12
       ]
     },
     {
@@ -6653,7 +4839,7 @@
       "z_shape": [
         1,
         64,
-        6
+        12
       ]
     },
     {
@@ -6662,7 +4848,7 @@
       "z_shape": [
         1,
         64,
-        6
+        12
       ]
     },
     {
@@ -6671,7 +4857,7 @@
       "z_shape": [
         1,
         64,
-        6
+        12
       ]
     },
     {
@@ -6680,7 +4866,7 @@
       "z_shape": [
         1,
         64,
-        6
+        12
       ]
     },
     {
@@ -6689,7 +4875,7 @@
       "z_shape": [
         1,
         64,
-        6
+        12
       ]
     },
     {
@@ -6698,7 +4884,7 @@
       "z_shape": [
         1,
         64,
-        6
+        12
       ]
     },
     {
@@ -6707,7 +4893,7 @@
       "z_shape": [
         1,
         64,
-        6
+        12
       ]
     },
     {
@@ -6716,7 +4902,7 @@
       "z_shape": [
         1,
         64,
-        6
+        12
       ]
     },
     {
@@ -6725,7 +4911,7 @@
       "z_shape": [
         1,
         64,
-        6
+        12
       ]
     },
     {
@@ -6734,7 +4920,7 @@
       "z_shape": [
         1,
         64,
-        6
+        12
       ]
     },
     {
@@ -6743,7 +4929,7 @@
       "z_shape": [
         1,
         64,
-        6
+        12
       ]
     },
     {
@@ -6752,7 +4938,7 @@
       "z_shape": [
         1,
         64,
-        6
+        12
       ]
     },
     {
@@ -6761,7 +4947,7 @@
       "z_shape": [
         1,
         64,
-        6
+        12
       ]
     },
     {
@@ -6770,7 +4956,7 @@
       "z_shape": [
         1,
         64,
-        6
+        12
       ]
     },
     {
@@ -6779,7 +4965,7 @@
       "z_shape": [
         1,
         64,
-        6
+        12
       ]
     },
     {
@@ -6788,7 +4974,7 @@
       "z_shape": [
         1,
         64,
-        6
+        12
       ]
     },
     {
@@ -6797,7 +4983,7 @@
       "z_shape": [
         1,
         64,
-        6
+        12
       ]
     },
     {
@@ -6806,7 +4992,7 @@
       "z_shape": [
         1,
         64,
-        6
+        12
       ]
     },
     {
@@ -6815,7 +5001,7 @@
       "z_shape": [
         1,
         64,
-        6
+        12
       ]
     },
     {
@@ -6824,7 +5010,7 @@
       "z_shape": [
         1,
         64,
-        6
+        12
       ]
     },
     {
@@ -6833,7 +5019,7 @@
       "z_shape": [
         1,
         64,
-        6
+        12
       ]
     },
     {
@@ -6842,7 +5028,7 @@
       "z_shape": [
         1,
         64,
-        6
+        12
       ]
     },
     {
@@ -6851,7 +5037,7 @@
       "z_shape": [
         1,
         64,
-        6
+        12
       ]
     },
     {
@@ -6860,7 +5046,7 @@
       "z_shape": [
         1,
         64,
-        6
+        12
       ]
     },
     {
@@ -6869,7 +5055,7 @@
       "z_shape": [
         1,
         64,
-        6
+        12
       ]
     },
     {
@@ -6878,7 +5064,7 @@
       "z_shape": [
         1,
         64,
-        6
+        12
       ]
     },
     {
@@ -6887,7 +5073,7 @@
       "z_shape": [
         1,
         64,
-        6
+        12
       ]
     },
     {
@@ -6896,7 +5082,7 @@
       "z_shape": [
         1,
         64,
-        6
+        12
       ]
     },
     {
@@ -6905,7 +5091,7 @@
       "z_shape": [
         1,
         64,
-        6
+        12
       ]
     },
     {
@@ -6914,7 +5100,7 @@
       "z_shape": [
         1,
         64,
-        6
+        12
       ]
     },
     {
@@ -6923,7 +5109,7 @@
       "z_shape": [
         1,
         64,
-        6
+        12
       ]
     },
     {
@@ -6932,7 +5118,7 @@
       "z_shape": [
         1,
         64,
-        6
+        12
       ]
     },
     {
@@ -6941,7 +5127,7 @@
       "z_shape": [
         1,
         64,
-        6
+        12
       ]
     },
     {
@@ -6950,7 +5136,7 @@
       "z_shape": [
         1,
         64,
-        6
+        12
       ]
     },
     {
@@ -6959,7 +5145,7 @@
       "z_shape": [
         1,
         64,
-        6
+        12
       ]
     },
     {
@@ -6968,7 +5154,7 @@
       "z_shape": [
         1,
         64,
-        6
+        12
       ]
     },
     {
@@ -6977,7 +5163,7 @@
       "z_shape": [
         1,
         64,
-        6
+        12
       ]
     },
     {
@@ -6986,7 +5172,7 @@
       "z_shape": [
         1,
         64,
-        6
+        12
       ]
     },
     {
@@ -6995,7 +5181,7 @@
       "z_shape": [
         1,
         64,
-        6
+        12
       ]
     },
     {
@@ -7004,7 +5190,7 @@
       "z_shape": [
         1,
         64,
-        6
+        12
       ]
     },
     {
@@ -7013,7 +5199,7 @@
       "z_shape": [
         1,
         64,
-        6
+        12
       ]
     },
     {
@@ -7022,7 +5208,7 @@
       "z_shape": [
         1,
         64,
-        6
+        12
       ]
     },
     {
@@ -7031,7 +5217,7 @@
       "z_shape": [
         1,
         64,
-        6
+        12
       ]
     },
     {
@@ -7040,7 +5226,7 @@
       "z_shape": [
         1,
         64,
-        6
+        12
       ]
     },
     {
@@ -7049,7 +5235,7 @@
       "z_shape": [
         1,
         64,
-        6
+        12
       ]
     },
     {
@@ -7058,7 +5244,7 @@
       "z_shape": [
         1,
         64,
-        6
+        12
       ]
     },
     {
@@ -7067,7 +5253,7 @@
       "z_shape": [
         1,
         64,
-        6
+        12
       ]
     },
     {
@@ -7076,7 +5262,7 @@
       "z_shape": [
         1,
         64,
-        6
+        12
       ]
     },
     {
@@ -7085,7 +5271,7 @@
       "z_shape": [
         1,
         64,
-        6
+        12
       ]
     },
     {
@@ -7094,7 +5280,7 @@
       "z_shape": [
         1,
         64,
-        6
+        12
       ]
     },
     {
@@ -7103,7 +5289,7 @@
       "z_shape": [
         1,
         64,
-        6
+        12
       ]
     },
     {
@@ -7112,7 +5298,7 @@
       "z_shape": [
         1,
         64,
-        6
+        12
       ]
     },
     {
@@ -7121,7 +5307,7 @@
       "z_shape": [
         1,
         64,
-        6
+        12
       ]
     },
     {
@@ -7130,7 +5316,7 @@
       "z_shape": [
         1,
         64,
-        6
+        12
       ]
     },
     {
@@ -7139,7 +5325,7 @@
       "z_shape": [
         1,
         64,
-        6
+        12
       ]
     },
     {
@@ -7148,7 +5334,7 @@
       "z_shape": [
         1,
         64,
-        6
+        12
       ]
     },
     {
@@ -7157,7 +5343,7 @@
       "z_shape": [
         1,
         64,
-        6
+        12
       ]
     },
     {
@@ -7166,7 +5352,7 @@
       "z_shape": [
         1,
         64,
-        6
+        12
       ]
     },
     {
@@ -7175,7 +5361,7 @@
       "z_shape": [
         1,
         64,
-        6
+        12
       ]
     },
     {
@@ -7184,7 +5370,7 @@
       "z_shape": [
         1,
         64,
-        6
+        12
       ]
     },
     {
@@ -7193,7 +5379,7 @@
       "z_shape": [
         1,
         64,
-        6
+        12
       ]
     },
     {
@@ -7202,7 +5388,7 @@
       "z_shape": [
         1,
         64,
-        6
+        12
       ]
     },
     {
@@ -7211,7 +5397,7 @@
       "z_shape": [
         1,
         64,
-        6
+        12
       ]
     },
     {
@@ -7220,503 +5406,18 @@
       "z_shape": [
         1,
         64,
-        6
-      ]
-    },
-    {
-      "index": 128,
-      "file": "captures/window_0128.npz",
-      "z_shape": [
-        1,
-        64,
-        6
-      ]
-    },
-    {
-      "index": 129,
-      "file": "captures/window_0129.npz",
-      "z_shape": [
-        1,
-        64,
-        6
-      ]
-    },
-    {
-      "index": 130,
-      "file": "captures/window_0130.npz",
-      "z_shape": [
-        1,
-        64,
-        6
-      ]
-    },
-    {
-      "index": 131,
-      "file": "captures/window_0131.npz",
-      "z_shape": [
-        1,
-        64,
-        6
-      ]
-    },
-    {
-      "index": 132,
-      "file": "captures/window_0132.npz",
-      "z_shape": [
-        1,
-        64,
-        6
-      ]
-    },
-    {
-      "index": 133,
-      "file": "captures/window_0133.npz",
-      "z_shape": [
-        1,
-        64,
-        6
-      ]
-    },
-    {
-      "index": 134,
-      "file": "captures/window_0134.npz",
-      "z_shape": [
-        1,
-        64,
-        6
-      ]
-    },
-    {
-      "index": 135,
-      "file": "captures/window_0135.npz",
-      "z_shape": [
-        1,
-        64,
-        6
-      ]
-    },
-    {
-      "index": 136,
-      "file": "captures/window_0136.npz",
-      "z_shape": [
-        1,
-        64,
-        6
-      ]
-    },
-    {
-      "index": 137,
-      "file": "captures/window_0137.npz",
-      "z_shape": [
-        1,
-        64,
-        6
-      ]
-    },
-    {
-      "index": 138,
-      "file": "captures/window_0138.npz",
-      "z_shape": [
-        1,
-        64,
-        6
-      ]
-    },
-    {
-      "index": 139,
-      "file": "captures/window_0139.npz",
-      "z_shape": [
-        1,
-        64,
-        6
-      ]
-    },
-    {
-      "index": 140,
-      "file": "captures/window_0140.npz",
-      "z_shape": [
-        1,
-        64,
-        6
-      ]
-    },
-    {
-      "index": 141,
-      "file": "captures/window_0141.npz",
-      "z_shape": [
-        1,
-        64,
-        6
-      ]
-    },
-    {
-      "index": 142,
-      "file": "captures/window_0142.npz",
-      "z_shape": [
-        1,
-        64,
-        6
-      ]
-    },
-    {
-      "index": 143,
-      "file": "captures/window_0143.npz",
-      "z_shape": [
-        1,
-        64,
-        6
-      ]
-    },
-    {
-      "index": 144,
-      "file": "captures/window_0144.npz",
-      "z_shape": [
-        1,
-        64,
-        6
-      ]
-    },
-    {
-      "index": 145,
-      "file": "captures/window_0145.npz",
-      "z_shape": [
-        1,
-        64,
-        6
-      ]
-    },
-    {
-      "index": 146,
-      "file": "captures/window_0146.npz",
-      "z_shape": [
-        1,
-        64,
-        6
-      ]
-    },
-    {
-      "index": 147,
-      "file": "captures/window_0147.npz",
-      "z_shape": [
-        1,
-        64,
-        6
-      ]
-    },
-    {
-      "index": 148,
-      "file": "captures/window_0148.npz",
-      "z_shape": [
-        1,
-        64,
-        6
-      ]
-    },
-    {
-      "index": 149,
-      "file": "captures/window_0149.npz",
-      "z_shape": [
-        1,
-        64,
-        6
-      ]
-    },
-    {
-      "index": 150,
-      "file": "captures/window_0150.npz",
-      "z_shape": [
-        1,
-        64,
-        6
-      ]
-    },
-    {
-      "index": 151,
-      "file": "captures/window_0151.npz",
-      "z_shape": [
-        1,
-        64,
-        6
-      ]
-    },
-    {
-      "index": 152,
-      "file": "captures/window_0152.npz",
-      "z_shape": [
-        1,
-        64,
-        6
-      ]
-    },
-    {
-      "index": 153,
-      "file": "captures/window_0153.npz",
-      "z_shape": [
-        1,
-        64,
-        6
-      ]
-    },
-    {
-      "index": 154,
-      "file": "captures/window_0154.npz",
-      "z_shape": [
-        1,
-        64,
-        6
-      ]
-    },
-    {
-      "index": 155,
-      "file": "captures/window_0155.npz",
-      "z_shape": [
-        1,
-        64,
-        6
-      ]
-    },
-    {
-      "index": 156,
-      "file": "captures/window_0156.npz",
-      "z_shape": [
-        1,
-        64,
-        6
-      ]
-    },
-    {
-      "index": 157,
-      "file": "captures/window_0157.npz",
-      "z_shape": [
-        1,
-        64,
-        6
-      ]
-    },
-    {
-      "index": 158,
-      "file": "captures/window_0158.npz",
-      "z_shape": [
-        1,
-        64,
-        6
-      ]
-    },
-    {
-      "index": 159,
-      "file": "captures/window_0159.npz",
-      "z_shape": [
-        1,
-        64,
-        6
-      ]
-    },
-    {
-      "index": 160,
-      "file": "captures/window_0160.npz",
-      "z_shape": [
-        1,
-        64,
-        6
-      ]
-    },
-    {
-      "index": 161,
-      "file": "captures/window_0161.npz",
-      "z_shape": [
-        1,
-        64,
-        6
-      ]
-    },
-    {
-      "index": 162,
-      "file": "captures/window_0162.npz",
-      "z_shape": [
-        1,
-        64,
-        6
-      ]
-    },
-    {
-      "index": 163,
-      "file": "captures/window_0163.npz",
-      "z_shape": [
-        1,
-        64,
-        6
-      ]
-    },
-    {
-      "index": 164,
-      "file": "captures/window_0164.npz",
-      "z_shape": [
-        1,
-        64,
-        6
-      ]
-    },
-    {
-      "index": 165,
-      "file": "captures/window_0165.npz",
-      "z_shape": [
-        1,
-        64,
-        6
-      ]
-    },
-    {
-      "index": 166,
-      "file": "captures/window_0166.npz",
-      "z_shape": [
-        1,
-        64,
-        6
-      ]
-    },
-    {
-      "index": 167,
-      "file": "captures/window_0167.npz",
-      "z_shape": [
-        1,
-        64,
-        6
-      ]
-    },
-    {
-      "index": 168,
-      "file": "captures/window_0168.npz",
-      "z_shape": [
-        1,
-        64,
-        6
-      ]
-    },
-    {
-      "index": 169,
-      "file": "captures/window_0169.npz",
-      "z_shape": [
-        1,
-        64,
-        6
-      ]
-    },
-    {
-      "index": 170,
-      "file": "captures/window_0170.npz",
-      "z_shape": [
-        1,
-        64,
-        6
-      ]
-    },
-    {
-      "index": 171,
-      "file": "captures/window_0171.npz",
-      "z_shape": [
-        1,
-        64,
-        6
-      ]
-    },
-    {
-      "index": 172,
-      "file": "captures/window_0172.npz",
-      "z_shape": [
-        1,
-        64,
-        6
-      ]
-    },
-    {
-      "index": 173,
-      "file": "captures/window_0173.npz",
-      "z_shape": [
-        1,
-        64,
-        6
-      ]
-    },
-    {
-      "index": 174,
-      "file": "captures/window_0174.npz",
-      "z_shape": [
-        1,
-        64,
-        6
-      ]
-    },
-    {
-      "index": 175,
-      "file": "captures/window_0175.npz",
-      "z_shape": [
-        1,
-        64,
-        6
-      ]
-    },
-    {
-      "index": 176,
-      "file": "captures/window_0176.npz",
-      "z_shape": [
-        1,
-        64,
-        6
-      ]
-    },
-    {
-      "index": 177,
-      "file": "captures/window_0177.npz",
-      "z_shape": [
-        1,
-        64,
-        6
-      ]
-    },
-    {
-      "index": 178,
-      "file": "captures/window_0178.npz",
-      "z_shape": [
-        1,
-        64,
-        6
-      ]
-    },
-    {
-      "index": 179,
-      "file": "captures/window_0179.npz",
-      "z_shape": [
-        1,
-        64,
-        6
-      ]
-    },
-    {
-      "index": 180,
-      "file": "captures/window_0180.npz",
-      "z_shape": [
-        1,
-        64,
-        6
-      ]
-    },
-    {
-      "index": 181,
-      "file": "captures/window_0181.npz",
-      "z_shape": [
-        1,
-        64,
-        6
-      ]
-    },
-    {
-      "index": 182,
-      "file": "captures/window_0182.npz",
-      "z_shape": [
-        1,
-        64,
-        6
+        12
       ]
     }
-  ]
+  ],
+  "replay": {
+    "sanity_max_diff": 0.0006664339452981949,
+    "sanity_threshold": 0.01,
+    "sanity_status": "PASS",
+    "chain_latent_cos_min": 0.8843112587928772,
+    "chain_latent_max_diff": 2.907729148864746,
+    "chain_wav_max_diff": 0.5762515664100647,
+    "chain_wav_pearson": 0.9880764692110323,
+    "output": "assets/out/unified_replay.wav"
+  }
 }

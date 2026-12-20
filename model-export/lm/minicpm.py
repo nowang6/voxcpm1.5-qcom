@@ -1,5 +1,5 @@
 """MiniCPM 单步解码（forward_step + 静态 KV cache）与 Prefill 全序列
-因果前向（forward）子集，逻辑逐行对齐 VoxCPM-0.5B minicpm4/model.py。
+因果前向（forward）子集，逻辑逐行对齐 VoxCPM1.5 minicpm4/model.py。
 
 与 dit/minicpm.py（非因果全序列路径）的差异：
 - 增加 forward_step 单步路径：q/k/v proj → RoPE → in-place scatter 写入

@@ -2,7 +2,7 @@
 
 用 `tts-bin` 克隆参考音色并合成 44.1 kHz PCM16 WAV。**本文所有命令都从 Linux 主机的 `inference/` 目录用 Bash 执行**，设备命令已包含 SSH 或 ADB。
 
-> 代码仍按 VoxCPM-0.5B 实现。命令中的模型名 `voxcpm1.5-0.5b-unified-q4_0.gguf` 是 VoxCPM1.5 的目标产物，默认路径和校验改动见[迁移说明](../docs/migration-voxcpm1.5.md#33-inference)。
+> 1.5 蒸馏候选的主机 L2 和开环回放已适配新夹具。[主机 L2 未通过](../docs/precision-voxcpm15-20261220.md#5-原量化版超差复验)，合成、L4 和设备部署示例待[迁移完成](../docs/migration-voxcpm1.5.md#33-inference)后执行。
 
 | 目标 | 准备好输入后按顺序执行 | 主机输出（`../assets/out/`） |
 |---|---|---|
@@ -16,7 +16,7 @@
 
 | 用途 | 所需文件 |
 |---|---|
-| 所有流程 | 按[导出与量化说明](../README.md)准备 `../models/voxcpm1.5-0.5b-unified-q4_0.gguf` 和 `../models/voxcpm-tokenizer.gguf` |
+| 所有流程 | 按[导出与量化说明](../README.md)准备 `../models/voxcpm1.5-0.5b-distill-unified-q4_0.gguf` 和 `../models/voxcpm-tokenizer.gguf` |
 | 克隆合成与测速 | `../assets/out/zero_shot_prompt_feat.npz`（`prompt_feat` 为 `[T_a,4,64]`）和匹配的转写 `../assets/zero_shot_prompt.txt` |
 | L2、L4 对拍 | 原始 `../assets/mock/` 整包，含 `prefill.npz`、`manifest.json`、`reference.wav` 和完整的 `captures/` |
 
@@ -24,21 +24,19 @@
 
 端侧没有音频编码器。首次使用或更换音色时，在主机上用 AudioVAE 编码 `../assets/zero_shot_prompt.wav`。已有匹配的 NPZ 和转写时可跳过。下面的子 Shell 退出后会回到 `inference/`。
 
-VoxCPM1.5 按原仓把参考音频用 soxr 重采样到 44.1 kHz 后编码，不降噪，patch 长度为 7056，产物形状为 `[T_a,4,64]`。下面的片段仍走 VoxCPM-0.5B 的降噪和 16 kHz 路径，待按[迁移说明](../docs/migration-voxcpm1.5.md#31-model-export)改造。现有 NPZ 为 `[T_a,2,64]`，不能用于 VoxCPM1.5。
+VoxCPM1.5 按原仓把参考音频用 soxr 重采样到 44.1 kHz 后编码，不降噪，patch 长度为 7056，产物形状为 `[T_a,4,64]`。`tools/extract_prompt_feat.py` 已按此链路改造（`python -m tools.extract_prompt_feat --self-check` 对 `prefill.npz` 自检通过）。编码须与 `assets/mock` 录制同用 CUDA 设备，结果才能与 `prompt_feat` 逐位一致。旧版 `[T_a,2,64]` 特征必须重提。本机按下列步骤重提后形状为 `[22,4,64]`。
 
 ```bash
 (cd ../model-export && source .venv/bin/activate && python - <<'PY'
-import tempfile
 from pathlib import Path
 import numpy as np
-from tools.extract_prompt_feat import build_denoiser, build_vae, extract_prompt_feat
+import torch
+from tools.extract_prompt_feat import build_vae, extract_prompt_feat
 
 assets = Path("../assets")
 (assets / "out").mkdir(exist_ok=True)
-with tempfile.TemporaryDirectory() as tmp:
-    wav = str(Path(tmp) / "prompt.wav")
-    build_denoiser().enhance(str(assets / "zero_shot_prompt.wav"), output_path=wav)
-    feat = extract_prompt_feat(build_vae("cpu"), wav, "cpu").numpy()
+device = "cuda" if torch.cuda.is_available() else "cpu"
+feat = extract_prompt_feat(build_vae(device), str(assets / "zero_shot_prompt.wav"), device).numpy()
 np.savez(assets / "out/zero_shot_prompt_feat.npz", prompt_feat=np.ascontiguousarray(feat))
 PY
 )
@@ -88,6 +86,7 @@ cmake --build build-android -j"$(nproc)"
 ```bash
 mkdir -p ../assets/out
 ./build-host/examples/tts-bin --backend cpu --threads 3 \
+  --model ../models/voxcpm1.5-0.5b-distill-unified-q4_0.gguf \
   --prompt-feat ../assets/out/zero_shot_prompt_feat.npz \
   --prompt-text "$(cat ../assets/zero_shot_prompt.txt)" \
   --timesteps 10 --enable-time-stretch --tempo 0.85 \
@@ -110,7 +109,7 @@ mkdir -p ../assets/out
 ### 影子权重开关（VOXCPM_LM_QC 等）
 
 端侧 L4、合成和测速命令均显式设置 DiT 和 prefill 开关。双 LM 单步将 MLP 转为 Q4_0，prefill 使用 Q8_0。
-VoxCPM1.5 官方 DiT 不走蒸馏版的精度保护，`cpu_q4 + mlp` 会把全部 MLP 降为 Q4_0。该配置待定，下列命令先设 `VOXCPM_DIT_QC=off`，见[待决策](../docs/migration-voxcpm1.5.md#5-待决策)。
+VoxCPM1.5 蒸馏版须保持 44 个 F16 矩阵的精度，重排仅限第 1～7 层的 21 个 Q8_0 SwiGLU 矩阵。官方 DiT 不走蒸馏版的精度保护，`cpu_q4 + mlp` 会把全部 MLP 降为 Q4_0。该配置待定，下列命令先设 `VOXCPM_DIT_QC=off`，见[待决策](../docs/migration-voxcpm1.5.md#5-待决策)。
 VoxCPM-0.5B 蒸馏版使用 `VOXCPM_DIT_QC=cpu_q4 VOXCPM_DIT_QC_SCOPE=mlp`，只重排第 1～3 层已有的 9 个 Q8_0 SwiGLU 矩阵，其余 28 个二维权重保留 F16，设备默认配置的 `[LocDiT]` 日志须出现 `q8_copy=9`，且 `q4_copy`、`q8_to_q4`、`f16_to_q4`、`f16_to_q8` 均为 0。
 
 各阶段的预期日志、开关和层号过滤见[影子权重专题](../docs/shadow-weights.md)。
@@ -121,6 +120,7 @@ VoxCPM-0.5B 蒸馏版使用 `VOXCPM_DIT_QC=cpu_q4 VOXCPM_DIT_QC_SCOPE=mlp`，只
 mkdir -p ../assets/out
 ./build-host/examples/voxcpm-prefill-forward --threads 3
 ./build-host/examples/tts-bin --backend cpu --threads 3 \
+  --model ../models/voxcpm1.5-0.5b-distill-unified-q4_0.gguf \
   --prompt-feat ../assets/mock/prefill.npz --manifest ../assets/mock/manifest.json \
   --timesteps 10 --x0-dir ../assets/mock/captures --reference ../assets/mock/reference.wav \
   --out ../assets/out/l4.wav
@@ -137,12 +137,12 @@ mkdir -p ../assets/out
   cd .. &&
   b=inference/build-qcs8550 &&
   rsync -aR "$b"/examples/{tts-bin,voxcpm-prefill-forward} "$b"/ggml/src/libggml*.so* \
-    models/{voxcpm1.5-0.5b-unified-q4_0,voxcpm-tokenizer}.gguf assets/mock \
+    models/{voxcpm1.5-0.5b-distill-unified-q4_0,voxcpm-tokenizer}.gguf assets/mock \
     assets/out/zero_shot_prompt_feat.npz assets/zero_shot_prompt.txt qu:code/voxcpm1.5-qcom/
 ) &&
 ssh qu 'cd ~/code/voxcpm1.5-qcom/inference && LD_LIBRARY_PATH=$PWD/build-qcs8550/ggml/src \
   OMP_NUM_THREADS=3 taskset -c 5-7 ./build-qcs8550/examples/voxcpm-prefill-forward \
-  --model ../models/voxcpm1.5-0.5b-unified-q4_0.gguf --threads 3'
+  --model ../models/voxcpm1.5-0.5b-distill-unified-q4_0.gguf --threads 3'
 ```
 
 ### QCS8550 L4 对拍
@@ -154,6 +154,7 @@ ssh qu 'cd ~/code/voxcpm1.5-qcom/inference && LD_LIBRARY_PATH=$PWD/build-qcs8550
   VOXCPM_LM_QC=cpu_q4 VOXCPM_LM_QC_SCOPE=mlp \
   VOXCPM_DIT_QC=off VOXCPM_PREFILL_QC=cpu_q8 \
   OMP_NUM_THREADS=3 taskset -c 5-7 ./build-qcs8550/examples/tts-bin --backend cpu --threads 3 \
+  --model ../models/voxcpm1.5-0.5b-distill-unified-q4_0.gguf \
   --prompt-feat ../assets/mock/prefill.npz --manifest ../assets/mock/manifest.json \
   --timesteps 10 --x0-dir ../assets/mock/captures --reference ../assets/mock/reference.wav \
   --out ../assets/out/qcs8550-l4.wav'
@@ -175,7 +176,7 @@ export VOXCPM_LM_QC=cpu_q4 VOXCPM_LM_QC_SCOPE=mlp
 export VOXCPM_DIT_QC=off VOXCPM_PREFILL_QC=cpu_q8
 OMP_NUM_THREADS=3 taskset -c 5-7 ./build-qcs8550/examples/tts-bin \
   --backend cpu --threads 3 --timesteps 10 --enable-time-stretch --tempo 0.85 \
-  --model ../models/voxcpm1.5-0.5b-unified-q4_0.gguf \
+  --model ../models/voxcpm1.5-0.5b-distill-unified-q4_0.gguf \
   --tokenizer ../models/voxcpm-tokenizer.gguf \
   --prompt-feat ../assets/out/zero_shot_prompt_feat.npz \
   --prompt-text "$(cat ../assets/zero_shot_prompt.txt)" \
@@ -187,7 +188,7 @@ awk -f scripts/rtf.awk "../assets/out/$run.log"
 
 ## SM6650 部署与合成
 
-**自动部署会清空并重建主机 `inference/voxcpm-mp/` 和设备 `/data/local/tmp/voxcpm-mp/`。** 设备需支持 `adb root`。准备好输入后执行 `bash scripts/e2e.sh`，可通过 `MODEL` 指定其他 GGUF 文件名。[脚本](scripts/e2e.sh)负责编译、推送和 L4，通过后自动合成并取回音频。需要检查 L2 时，按下面的手动流程操作。
+**自动部署会清空并重建主机 `inference/voxcpm-mp/` 和设备 `/data/local/tmp/voxcpm-mp/`。** 设备需支持 `adb root`。准备好输入后执行 `bash scripts/e2e.sh`，可通过 `MODEL` 指定其他 GGUF 文件名。[脚本](scripts/e2e.sh)负责编译、推送和 L4，通过后自动合成并取回音频。自动部署会在打包前执行主机 L2。设备 L2 按下面的手动流程操作。
 
 ### SM6650 手动部署与 L2
 
@@ -199,11 +200,11 @@ adb shell "mkdir -p $dev/bin $dev/lib $dev/model $dev/out"
 adb push build-android/examples/{tts-bin,voxcpm-prefill-forward} "$dev/bin/"
 adb push build-android/ggml/src/libggml{,-base,-cpu}.so \
   "$HOME/android-ndk-r27d/toolchains/llvm/prebuilt/linux-x86_64/lib/clang/18/lib/linux/aarch64/libomp.so" "$dev/lib/"
-adb push ../models/{voxcpm1.5-0.5b-unified-q4_0,voxcpm-tokenizer}.gguf "$dev/model/"
+adb push ../models/{voxcpm1.5-0.5b-distill-unified-q4_0,voxcpm-tokenizer}.gguf "$dev/model/"
 adb push ../assets/mock ../assets/out/zero_shot_prompt_feat.npz ../assets/zero_shot_prompt.txt "$dev/"
 adb shell "chmod +x $dev/bin/tts-bin $dev/bin/voxcpm-prefill-forward"
 adb shell "cd $dev && LD_LIBRARY_PATH=lib OMP_NUM_THREADS=3 taskset e0 \
-  ./bin/voxcpm-prefill-forward --model model/voxcpm1.5-0.5b-unified-q4_0.gguf --mock-dir mock --threads 3"
+  ./bin/voxcpm-prefill-forward --model model/voxcpm1.5-0.5b-distill-unified-q4_0.gguf --mock-dir mock --threads 3"
 ```
 
 ### SM6650 L4 对拍
@@ -216,7 +217,7 @@ run_sm6650_tts() {
     VOXCPM_LM_QC=cpu_q4 VOXCPM_LM_QC_SCOPE=mlp \
     VOXCPM_DIT_QC=off VOXCPM_PREFILL_QC=cpu_q8 \
     taskset e0 ./bin/tts-bin --backend cpu --threads 3 --timesteps 10 \
-    --model model/voxcpm1.5-0.5b-unified-q4_0.gguf --tokenizer model/voxcpm-tokenizer.gguf $1"
+    --model model/voxcpm1.5-0.5b-distill-unified-q4_0.gguf --tokenizer model/voxcpm-tokenizer.gguf $1"
 }
 run_sm6650_tts '--prompt-feat mock/prefill.npz --manifest mock/manifest.json --x0-dir mock/captures --reference mock/reference.wav --out out/l4.wav'
 ```
@@ -246,7 +247,7 @@ awk -f scripts/rtf.awk ../assets/out/sm6650.log
 
 ## DiT 五列矩阵乘法
 
-本节只适用于 VoxCPM-0.5B 蒸馏版。VoxCPM1.5 每步序列为 9 列且走有条件、无条件双分支，五列内核不会命中，当前回退 ggml，是否扩展见[待决策](../docs/migration-voxcpm1.5.md#5-待决策)。以下为实现说明和旧模型的复验要求。
+本节只适用于 VoxCPM-0.5B 蒸馏版。VoxCPM1.5 每分支序列为 9 列，蒸馏版单分支，官方版双分支，五列内核不会命中，当前回退 ggml，是否扩展见[待决策](../docs/migration-voxcpm1.5.md#5-待决策)。以下为实现说明和旧模型的复验要求。
 
 支持 FP16FML 的 ARM64 Linux 和 Android 设备默认启用。仅对连续 F16 权重、连续 F32 输入、单请求 5 列且内积长度为 1024 或 4096 的 DiT 注意力和 MLP 使用。权重文件和启动参数无需更改。设置 `VOXCPM_DIT_FMLAL=off` 可单独回退到 ggml 矩阵乘法，影子精度保持不变。
 

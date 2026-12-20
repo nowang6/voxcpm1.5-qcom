@@ -13,7 +13,7 @@ patch 4、``x1``/``cond`` (64, 4)。
   PYTHONPATH=. python scripts/train_voxcpm_distill.py \
       --lmdb_dir /data/datasets/cfg-distill/voxcpm1.5/lmdb-v2-full \
       --w 2.0 --batch_size 256 --num_iters <2 epoch 的步数> \
-      --save_path /data/models/voxcpm1.5-0.5b-distill/k12_single_v1
+      --save_path /data/models/voxcpm1.5-0.5b-distill/k12_repro
 """
 import argparse
 import json
@@ -38,6 +38,33 @@ from voxcpm.modules.minicpm4 import MiniCPM4Config
 # ------------------------------------------------------------------ #
 # 预计算 DiT 条件数据集（v2 块打包 LMDB，由 scripts/precompute_dit_conditions.py 产出）
 # ------------------------------------------------------------------ #
+def validate_lmdb_meta(root: Path, pretrained_path: Path) -> dict:
+    path = root / "__meta__.json"
+    if not path.is_file():
+        raise SystemExit(f"缺少 {path}，请重新预计算")
+    meta = json.loads(path.read_text())
+    cfg = json.loads((pretrained_path / "config.json").read_text())
+    patch, feat = cfg["patch_size"], cfg["feat_dim"]
+    expected = {
+        "patch_size": patch,
+        "sample_rate": cfg["audio_vae_config"]["sample_rate"],
+        "dtype": "bfloat16",
+        "shapes": {
+            "mu": [cfg["dit_config"]["hidden_dim"]],
+            "x1": [feat, patch], "cond": [feat, patch], "mask": [1, patch],
+        },
+    }
+    for key, value in expected.items():
+        if meta.get(key) != value:
+            raise SystemExit(f"{path}: {key}={meta.get(key)!r}，预期 {value!r}，请重新预计算")
+    teacher = meta.get("pretrained_path")
+    if not teacher or Path(teacher).resolve() != pretrained_path.resolve():
+        raise SystemExit(f"{path}: pretrained_path={teacher!r} 与 {pretrained_path} 不符")
+    if not meta.get("total_patches") or not meta.get("block"):
+        raise SystemExit(f"{path}: 预计算未完成或为空")
+    return meta
+
+
 class BlockConditionDataset(Dataset):
     """v2 块打包数据集：每 1024 个连续 patch 打成一个 key 的裸 bf16 字节。
 
@@ -46,14 +73,14 @@ class BlockConditionDataset(Dataset):
     每个 worker 缓存最近一个块。
     """
 
-    def __init__(self, root: str):
+    def __init__(self, root: str, pretrained_path: str):
         import lmdb
 
         root = Path(root)
-        meta = json.loads((root / "__meta__.json").read_text())
+        meta = validate_lmdb_meta(root, Path(pretrained_path))
         self.block = meta["block"]
         self.total = meta["total_patches"]
-        self.shapes = {k: tuple(v) for k, v in meta["shapes"].items()}
+        self.shapes = {k: tuple(meta["shapes"][k]) for k in ("mu", "x1", "cond", "mask")}
 
         self.parts = []
         for part_dir in sorted(root.glob("part_*")):
@@ -232,7 +259,7 @@ def load_dit_weights(student: UnifiedCFM, weight_path: str, device: str):
 def save_student(student: UnifiedCFM, path: Path):
     from safetensors.torch import save_file
 
-    path.mkdir(parents=True, exist_ok=True)
+    path.mkdir(parents=True, exist_ok=path.name != "final")
     save_file(student.estimator.state_dict(), path / "model.safetensors")
 
 
@@ -285,8 +312,15 @@ def main():
     p.add_argument("--max_grad_norm", type=float, default=1.0)
     p.add_argument("--dtype", default="bfloat16", choices=["bfloat16", "float32"])
     p.add_argument("--seed", type=int, default=42)
-    p.add_argument("--save_path", default="/data/models/voxcpm1.5-0.5b-distill/k12_single_v1")
+    p.add_argument("--save_path", required=True, help="新实验或未完成的训练目录，禁止覆盖 final/")
     args = p.parse_args()
+
+    save_dir = Path(args.save_path)
+    if (save_dir / "final").exists():
+        raise SystemExit(f"{save_dir}/final 已存在，请换 --save_path，拒绝覆盖已完成的训练")
+    if args.num_iters <= 0:
+        p.error("--num_iters 须为正数")
+    ds = BlockConditionDataset(args.lmdb_dir, args.pretrained_path)
 
     torch.manual_seed(args.seed)
     random.seed(args.seed)
@@ -315,10 +349,6 @@ def main():
         load_dit_weights(student, args.init_dit, device)
     student.train()
 
-    # ---- 数据：v2 块打包（__meta__.json 存在性校验） ----
-    if not (Path(args.lmdb_dir) / "__meta__.json").exists():
-        raise FileNotFoundError(f"{args.lmdb_dir} 不是 v2 块打包格式（缺 __meta__.json）")
-    ds = BlockConditionDataset(args.lmdb_dir)
     sampler = BlockShuffleSampler(ds.cum, args.seed)
     print(f"dataset v2: {len(ds)} patches, {ds.n_blocks} blocks, shapes={ds.shapes}", file=sys.stderr)
     loader = DataLoader(
@@ -364,7 +394,6 @@ def main():
         * (0.5 * (1 + math.cos(math.pi * min(1.0, step / max(1, args.num_iters))))),
     )
 
-    save_dir = Path(args.save_path)
     save_dir.mkdir(parents=True, exist_ok=True)
     log_f = open(save_dir / "train.log", "a")  # noqa: SIM115 —— 训练期常驻日志句柄，随进程退出关闭
 
@@ -382,6 +411,8 @@ def main():
     latest_path = save_dir / "latest.pt"
     if latest_path.exists():
         ckpt = torch.load(latest_path, map_location="cpu", weights_only=True)
+        if ckpt["step"] >= args.num_iters:
+            raise SystemExit(f"已有 step={ckpt['step']}，已达到 --num_iters={args.num_iters}，跳过保存")
         student.estimator.load_state_dict(ckpt["model"])
         opt.load_state_dict(ckpt["opt"])
         step = ckpt["step"]
@@ -421,14 +452,14 @@ def main():
         opt.step()
         sched.step()
 
-        # 发散保护：loss 超过本进程首步 loss 的 10 倍即停（保留 final 权重）
+        # 发散保护：异常权重单独保存，禁止发布为 final
         loss_val = loss.item()
         if init_loss is None:
             init_loss = loss_val
-        if loss_val > max(1.0, 10.0 * init_loss):
+        if not math.isfinite(loss_val) or loss_val > max(1.0, 10.0 * init_loss):
             log(f"DIVERGED at step={step}: loss={loss_val:.4f} >> init={init_loss:.4f}. Stopping.")
-            save_student(student, save_dir / "final")
-            break
+            save_student(student, save_dir / "diverged")
+            raise SystemExit("训练发散，未生成 final/")
 
         pbar.update(1)
         pbar.set_postfix(loss=f"{loss.item():.4f}")

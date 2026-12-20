@@ -22,6 +22,8 @@ def load_audio(path: str, target_sr: int | None = None) -> tuple[torch.Tensor, i
         tuple[torch.Tensor, int]: (音频张量 (1, time)，实际采样率)。
     """
     wav, sr = sf.read(path, dtype="float32", always_2d=True)
+    if not len(wav):
+        raise ValueError(f"提示音频为空：{path}")
     audio = torch.from_numpy(wav.T)  # (channels, time)
     if audio.size(0) > 1:
         audio = audio.mean(dim=0, keepdim=True)  # 多声道取平均，混合为单声道

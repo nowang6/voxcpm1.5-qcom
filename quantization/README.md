@@ -1,15 +1,18 @@
 # quantization —— VoxCPM 统一 GGUF 离线量化与质量保障
 
-从同源 FP16 GGUF 生成混合精度 GGUF，按[量化验收标准](../docs/quantization-qa.md)验证文件和模型精度。以下命令在 `quantization/` 目录执行，默认使用 [VoxCPM1.5 官方版](../README.md#1-导出模型和分词器)。
+从同源 FP16 GGUF 生成混合精度 GGUF，按[量化验收标准](../docs/quantization-qa.md)验证文件和模型精度。以下命令在 `quantization/` 目录执行，默认验收 [VoxCPM1.5 CFG 蒸馏版](../README.md#1-导出模型和分词器)。
 
-> 代码仍按 VoxCPM-0.5B 实现，VoxCPM1.5 的产物尚未生成。下表的类型分布、验收快照和门槛均为 VoxCPM-0.5B 的记录，VoxCPM1.5 适配后须重新验收，见[迁移说明](../docs/migration-voxcpm1.5.md#32-quantization)。
+> L0 通过，L1 有 13/15 项通过，`lm_hidden` 和 `seam_fsq` 超差。主机 L2 已能运行，按原门槛未通过。见 [L1 超差分析](../docs/precision-voxcpm15-20261220.md#5-原量化版超差复验)。合成链路和设备验收待完成。
 
 | 版本 | GGUF 张量数 | Q4_0 / Q8_0 / F16 | FP16 → 量化后大小 |
 |---|---:|---:|---:|
-| VoxCPM1.5 官方版（目标） | 579 | 待验收 | 约 1611 MiB（张量数据） → 待验收 |
+| VoxCPM1.5 蒸馏版（k12_single_v1，当前目标） | 583 | 16 / 313 / 254 | 1615.00 → 890.95 MiB |
+| VoxCPM1.5 官方版 | 579 | 16 / 313 / 250（dry-run 推算，未生成） | 约 1611 MiB → 约 887 MiB |
 | VoxCPM-0.5B 蒸馏版（旧在役） | 472 | 13 / 258 / 201 | 1299.46 → 715.74 MiB |
 | VoxCPM-0.5B 官方版 | 468 | 13 / 258 / 197 | 1295.46 → 711.73 MiB |
 
+
+另有两份[FP16 分组实验候选](../docs/precision-voxcpm15-20261220.md)已通过 L0、L1 和主机 L2，原默认产物保持不变。优先验证 DiT、FSQ 与 10 个 Base LM 层保留 F16 的版本，大小 1,103.76 MiB。
 
 ## 目录结构
 
@@ -23,7 +26,7 @@
 ├── validate_base_lm_q4_0.py  # L1 辅：Base LM 单步（T_past×链式 2 步 vs 原仓 fp32）
 ├── validate_residual_lm_q4_0.py # L1 辅：Residual LM 单步（residual_hidden/mu/KV）
 ├── validate_feat_encoder_q4_0.py# L1 辅：Feat Encoder mock×10 + 真实录制开环
-└── run_qa.sh                 # QA 链一键回归（fp16 自对照 → L0 → L1 主验收 → 单步辅验）
+└── run_qa.sh                 # QA 链一键回归（fp16 自对照 → L0 → L1 主验收 → 单步辅验 → L2，SKIP_L2=1 跳过 L2）
 ```
 
 ## 构建
@@ -43,10 +46,10 @@ cmake --build build --target quantize -j$(nproc)   # 产物 build/quantize
 ## 量化
 
 ```bash
-# F16 → 在役 q4_0 策略产物
+# F16 → 在役 q4_0 策略产物（以 VoxCPM1.5 蒸馏版为例）
 ./build/quantize \
-    --input ../models/voxcpm1.5-0.5b-unified-fp16.gguf \
-    --output ../models/voxcpm1.5-0.5b-unified-q4_0.gguf \
+    --input ../models/voxcpm1.5-0.5b-distill-unified-fp16.gguf \
+    --output ../models/voxcpm1.5-0.5b-distill-unified-q4_0.gguf \
     --threads 8
 
 ./build/quantize --input ... --type q8_0 --output ...   # Q8_0 基础策略，仍保留 DiT 精度规则
@@ -58,6 +61,7 @@ cmake --build build --target quantize -j$(nproc)   # 产物 build/quantize
 | `--type {q4_0\|q8_0\|q4k_mlp\|q5k_mlp\|q6k_mlp}` | 基础类型；`q?k_mlp` 为实验模式（见决策记录，未采用） | `q4_0` |
 | `--mlp-q8-layers 7,23` | q?k_mlp 模式下的 MLP 层保护（实验复现用） | 空 |
 | `--embed-q4-k` | 实验：`embed_tokens → Q4_K`（实测未过主验收轨，仅留复现能力） | 关 |
+| `--keep-f16 dit,fsq,enc-proj,base-23` | 仅用于 q4_0。可选 DiT、FSQ 两个投影、编码器输出投影、Base LM 指定层（从 0 计），组名用逗号分隔 | 空 |
 | `--imatrix PATH` | 激活加权量化（仅 K 量化消费；项目已决定不采用） | 空 |
 | `--threads INT` / `--dry-run` | 并行线程 / 只统计 | 4 / 关 |
 
@@ -78,7 +82,7 @@ cmake --build build --target quantize -j$(nproc)   # 产物 build/quantize
 
 表中类型只描述磁盘文件。设备的[影子权重](../docs/shadow-weights.md)在加载后派生，不计入文件大小或 L0 类型统计。例如，双 LM 的 MLP 在 GGUF 中为 Q8_0，单步解码时才转为 Q4_0。VoxCPM-0.5B 蒸馏 DiT 默认只重排已有的 9 个 Q8_0 矩阵；VoxCPM1.5 官方 DiT 的影子默认值待定。
 
-DiT 的层保护依据来自 VoxCPM-0.5B 的激活离群值测量。VoxCPM1.5 的 DiT 为 8 层，同一规则会覆盖 21 个矩阵，AudioVAE 解码器也改为 5 级上采样。适配后先用候选产物跑完整 QA 链，再决定是否沿用该规则，不按结果倒调门槛。
+DiT 的层保护依据来自 VoxCPM-0.5B 的激活离群值测量。VoxCPM1.5 的 DiT 为 8 层，同一规则覆盖 21 个矩阵（dry-run 证实），AudioVAE 解码器改为 5 级上采样（16 Q4_0 / 5 Q8_0）。L0 检查全文件，L1 仅检查 prefill 和首步衔接，量化后 DiT 与 VAE 的数值验收留给 inference 的 L4 与蒸馏开环回放；在那之前该规则只是沿用，不作结论。
 
 被拒方案（q?k_mlp 全档、embed Q4_K、imatrix）按 QA 文档「不删路径」原则保留复现
 能力，完整决策记录见 `../docs/quantization-qa.md` §8。
@@ -87,16 +91,17 @@ DiT 的层保护依据来自 VoxCPM-0.5B 的激活离群值测量。VoxCPM1.5 �
 
 ```bash
 cd ../model-export && source .venv/bin/activate && cd ../quantization
-./run_qa.sh                 # 默认验收 VoxCPM1.5 官方产物
+./run_qa.sh                 # 默认验收 VoxCPM1.5 蒸馏产物
+SKIP_L2=1 ./run_qa.sh       # 仅检查量化时显式跳过 L2（日志标明"L2 未运行"）
 # 仅诊断候选时使用 ./run_qa.sh 路径/候选-q4_0.gguf --report-only
 ```
 
-单步辅验后，脚本只从 `../inference/build-host/examples/` 查找 `voxcpm-prefill-forward`，未构建时跳过主机 L2，不回退到旧的 `build/`。可显式设置 `PREFILL_BIN` 指定其他可执行文件（相对路径以调用目录为准，无效则报错）。`--report-only` 只传给 L0 和 L1 主脚本，结构检查和 L2 仍可能失败。主机 QA 不验证 ARM 影子派生，部署前按[设备复验流程](../docs/quantization-qa.md#3-设备复验与测速)检查日志并跑同配置 L4。
+单步辅验后，脚本只从 `../inference/build-host/examples/` 查找 `voxcpm-prefill-forward`，未构建时跳过主机 L2，不回退到旧的 `build/`。`SKIP_L2=1` 在任何情况下都跳过并显式打印原因。可显式设置 `PREFILL_BIN` 指定其他可执行文件（相对路径以调用目录为准，无效则报错）。`--report-only` 只传给 L0 和 L1 主脚本，结构检查仍可能失败。主机 QA 不验证 ARM 影子派生，部署前按[设备复验流程](../docs/quantization-qa.md#3-设备复验与测速)检查日志并跑同配置 L4。
 
 | 脚本 | 层 | 口径 |
 |---|---|---|
 | `validate_block_level.py` | L0 | 全文件逐张量反量化 vs fp16：Q8_0 ≤ amax·(1/254+2⁻¹¹)、Q4_0 ≤ amax·(1/8+2⁻¹¹) 理论上界（含 fp16 scale 舍入项）+ F16 保留组逐字节一致 + 类型直方图结构断言 |
-| `validate_prefill_q4_0.py` | L1 | **主验收轨（验收结论唯一来源）**：真实录制输入 `../assets/mock/prefill.npz`（VoxCPM-0.5B 录制为 T=130，VoxCPM1.5 重录后以新 manifest 为准），8 个中间量 + 2 组 KV + 5 项首步衔接硬断言，相对判据（rel × 参考幅值 + 10% 灾难护栏，见 QA 文档 §6.1）；压力轨（mock randn 分布外，信息级 + 结构断言）；`--gguf fp16.gguf` 自对照应全零 |
+| `validate_prefill_q4_0.py` | L1 | **主验收轨（验收结论唯一来源）**：真实录制输入 `../assets/mock/prefill.npz`（VoxCPM1.5 录制为 T=141，text 119 / audio 22），8 个中间量 + 2 组 KV + 5 项首步衔接硬断言，相对判据（rel × 参考幅值 + 10% 灾难护栏，见 QA 文档 §6.1）；压力轨（mock randn 分布外，信息级 + 结构断言）；`--gguf fp16.gguf` 自对照应全零 |
 | `validate_base_lm_q4_0.py` | L1 辅 | Base LM 单步（T_past ∈ {0,10,50,100} × 链式 2 步 vs 原仓 fp32） |
 | `validate_residual_lm_q4_0.py` | L1 辅 | Residual LM 单步（同协议，residual_hidden/mu/KV） |
 | `validate_feat_encoder_q4_0.py` | L1 辅 | Feat Encoder mock ×10 + 真实录制开环（`lm_steps.npz`） |
@@ -106,7 +111,28 @@ cd ../model-export && source .venv/bin/activate && cd ../quantization
 
 ## 验收快照
 
-以下两节是 VoxCPM-0.5B 的验收记录，保留作门槛校准依据。VoxCPM1.5 适配后在本节新增快照，不覆盖旧记录。
+以下按时间倒序记录各产物的验收状态；VoxCPM-0.5B 的两节保留作门槛校准依据，不覆盖旧记录。
+
+### VoxCPM1.5 蒸馏产物（2026-12-20，L0 通过，L1、主机 L2 未通过）
+
+产物 `../models/voxcpm1.5-0.5b-distill-unified-q4_0.gguf`（583 张量 = 官方 579 + `dit.cfg_mlp.*` 4；
+**16 Q4_0 + 313 Q8_0 + 254 F16**，1615.00 → 890.95 MiB），fp16 基准为同日导出的
+`voxcpm1.5-0.5b-distill-unified-fp16.gguf`，学生检查点 `k12_single_v1/final`（sha256 `0b5c9f2e…`）。
+环境：torch 2.15.0+cu132 / transformers 5.27.1，`prefill.npz` T=141（text 119 / audio 22，sha256 `e0ccb978…`），
+两次同机重录逐位一致；`lm_steps.npz` 与 `captures/` 为 128 帧（CUDA 生成侧非确定性，帧数在 116～128 间浮动）。
+复现命令与逐项结果见 [L1 超差分析](../docs/precision-voxcpm15-20261220.md#5-原量化版超差复验)。
+
+| 环节 | 实测 |
+|---|---|
+| 量化溯源 | 当前源码重建 `quantize`，`--dry-run` 统计（583 / 329 量化 / 254 保留，shape 跳过 0）与按规则逐张量推算一致 |
+| fp16 自对照哨兵 | 主验收轨 15 项全零 ✔（max\|Δ\|=0、r=1.00000，FSQ 翻转 0/1024） |
+| L0 块级 | **通过 ✔**：Q4_0 最差 rel 6.305%（界 12.67%）@ `audio_vae.decoder.model.1.weight`；Q8_0 最差 4.076e-3（界 4.470e-3）@ `feat_encoder.encoder.layers.4.self_attn.q_proj.weight`；254 保留组逐字节一致 |
+| embed_tokens 块级 | max\|Δ\|=1.776e-3、max\|Δ\|/amax=3.90e-3；主幅值行 cos min=0.999913（71802 行），近零行 1646 |
+| L1 主验收轨 | **13/15 项通过**。`lm_hidden` 相对误差 2.82e-2，`seam_fsq` 相对误差 3.71e-2、Pearson 0.99790，均未通过。其余项中 `seam_mu` 占用上限的 94%。 |
+| ③ Base LM 单步 | raw 1.437e-1 / r=0.99994；fsq 5.334e-2（信息参考线 1/27≈3.7e-2，**超出**，同属 FSQ 格点翻转）、stop 2.093e-1、kv 3.710e-2 |
+| ④ Residual LM 单步 | res 2.099e-2 / r=0.99999；mu 2.094e-2 / r=0.99998；kv 2.339e-2 |
+| ⑤ Feat Encoder | mock curr_embed 7.240e-3 / r=0.99996；真实开环 128 步 curr_embed min cos 0.99993（≥0.999）、feat_out min cos 0.99998 |
+| L2 / L4 | 主机 L2 候选的 `lm_hidden` 和 `residual_hidden` 超差，同源 FP16 的 `feat_encoder_out` 超差。L4 未运行。 |
 
 ### VoxCPM-0.5B 蒸馏产物（2026-12-10，旧在役，L0–L2 + 主机 L4 通过；钉定夹具 FIXTURE_SEED=20260920）
 

@@ -5,9 +5,11 @@ set -euo pipefail
 BASE="$(cd "$(dirname "$0")/.." && pwd)"   # inference/
 
 # 可用 MODEL 指定其他 GGUF 文件名。
-MODEL=${MODEL:-voxcpm1-0.5b-distill-unified-q4_0.gguf}
+MODEL=${MODEL:-voxcpm1.5-0.5b-distill-unified-q4_0.gguf}
 
-QC_ENV="VOXCPM_DIT_QC=cpu_q4 VOXCPM_DIT_QC_SCOPE=mlp VOXCPM_PREFILL_QC=cpu_q8"
+dit_qc=off
+[[ "$MODEL" != voxcpm1-0.5b-distill-* ]] || dit_qc=cpu_q4
+QC_ENV="VOXCPM_DIT_QC=$dit_qc VOXCPM_DIT_QC_SCOPE=mlp VOXCPM_PREFILL_QC=cpu_q8"
 TOK_MODEL=voxcpm-tokenizer.gguf
 DEV_DIR=/data/local/tmp/voxcpm-mp
 TEXT=${TEXT:-'来，看这道题。有一块菜地，它的长是12米，宽是8米哦。现在要在菜地的一端留出一块最大的正方形来种土豆，剩下的地方种辣椒。那问题就是问咱们：种土豆的面积是多少？还有种辣椒的面积是多少？'}

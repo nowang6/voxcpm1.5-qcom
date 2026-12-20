@@ -2,21 +2,21 @@
 """阶段⑤ Feature Encoder 量化产物 模型级数值验证。
 
 读取 quantization 产出的 unified GGUF，反量化 feat_encoder.*/enc_to_lm_proj.*
-子树（42 张量），注入本仓 FeatureEncoderStep，与原仓库 fp32 参考
+子树（VoxCPM1.5：78 张量，8 层），注入本仓 FeatureEncoderStep，与原仓库 fp32 参考
 （VoxCPMLocEnc + enc_to_lm_proj）对照：
 
   1. mock 协议（tools.verify 腿 5 + 扩展）：randn pred_feat，
      (seed=0,T=1)（AR 单步）、(seed=1,T=7)（prompt 预填）、(seed=2..9,T=1)，
      报 feat_out / curr_embed 的 max|Δ| 与 Pearson；
-  2. 真实数据开环：assets/mock/lm_steps.npz 的 AR 录制 pred_feat(N,2,64)
+  2. 真实数据开环：assets/mock/lm_steps.npz 的 AR 录制 pred_feat(N,4,64)
      逐帧 forward_step，对录制 feat_out/curr_embed golden 报 max|Δ| 与
-     per-step cos（与 chain_m4 同口径）。步数 N 随夹具录制而定（FIXTURE_SEED 夹具为 180），是真实 AR 链上⑤的
+     per-step cos（与 chain_m4 同口径）。步数 N 随夹具录制而定（VoxCPM1.5 夹具为 128），是真实 AR 链上⑤的
      实际输入分布，比 randn 更有代表性。
 
 量化策略（项目决策，2026-09）：feat_encoder.*/enc_to_lm_proj.* 全 Q8_0，
-1D norm/bias/special_token 透传（30 Q8_0 + 12 F16）。
+1D norm/bias/special_token 透传（58 Q8_0 + 20 F16）。
 
-两种直方图均接受（对齐方案产物仅用于复现实验数据）。
+阶段⑤"对齐 VoxCPM.cpp"的 Q4_0 基底实验档未过验收且现行 quantize.cpp 已无法产出，不再接受。
 
 验收参考（curr_embed 直喂 BaseLM 24 层 → FSQ 网格步长 1/9≈0.111）：
   mock：curr_embed min Pearson ≥ 0.999 且 max|Δ| ≤ 5e-2；
@@ -24,10 +24,10 @@
 
 用法（在 model-export 的 .venv 下）:
     python ../quantization/validate_feat_encoder_q4_0.py \
-        --gguf ../models/voxcpm-0.5b-unified-q4_0.gguf
+        --gguf ../models/voxcpm1.5-0.5b-distill-unified-q4_0.gguf
     # fp16 舍入基线：
     python ../quantization/validate_feat_encoder_q4_0.py \
-        --gguf ../models/voxcpm-0.5b-unified-fp16.gguf
+        --gguf ../models/voxcpm1.5-0.5b-distill-unified-fp16.gguf
 """
 from __future__ import annotations
 
@@ -47,20 +47,20 @@ from feat import FeatureEncoderStep
 from gguf import GGUFReader
 from gguf.quants import dequantize
 from tools.verify import build_orig_feat_encoder
+from validate_prefill_q4_0 import checked_f16_groups, enc_config_from_gguf
 
 EN_PREFIXES = ("feat_encoder.", "enc_to_lm_proj.")
-NUM_EXPECTED = 42
+NUM_EXPECTED = 78
 
-EXPECT_FULL_Q8_0 = {"Q8_0": 30, "F16": 12}
-EXPECT_ALIGNED_Q4_0 = {"Q4_0": 22, "Q8_0": 8, "F16": 12}
+# 8 层各 7 个矩阵，另有输入与输出投影。归一化、special_token 和偏置保持 F16。
+EXPECT_FULL_Q8_0 = {"Q8_0": 58, "F16": 20}
 # 阶段⑥ q4k_mlp 策略下 feat 子树直方图与 EXPECT_FULL_Q8_0 一致：feat MLP
 # 曾实验 Q4_K，实测未过 ⑤ 验收（mock curr min Pearson 0.99895 < 0.999、
 # 真实 181 步 min cos 0.99652 < 0.999），已回退 Q8_0（quantize.cpp 注释留档）
 
 
-def load_enc_state_dict(gguf_path: str) -> tuple[dict[str, torch.Tensor], dict[str, int]]:
+def load_enc_state_dict(reader: GGUFReader) -> tuple[dict[str, torch.Tensor], dict[str, int]]:
     """从 GGUF 反量化 Feature Encoder 子树，返回 (prefixed state_dict, 类型统计)。"""
-    reader = GGUFReader(gguf_path)
     sd: dict[str, torch.Tensor] = {}
     stats: dict[str, int] = {}
     for t in reader.tensors:
@@ -100,20 +100,21 @@ def main() -> None:
     device = args.device
 
     print(f"[ENC-Q] 加载并反量化 {args.gguf} …")
-    sd, stats = load_enc_state_dict(args.gguf)
+    reader = GGUFReader(args.gguf)
+    config = enc_config_from_gguf(reader)
+    patch_size = reader.fields["voxcpm_dit_config_patch_size"].contents()
+    sd, stats = load_enc_state_dict(reader)
     print(f"[ENC-Q] Feature Encoder 子树 {len(sd)} 张量: {dict(sorted(stats.items()))}")
     assert len(sd) == NUM_EXPECTED, f"预期 {NUM_EXPECTED} 个 Feature Encoder 张量，实得 {len(sd)}"
     if "Q4_0" in stats or "Q8_0" in stats or "Q4_K" in stats:
-        # 量化产物：严格核对类型直方图（全 Q8_0 最终决策 / 对齐方案实验），
-        # 防止 choose_target_type 分支放错位置而静默通过
-        assert stats in (EXPECT_FULL_Q8_0, EXPECT_ALIGNED_Q4_0), (
-            f"类型直方图 {stats} ≠ 预期 {EXPECT_FULL_Q8_0} 或 {EXPECT_ALIGNED_Q4_0}"
-        )
+        groups = checked_f16_groups(reader)
+        expected = {"Q8_0": 57, "F16": 21} if "enc-proj" in groups else EXPECT_FULL_Q8_0
+        assert stats == expected, f"类型直方图 {stats} ≠ 预期 {expected}"
     else:
         print("[ENC-Q] 未检出量化张量，按 fp16 舍入基线口径运行")
 
     print(f"[ENC-Q] 构造 FeatureEncoderStep 并注入反量化权重（device={device}）…")
-    mine = FeatureEncoderStep()
+    mine = FeatureEncoderStep(config)
     mine.load_state_dict(sd, strict=True)
     mine.to(device=device, dtype=torch.float32)
     mine.eval()
@@ -128,7 +129,7 @@ def main() -> None:
     cases = [(0, 1), (1, 7)] + [(s, 1) for s in range(2, 10)]  # T=1 AR 单步；T=7 prompt 预填
     for seed, t_patches in cases:
         gen = torch.Generator().manual_seed(seed)
-        pred_feat = torch.randn(1, t_patches, 2, 64, generator=gen).to(device)
+        pred_feat = torch.randn(1, t_patches, patch_size, config.in_dim, generator=gen).to(device)
 
         with torch.no_grad():
             feat_mine = mine.feat_encoder(pred_feat)
@@ -166,7 +167,7 @@ def main() -> None:
         print(f"\n[ENC-Q] 跳过真实开环（找不到 {mock_path}）")
         return
     data = np.load(mock_path)
-    pred_feat_np = data["pred_feat"]  # (N, 2, 64)
+    pred_feat_np = data["pred_feat"]  # (N, 4, 64)
     golden_feat = torch.from_numpy(data["feat_out"])  # (N, 1024)
     golden_curr = torch.from_numpy(data["curr_embed"])  # (N, 1024)
     n_steps = pred_feat_np.shape[0]
@@ -175,7 +176,7 @@ def main() -> None:
     feat_outs = torch.empty(n_steps, 1024)
     curr_outs = torch.empty(n_steps, 1024)
     for i in range(n_steps):
-        pf = torch.from_numpy(pred_feat_np[i]).unsqueeze(0).to(device)  # [1,2,64]
+        pf = torch.from_numpy(pred_feat_np[i]).unsqueeze(0).to(device)  # [1,4,64]
         with torch.no_grad():
             feat_outs[i] = mine.feat_encoder(pf.unsqueeze(1))[0, 0].cpu()
             curr_outs[i] = mine.forward_step(pf).cpu()

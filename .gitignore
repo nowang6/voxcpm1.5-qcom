@@ -3,6 +3,7 @@
 /models/
 /assets/weights*/
 /eval/models/
+# 迁移前的本地备份。训练数据使用 /data/datasets/cfg-distill/voxcpm1.5/
 /k12_tts_out/
 *.gguf
 *.safetensors

@@ -6,20 +6,20 @@
     2. from_weights 加载 assets/weights/unified.safetensors
        （由 `python -m tools.export_weights` 导出）；
     3. 提取权重写入单个 GGUF：
-       - audio_vae.decoder.*（91 张量）：旧式 weight_norm（hook 机制）的
+       - audio_vae.decoder.*（112 张量）：旧式 weight_norm（hook 机制）的
          weight_g/weight_v 经 torch 原生 compute_weight 合并为 weight；
          Snake alpha 形状 [1,C,1] 调整为 [C,1] 适配 GGML 广播；
-       - dit.*（51 张量）：Linear/RMSNorm 参数原样导出（无 weight_norm/Snake；
+       - dit.*（87 张量）：Linear/RMSNorm 参数原样导出（无 weight_norm/Snake；
          LongRoPE cos/sin 为非持久 buffer，不在 state_dict 中，端侧由 KV 的
          rope_theta + rope_short_factor 重算）；
        - base_lm.*（218 张量，含 embed_tokens [73448,1024]，阶段⑤'）+
          fsq_layer.*（4）+ stop_proj.*/stop_head.*（3）：Linear/RMSNorm 参数
          原样导出；LongRoPE cos/sin 同为非持久 buffer，端侧按 rope_theta +
          rope_short_factor/long_factor 重算；
-       - residual_lm.*（55 张量，无 embed_tokens/Identity）+
+       - residual_lm.*（73 张量，无 embed_tokens/Identity）+
          lm_to_dit_proj.*/res_to_dit_proj.*（4，mu 拼接用，带 bias）：
          Linear/RMSNorm 参数原样导出；
-       - feat_encoder.*（40，含 4D special_token [1,1,1,1024]，GGML 支持
+       - feat_encoder.*（76，含 4D special_token [1,1,1,1024]，GGML 支持
          4D 张量，端侧按 expand+cat 语义使用）+ enc_to_lm_proj.*（2）：
          阶段⑤ Feature Encoder，Linear 无 bias（in_proj/enc_to_lm_proj 除外）；
     4. 写入后读回逐字节自检（防静默丢张量/数据损坏）。
@@ -65,11 +65,11 @@ FEAT_TENSOR_PREFIXES = ("feat_encoder.", "enc_to_lm_proj.")
 # 枚举，不能用 GGMLQuantizationType.F16 冒充（值恰好相同但语义错误）。
 GGML_FTYPE_MOSTLY_F16 = 1
 
-EXPECTED_TOTAL = 468  # 91(audio_vae.decoder，weight_norm 已合并) + 51(dit)
-                      # + 284(base_lm 218 含 embed_tokens + fsq 4 + stop 3
-                      #        + residual_lm 55 + dit_proj 4)
-                      # + 42(feat_encoder 40 + enc_to_lm_proj 2)
-                      # CFG 蒸馏版（dit 含 cfg_mlp 4 键）：468 + 4 = 472
+EXPECTED_TOTAL = 579  # 112(audio_vae.decoder，weight_norm 已合并) + 87(dit)
+                      # + 302(base_lm 218 含 embed_tokens + fsq 4 + stop 3
+                      #        + residual_lm 73 + dit_proj 4)
+                      # + 78(feat_encoder 76 + enc_to_lm_proj 2)
+                      # CFG 蒸馏版（dit 含 cfg_mlp 4 键）：579 + 4 = 583
 
 
 def get_tensor_dtype(tensor: np.ndarray) -> gguf.GGMLQuantizationType:
@@ -117,17 +117,17 @@ def extract_decoder_weights(vae: AudioVAE) -> dict[str, torch.Tensor]:
 
 
 def extract_dit_weights(dit: VoxCPMLocDiT) -> dict[str, torch.Tensor]:
-    """从 VoxCPMLocDiT 提取权重，键名加 dit. 前缀（state_dict 原样；base 51 张量，
-    蒸馏版含 cfg_mlp 4 键共 55）。"""
+    """从 VoxCPMLocDiT 提取权重，键名加 dit. 前缀（state_dict 原样；base 87 张量，
+    蒸馏版含 cfg_mlp 4 键共 91）。"""
     return {f"{DIT_TENSOR_PREFIX}.{k}": v.detach() for k, v in dit.state_dict().items()}
 
 
 def extract_lm_weights(step: BaseLMStep, residual_step: ResidualLMStep) -> dict[str, torch.Tensor]:
-    """从 BaseLMStep + ResidualLMStep 提取权重（state_dict 原样，共 284 张量）。
+    """从 BaseLMStep + ResidualLMStep 提取权重（state_dict 原样，共 302 张量）。
 
     含 base_lm.*（218，含 embed_tokens [73448,1024]；LongRoPE cos/sin 非持久
     buffer 不导出）+ fsq_layer.*（4）+ stop_proj.*/stop_head.*（3，stop_actn
-    无参数）+ residual_lm.*（55，无 embed_tokens/Identity）+
+    无参数）+ residual_lm.*（73，无 embed_tokens/Identity）+
     lm_to_dit_proj.*/res_to_dit_proj.*（4）。
     """
     weights = {
@@ -146,10 +146,10 @@ def extract_lm_weights(step: BaseLMStep, residual_step: ResidualLMStep) -> dict[
 
 
 def extract_feat_weights(feat_step: "FeatureEncoderStep") -> dict[str, torch.Tensor]:
-    """从 FeatureEncoderStep 提取权重（state_dict 原样，共 42 张量）。
+    """从 FeatureEncoderStep 提取权重（state_dict 原样，共 78 张量）。
 
-    含 feat_encoder.*（40：special_token [1,1,1,1024] + in_proj 2 +
-    4 层 encoder 36 + encoder.norm 1；LongRoPE cos/sin 非持久 buffer 不导出，
+    含 feat_encoder.*（76：special_token [1,1,1,1024] + in_proj 2 +
+    8 层 encoder 72 + encoder.norm 1；LongRoPE cos/sin 非持久 buffer 不导出，
     端侧按 voxcpm_enc_config 的 rope_theta + rope_short_factor 重算）+
     enc_to_lm_proj.*（2）。
     """
@@ -355,8 +355,8 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--output", type=Path, default=None,
-        help="输出 GGUF 路径（默认按模式：<仓库根>/models/voxcpm-0.5b-unified-fp16.gguf，"
-             "蒸馏版 voxcpm1-0.5b-distill-unified-fp16.gguf）",
+        help="输出 GGUF 路径（默认按模式：<仓库根>/models/voxcpm1.5-0.5b-unified-fp16.gguf，"
+             "蒸馏版 voxcpm1.5-0.5b-distill-unified-fp16.gguf）",
     )
     parser.add_argument(
         "--model-name", default=None,
@@ -378,7 +378,7 @@ def export_unified(
     """加载统一权重并写出 GGUF。
 
     weights_dir 含 dit.cfg_mlp.* 键（CFG 蒸馏版）时自动切蒸馏口径：
-    DiT 结构带 cfg_mlp（55 张量），元数据写 use_distill=true。
+    DiT 结构带 cfg_mlp（91 张量），元数据写 use_distill=true。
     """
     weights_dir = Path(weights_dir)
     distill = detect_use_distill(weights_dir)
@@ -463,15 +463,15 @@ def export_unified(
 def main():
     """主函数：加载统一权重，提取各子模块张量写入 GGUF，并生成验证信息。"""
     args = parse_args()
-    repo_root = Path(__file__).resolve().parent.parent.parent  # 仓库根 voxcpm-qnn/
+    repo_root = Path(__file__).resolve().parent.parent.parent  # 仓库根 voxcpm1.5-qcom/
     weights_dir = args.weights_dir or WEIGHTS_DIR
     distill = detect_use_distill(weights_dir)
     if distill:
-        default_output = repo_root / "models" / "voxcpm1-0.5b-distill-unified-fp16.gguf"
-        default_name = "VoxCPM1-0.5B-Distill-Unified-fp16"
+        default_output = repo_root / "models" / "voxcpm1.5-0.5b-distill-unified-fp16.gguf"
+        default_name = "VoxCPM1.5-0.5B-Distill-Unified-fp16"
     else:
-        default_output = repo_root / "models" / "voxcpm-0.5b-unified-fp16.gguf"
-        default_name = "VoxCPM-0.5B-Unified-fp16"
+        default_output = repo_root / "models" / "voxcpm1.5-0.5b-unified-fp16.gguf"
+        default_name = "VoxCPM1.5-0.5B-Unified-fp16"
     output_path = args.output or default_output
     export_unified(
         output_path,

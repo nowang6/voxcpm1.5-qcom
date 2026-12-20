@@ -3,21 +3,21 @@
 
 读取 quantization 产出的 unified GGUF（q4_0 策略产物：residual_lm 全 Q8_0 +
 lm_to_dit_proj/res_to_dit_proj Q8_0，norm/bias 透传），反量化
-residual_lm.*/lm_to_dit_proj.*/res_to_dit_proj.* 子树（59 张量），
+residual_lm.*/lm_to_dit_proj.*/res_to_dit_proj.* 子树（VoxCPM1.5：77 张量；0.5B 为 59），
 注入本仓 ResidualLMStep，复刻 tools.verify 腿 4 的 mock 协议
 （T_past ∈ {0,10,50,100} × 链式 2 步、相同 seed 的 randn fsq_lm_hidden /
 randn input_embed / randn past_kv），与原仓库 fp32 参考
-（MiniCPMModel(6 层).forward_step + lm_to_dit_proj/res_to_dit_proj mu 拼接）
+（MiniCPMModel(8 层).forward_step + lm_to_dit_proj/res_to_dit_proj mu 拼接）
 对照，报告 residual_hidden / mu / kv_cache 的 max|Δ| 与 Pearson。
 
-最终产物（residual_lm 全 Q8_0）实测汇总（8 组对拍最大值）：
+VoxCPM-0.5B 最终产物（residual_lm 全 Q8_0）历史实测汇总（8 组对拍最大值；1.5 实测见 QA §6.2）：
   res  max|Δ|=1.75e-02  min Pearson=0.99999
   mu   max|Δ|=2.16e-02  min Pearson=0.99998（参照：fp16 基线 9.5e-07）
   kv   max|Δ|=2.68e-02
 
 用法（在 model-export 的 .venv 下）:
     python ../quantization/validate_residual_lm_q4_0.py \
-        --gguf ../models/voxcpm-0.5b-unified-q4_0.gguf
+        --gguf ../models/voxcpm1.5-0.5b-distill-unified-q4_0.gguf
 """
 from __future__ import annotations
 
@@ -36,13 +36,13 @@ from gguf import GGUFReader
 from gguf.quants import dequantize
 from lm import ResidualLMStep
 from tools.verify import _fill_mock_kv, build_orig_residual_lm_parts
+from validate_prefill_q4_0 import lm_config_from_gguf
 
 RES_PREFIXES = ("residual_lm.", "lm_to_dit_proj.", "res_to_dit_proj.")
 
 
-def load_res_state_dict(gguf_path: str) -> tuple[dict[str, torch.Tensor], dict[str, int]]:
+def load_res_state_dict(reader: GGUFReader) -> tuple[dict[str, torch.Tensor], dict[str, int]]:
     """从 GGUF 反量化 Residual LM 子树，返回 (prefixed state_dict, 类型统计)。"""
-    reader = GGUFReader(gguf_path)
     sd: dict[str, torch.Tensor] = {}
     stats: dict[str, int] = {}
     for t in reader.tensors:
@@ -69,18 +69,20 @@ def main() -> None:
     device = args.device
 
     print(f"[RES-Q] 加载并反量化 {args.gguf} …")
-    sd, stats = load_res_state_dict(args.gguf)
+    reader = GGUFReader(args.gguf)
+    config = lm_config_from_gguf(reader)
+    sd, stats = load_res_state_dict(reader)
     print(f"[RES-Q] Residual LM 子树 {len(sd)} 张量: {dict(sorted(stats.items()))}")
-    assert len(sd) == 59, f"预期 59 个 Residual LM 张量，实得 {len(sd)}"
+    assert len(sd) == 77, f"预期 77 个 Residual LM 张量（VoxCPM1.5），实得 {len(sd)}"
 
     print(f"[RES-Q] 构造 ResidualLMStep 并注入反量化权重（device={device}）…")
-    mine = ResidualLMStep()
+    mine = ResidualLMStep(config)
     mine.load_state_dict(sd, strict=True)
     mine.to(device=device, dtype=torch.float32)
     mine.eval()
     mine.setup_cache(batch_size=1, device=device)
 
-    print("[RES-Q] 加载原仓库 fp32 参考（MiniCPMModel(6 层) + dit_proj）…")
+    print("[RES-Q] 加载原仓库 fp32 参考（MiniCPMModel(8 层) + dit_proj）…")
     orig_res, orig_lm_proj, orig_res_proj, max_length = build_orig_residual_lm_parts(device=device)
     orig_res.setup_cache(1, max_length, torch.device(device), torch.float32)
 
@@ -90,15 +92,17 @@ def main() -> None:
     for t_past in (0, 10, 50, 100):  # 与 tools.verify 腿 4 完全相同的协议
         for step_i in range(2):
             gen = torch.Generator().manual_seed(t_past * 100 + step_i)
-            fsq_lm_hidden = torch.randn(1, 1024, generator=gen).to(device)
-            input_embed = torch.randn(1, 1024, generator=gen).to(device)
+            fsq_lm_hidden = torch.randn(1, config.hidden_size, generator=gen).to(device)
+            input_embed = torch.randn(1, config.hidden_size, generator=gen).to(device)
             position_id = torch.tensor([t_past + step_i]).to(device)
 
             if step_i == 0:
                 mine.residual_lm.kv_cache.kv_cache.zero_()
                 orig_res.kv_cache.kv_cache.zero_()
-                _fill_mock_kv(mine.residual_lm.kv_cache, t_past, seed=t_past, num_layers=num_layers, nkv=2, head_dim=64)
-                _fill_mock_kv(orig_res.kv_cache, t_past, seed=t_past, num_layers=num_layers, nkv=2, head_dim=64)
+                _fill_mock_kv(mine.residual_lm.kv_cache, t_past, seed=t_past, num_layers=num_layers,
+                              nkv=config.num_key_value_heads, head_dim=config.head_dim)
+                _fill_mock_kv(orig_res.kv_cache, t_past, seed=t_past, num_layers=num_layers,
+                              nkv=config.num_key_value_heads, head_dim=config.head_dim)
 
             out = mine.forward_step(fsq_lm_hidden, input_embed, position_id)
             # 原实现 RMSNorm 有 debug print 且无 no_grad，前向期间抑制 stdout 并关梯度

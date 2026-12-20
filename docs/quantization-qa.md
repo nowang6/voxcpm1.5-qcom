@@ -2,13 +2,13 @@
 
 **判断离线量化精度，先看 L0 文件检查和 L1 的真实录制输入。判断设备配置能否部署，再看目标设备的 L2 和 L4。** 每组影子权重配置通过 L4 后，才能采纳该配置的音频和 RTF。
 
-§4 的实测、§6 的门槛和 §8 的历史决策均来自 VoxCPM-0.5B。VoxCPM1.5 适配后先重录 `assets/mock/`，再按 §6.5 重新校准门槛，旧记录保留作依据，见[迁移说明](migration-voxcpm1.5.md)。
+§4 的实测、§6 的门槛和 §8 的历史决策均来自 VoxCPM-0.5B。VoxCPM1.5 已重录夹具，沿用原门槛，旧记录保留作依据，见[迁移说明](migration-voxcpm1.5.md)。
 
 [主机回归](#1-主机回归) · [通过条件](#2-通过条件) · [设备复验](#3-设备复验与测速) · [实测结果](#4-在役蒸馏版实测) · [失败排查](#5-失败排查) · [数值门槛](#6-数值门槛与校准依据) · [候选方案](#7-验证候选方案) · [历史决策](#8-历史决策)
 
 ## 1. 主机回归
 
-在 Linux x86_64 仓库根目录用 Bash 执行。默认验收 `models/voxcpm1.5-0.5b-unified-q4_0.gguf`，FP16 基准必须与它同源。模型准备见[量化 README](../quantization/README.md#构建)，构建量化器时显式设置 `-DGGML_OPENMP=OFF`。
+在 Linux x86_64 仓库根目录用 Bash 执行。默认验收 `models/voxcpm1.5-0.5b-distill-unified-q4_0.gguf`（CFG 蒸馏版，当前部署目标），FP16 基准必须与它同源。模型准备见[量化 README](../quantization/README.md#构建)，构建量化器时显式设置 `-DGGML_OPENMP=OFF`。当前候选 L1 有两项超差。用 `SKIP_L2=1 ./quantization/run_qa.sh --report-only` 查看完整诊断，另行运行主机 L2，L4 待合成链路迁移。
 
 ```bash
 set -eo pipefail
@@ -16,7 +16,7 @@ cd model-export
 source .venv/bin/activate
 cd ..
 
-for file in models/voxcpm1.5-0.5b-unified-{fp16,q4_0}.gguf \
+for file in models/voxcpm1.5-0.5b-distill-unified-{fp16,q4_0}.gguf \
             models/voxcpm-tokenizer.gguf assets/mock/{manifest.json,prefill.npz,lm_init.npz,lm_steps.npz,reference.wav}; do
     test -s "$file" || { echo "文件缺失或为空 $file" >&2; exit 1; }
 done
@@ -37,14 +37,14 @@ cmake --build inference/build-host --target voxcpm-prefill-forward tts-bin -j"$(
 out=$(mktemp -d)
 echo "本轮日志和音频保存在 $out"
 ./quantization/run_qa.sh 2>&1 | tee "$out/qa.log"
-OUT="$out/l4.wav" bash inference/scripts/guard_l4.sh 2>&1 | tee "$out/l4.log"
+MODEL=voxcpm1.5-0.5b-distill-unified-q4_0.gguf DIT_QC=off OUT="$out/l4.wav" bash inference/scripts/guard_l4.sh 2>&1 | tee "$out/l4.log"
 ```
 
 [`run_qa.sh`](../quantization/run_qa.sh) 依次执行 FP16 自对照、L0、L1 主验收与压力测试、单步辅助诊断和 L2。最后一条命令单独运行[主机 L4](../inference/scripts/guard_l4.sh)。x86 主机无 I8MM，影子权重不会派生。
 
 ## 2. 通过条件
 
-**先检查日志中是否有跳过项。** 如果缺少 `prefill.npz`，Python 脚本可能跳过主验收。如果找不到主机二进制，回归脚本会跳过 L2。只看到“QA 链全部通过”无法确认覆盖完整。
+**先检查日志中是否有跳过项。** 如果缺少 `prefill.npz`，Python 脚本会直接报错。如果找不到主机二进制，回归脚本会跳过 L2。只看到“QA 链全部通过”无法确认覆盖完整。
 
 | 检查 | 日志中应看到的结果 | 判定范围 |
 | --- | --- | --- |
@@ -212,14 +212,14 @@ ssh qu 'cd ~/code/voxcpm1.5-qcom/inference && LD_LIBRARY_PATH=$PWD/build-qcs8550
 
 ```bash
 (cd inference && ./build-host/examples/voxcpm-prefill-forward \
-  --model ../models/voxcpm1.5-0.5b-unified-fp16.gguf)
+  --model ../models/voxcpm1.5-0.5b-distill-unified-fp16.gguf)
 ```
 
 ## 6. 数值门槛与校准依据
 
 ### 6.1 L1 真实输入主验收
 
-[`validate_prefill_q4_0.py`](../quantization/validate_prefill_q4_0.py) 使用 `assets/mock/prefill.npz`。VoxCPM-0.5B 录制包含 86 个文本位置和 44 个音频位置，总长 130；VoxCPM1.5 重录后长度变化，下表门槛须按 §6.5 重新校准。8 个中间量、2 组 KV、5 项首步衔接分别判定，任一项超差即失败。
+[`validate_prefill_q4_0.py`](../quantization/validate_prefill_q4_0.py) 使用 `assets/mock/prefill.npz`。VoxCPM-0.5B 录制包含 86 个文本位置和 44 个音频位置，总长 130；VoxCPM1.5 重录后 T=141，15 项沿用原门槛。8 个中间量、2 组 KV、5 项首步衔接分别判定，任一项超差即失败。
 
 设 `D = max|候选 − 参考|`，`A = max|参考|`。相对误差为 `D / max(A, 1e-30)`。每项都须满足相对误差上限和 `D ≤ 0.10 × A`。除 KV 外，还需满足展平后的 Pearson 下限。首步 FSQ 翻转数单独打印。
 
@@ -242,21 +242,23 @@ ssh qu 'cd ~/code/voxcpm1.5-qcom/inference && LD_LIBRARY_PATH=$PWD/build-qcs8550
 
 当时 `lm_hidden` 的 1024 个通道中只有 ch742 超过旧上限 0.020，最大误差 0.02149，Pearson 为 0.99939。不同录制与导出环境的最大误差为 0.014～0.022，L0 与已验收结果一致。先将绝对上限校准为 0.030，再换算为 0.0191。
 
+**2026-12-20 VoxCPM1.5 复验**。FP16 主验收自对照全零，候选 L1 通过 13/15 项。`lm_hidden` 相对误差 2.82e-2 超限，`seam_fsq` 相对误差 3.71e-2 与 Pearson 0.99790 均超限。按 §6.5 撤回按候选实测值反推的两项放宽。完整画像、逐项绝对上限与主机 L2 结果见 [L1 超差分析](precision-voxcpm15-20261220.md#5-原量化版超差复验)。
+
 ### 6.2 L1 单步辅助诊断
 
 [Base LM](../quantization/validate_base_lm_q4_0.py)、[Residual LM](../quantization/validate_residual_lm_q4_0.py) 和 [Feat Encoder](../quantization/validate_feat_encoder_q4_0.py)检查模型结构并打印误差统计，数值参考线不触发脚本失败。双 LM 使用 `T_past ∈ {0,10,50,100}`，每组连续两步。Feat Encoder 的真实步数取自 `lm_steps.npz`。
 
-| 阶段 | 诊断指标 | 2026-12-17 主机实测 |
-| --- | --- | --- |
-| Base LM | fsq_hidden 最大绝对误差，参考线为网格步长的 1/3 | 3.4565e-2，低于 1/27 |
-| Residual LM | mu 最大绝对误差、最低 Pearson | 2.1572e-2 / 0.99998 |
-| Feat Encoder | mock ×10 的 curr_embed 最大绝对误差 ≤ 5e-2、最低 Pearson ≥ 0.999，真实开环最低 cos ≥ 0.999 | 4.6876e-3 / 0.99995，183 步最低 cos 0.99977 |
+| 阶段 | 诊断指标 | 2026-12-17 主机实测（VoxCPM-0.5B 蒸馏） | 2026-12-20 主机实测（VoxCPM1.5 蒸馏） |
+| --- | --- | --- | --- |
+| Base LM | fsq_hidden 最大绝对误差，参考线为网格步长的 1/3 | 3.4565e-2，低于 1/27 | 5.3342e-2，**高于 1/27**（FSQ 格点翻转，raw r=0.99994） |
+| Residual LM | mu 最大绝对误差、最低 Pearson | 2.1572e-2 / 0.99998 | 2.0937e-2 / 0.99998 |
+| Feat Encoder | mock ×10 的 curr_embed 最大绝对误差 ≤ 5e-2、最低 Pearson ≥ 0.999，真实开环最低 cos ≥ 0.999 | 4.6876e-3 / 0.99995，183 步最低 cos 0.99977 | 7.2399e-3 / 0.99996，128 步最低 cos 0.99993 |
 
 随机输入按固定种子与原仓 FP32 对照。真实开环逐步使用录制输入，偏差包含录制环境和实现差异。
 
 ### 6.3 L0 文件检查与词嵌入专项
 
-VoxCPM-0.5B 蒸馏版共 472 个张量，官方版少 4 个 `dit.cfg_mlp.*` F16 张量。两版 prefill 子树均为 245 个 Q8_0 和 81 个 F16。VoxCPM1.5 官方版为 579 个张量，类型分布待验收后补入。L1 另检查词嵌入、FSQ 输入投影和首层注意力 V 投影的类型。实验档 K 量化仅允许出现在双 LM 的 MLP 投影或单独识别的 Q4_K 词嵌入方案中。
+VoxCPM-0.5B 蒸馏版共 472 个张量，官方版少 4 个 `dit.cfg_mlp.*` F16 张量。两版 prefill 子树均为 245 个 Q8_0 和 81 个 F16。VoxCPM1.5 蒸馏版为 583 个张量：16 个 Q4_0（AudioVAE 普通卷积）、313 个 Q8_0、254 个 F16；prefill 子树 380 个 = 287 个 Q8_0 + 93 个 F16（residual 8 层、feat 8 层）。2026-12-20 L0 实测：Q4_0 最差 6.305e-2（界 1.267e-1）、Q8_0 最差 4.076e-3（界 4.470e-3）、254 个保留组逐字节一致；embed_tokens max|Δ| 1.776e-3、主幅值行 cos min 0.999913。L1 另检查词嵌入、FSQ 输入投影和首层注意力 V 投影的类型。实验档 K 量化仅允许出现在双 LM 的 MLP 投影或单独识别的 Q4_K 词嵌入方案中。
 
 [`validate_block_level.py`](../quantization/validate_block_level.py) 按张量计算 `max|Δ| / max(amax, 1e-30)`，其中 amax 取 FP16 参考张量的最大绝对值。Q4_0 和 Q8_0 的门槛包含 FP16 scale 舍入项和 1% 余量。
 
@@ -314,13 +316,13 @@ FSQ 单独检查。网格步长为 1/9，绝对误差大于半格 1/18 记一次
 
 QCS8550 和 SM6650 使用相同判据，分别留存结果。换板、重新构建或变更影子配置后，先按 §6.4 跑目标设备的 L4，并检查下列权重日志。改动 DiT 权重、派生策略或计算实现时，再按 §4.1 做同源开环回放。
 
-**混合精度必须保持。** 对 VoxCPM-0.5B 在役蒸馏 GGUF，按 `dit.*` 的二维权重统计。4 层各有 4 个注意力矩阵和 3 个 SwiGLU 矩阵，另有 7 个通用顶层矩阵和 2 个蒸馏 `cfg_mlp` 矩阵，共 37 个。第 1～3 层 SwiGLU 的 9 个矩阵为 Q8_0，其余 28 个为 F16。另有 18 个一维 F16 张量，合计 55 个张量。VoxCPM1.5 官方 DiT 为 8 层、87 个张量，不走这条保护路径，默认影子配置见[待决策](migration-voxcpm1.5.md#5-待决策)。
+**混合精度必须保持。** 对 VoxCPM-0.5B 在役蒸馏 GGUF，按 `dit.*` 的二维权重统计。4 层各有 4 个注意力矩阵和 3 个 SwiGLU 矩阵，另有 7 个通用顶层矩阵和 2 个蒸馏 `cfg_mlp` 矩阵，共 37 个。第 1～3 层 SwiGLU 的 9 个矩阵为 Q8_0，其余 28 个为 F16。另有 18 个一维 F16 张量，合计 55 个张量。VoxCPM1.5 蒸馏 DiT 为 8 层、91 个张量（65 个二维、26 个一维），离线量化按同一规则把第 1～7 层 SwiGLU 的 21 个矩阵定为 Q8_0、其余 F16（`--dry-run` 证实，`record_distill_dit --gguf` 已核对 91 个张量与检查点同源）；[主机开环回放](precision-voxcpm15-20261220.md#5-原量化版超差复验)在索引 13 出现明显偏差，D4 仍待复核，合成链路迁移后须运行 L4。VoxCPM1.5 官方 DiT 不走这条保护路径，默认影子配置见[待决策](migration-voxcpm1.5.md#5-待决策)。
 
 在默认配置的 `[LocDiT]` 日志中核对 `q8_copy=9`，且 `q4_copy`、`q8_to_q4`、`f16_to_q4`、`f16_to_q8` 均为 0。用 [dit-qc-test](../inference/tests/dit_qc_test.cpp) 验证选中的层和投影。出现额外降精度即判失败，缺少派生记录时不能确认默认配置已生效。
 
-**同源开环必须覆盖全部录制帧。** 核验检查点与 GGUF 来源后，检查 CSV 的帧索引连续、无重复，当前夹具为 0～182。逐帧记录 latent cos 和最大绝对误差，报告平均 cos、最低 cos 及对应索引，并与同设备已验收基线逐帧比较。遇到异常下降，列出帧号和两组数值并排查。缺帧或非有限数值不能通过。工具退出码 0 仅表示完成计算。
+**同源开环必须覆盖全部录制帧。** 核验检查点与 GGUF 来源后，检查 CSV 的帧索引连续、无重复，当前 VoxCPM1.5 夹具为 0～127（`dit_distill.npz` 128 帧，`[N,64,4]`；0.5B 夹具为 0～182）。逐帧记录 latent cos 和最大绝对误差，报告平均 cos、最低 cos 及对应索引，并与同设备已验收基线逐帧比较。遇到异常下降，列出帧号和两组数值并排查。缺帧或非有限数值不能通过。工具退出码 0 仅表示完成计算。
 
-当前 183 帧来自同一句话，§4.4 的最低值 0.999063 仅为实测记录。§6.4 中 Android Guard 的 0.996 只用于官方模型与官方参考的首帧比较。蒸馏开环的绝对门槛待覆盖多语句、多音色和两块板的误差分布后，按 §6.5 独立校准。
+VoxCPM-0.5B 的 183 帧与 §4.4 的最低值 0.999063 仅为该模型的历史实测记录。§6.4 中 Android Guard 的 0.996 只用于官方模型与官方参考的首帧比较。蒸馏开环的绝对门槛待覆盖多语句、多音色和两块板的误差分布后，按 §6.5 独立校准。
 
 **五列内核必须与原实现等价。** 对仅改变计算路径的优化，在同一设备上固定二进制、模型、输入、种子、线程、绑核和采样参数。使用默认路径和 `VOXCPM_DIT_FMLAL=off` 各跑一次，按以下条件验收。
 
@@ -340,8 +342,8 @@ test -s on.csv.frames.csv && test -s off.csv.frames.csv &&
 沿用 §1 的工作目录和虚拟环境。先用在役模型验证命令，再将 `candidate` 换成同源候选路径。若更换模型系列，同时更换 FP16 基准。
 
 ```bash
-candidate=models/voxcpm1.5-0.5b-unified-q4_0.gguf
-baseline=models/voxcpm1.5-0.5b-unified-fp16.gguf
+candidate=models/voxcpm1.5-0.5b-distill-unified-q4_0.gguf
+baseline=models/voxcpm1.5-0.5b-distill-unified-fp16.gguf
 python quantization/validate_prefill_q4_0.py \
   --gguf "$candidate" --fp16 "$baseline" --report-only
 ```

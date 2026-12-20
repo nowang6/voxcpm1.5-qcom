@@ -1,6 +1,6 @@
 """Residual LM 单步解码导出模块：residual_lm + mu 拼接（lm_to_dit_proj / res_to_dit_proj）。
 
-逻辑对齐 VoxCPM-0.5B voxcpm.py 自回归循环中的调用口径（_inference L895-899）：
+逻辑对齐 VoxCPM1.5 voxcpm.py 自回归循环中的调用口径（_inference L868-876）：
 
     lm_hidden = fsq_layer(base_lm.forward_step(curr_embed_step, pos))   # 阶段③
     residual_input = lm_hidden + curr_embed_step                        # 加法顺序如此
@@ -9,7 +9,7 @@
     mu = lm_to_dit_proj(fsq_lm_hidden) + res_to_dit_proj(residual_hidden)
 
 residual_lm 与 base_lm 同构（MiniCPMModel，lm_config 深拷贝仅改
-num_hidden_layers=6 / vocab_size=0 → embed_tokens=Identity，voxcpm.py L147-152），
+num_hidden_layers=8 / vocab_size=0 → embed_tokens=Identity，voxcpm.py L151-156），
 故复用 lm/minicpm.py 的全部单步实现（forward_step / 静态 KV cache /
 LongRoPE），本模块只负责模块组装、权重加载与 mu 拼接。
 
@@ -38,7 +38,7 @@ class ResidualLMStep(nn.Module):
         super().__init__()
         self.config = config
 
-        # lm_config 深拷贝仅改层数与 vocab_size=0（对齐 voxcpm.py L147-152，
+        # lm_config 深拷贝仅改层数与 vocab_size=0（对齐 voxcpm.py L151-156，
         # embed_tokens=Identity，checkpoint 中亦无该键）；其余
         # hidden/heads/rope 与 base_lm 完全一致，复用同一 MiniCPMModel
         res_cfg = config.model_copy(
@@ -118,7 +118,7 @@ class ResidualLMStep(nn.Module):
             residual_hidden: [B, 1024] residual_lm 末层 norm 输出
             mu:              [B, 1024] lm_to_dit_proj(fsq_lm_hidden)
                              + res_to_dit_proj(residual_hidden)，供阶段②
-        KV cache 在各层 attention 内 in-place 更新（独立于③的 6 层 buffer）。
+        KV cache 在各层 attention 内 in-place 更新（独立于③的 8 层 buffer）。
         """
         residual_input = fsq_lm_hidden + input_embed
         residual_hidden = self.residual_lm.forward_step(residual_input, position_id)

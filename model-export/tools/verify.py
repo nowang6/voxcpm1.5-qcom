@@ -8,22 +8,22 @@
 - 腿 1 VAE decoder：本仓 AudioVAE（unified.safetensors）vs 原仓 audio_vae.py
   + audiovae.pth 全量权重，比较 decode 输出；
 - 腿 2 DiT estimator：本仓 VoxCPMLocDiT（unified.safetensors）vs 原仓
-  local_dit.py + pytorch_model.bin 的 feat_decoder.estimator.*，比较 CFG
+  local_dit.py + model.safetensors 的 feat_decoder.estimator.*，比较 CFG
   双分支口径的前向输出 v_pred；
 - 腿 3 Base LM 单步：本仓 BaseLMStep（unified.safetensors）vs 原仓
   minicpm4/model.py forward_step + fsq_layer + stop 头，输入为 mock
   （randn input_embed + 不同 T_past 的 randn KV），比较 raw_hidden /
   fsq_hidden / stop_logits / KV cache 内容，并做 2 步链式解码验证；
 - 腿 4 Residual LM 单步：本仓 ResidualLMStep（unified.safetensors）vs 原仓
-  MiniCPMModel(6 层) forward_step + lm_to_dit_proj/res_to_dit_proj mu 拼接，
+  MiniCPMModel(8 层) forward_step + lm_to_dit_proj/res_to_dit_proj 投影相加得到 mu，
   输入为 mock（randn fsq_lm_hidden + randn input_embed + 不同 T_past 的
   randn KV），比较 residual_hidden / mu / KV cache 内容，并做 2 步链式验证；
 - 腿 5 Feature Encoder：本仓 FeatureEncoderStep（unified.safetensors）vs
   原仓 locenc/local_encoder.py + enc_to_lm_proj，输入为 mock
   （randn pred_feat），比较 feat_encoder 输出与 curr_embed（AR 单步口径
-  [B,1,2,64] 与 prompt 预填口径 [B,T,2,64] 两种形状）；
+  [B,1,4,64] 与 prompt 预填口径 [B,T,4,64] 两种形状）；
 - 腿 6 Prompt Prefill：本仓 PromptPrefill（unified.safetensors，含
-  embed_tokens）vs 原仓 voxcpm.py L794-854 的九步 prefill（base_lm +
+  embed_tokens）vs 原仓 voxcpm.py L757-854 的九步 prefill（base_lm +
   residual_lm 全序列因果 + fsq 回混 + fill_caches），输入为 mock
   （randn text_ids + randn prompt latent；含 T_a=0 无 prompt 口径），
   比较全部中间量与两套 KV cache，并做 prefill→单步缝合检查。
@@ -51,9 +51,9 @@ from vae import AudioVAE
 from tools.common import (
     AUDIOVAE_PTH,
     MOCK_DIR,
+    MODEL_SAFETENSORS,
     ORIG_CONFIG_JSON,
     PASS_THRESHOLD,
-    PYTORCH_MODEL_BIN,
     UNIFIED_WEIGHTS_PATH,
     VOXCPM_REPO,
     WEIGHTS_DIR,
@@ -61,6 +61,7 @@ from tools.common import (
     load_orig_audio_vae_module,
     load_orig_locdit_module,
     load_orig_locenc_module,
+    load_orig_state_dict,
 )
 
 # 原仓 FSQ 量化层文件（仅依赖 torch，按路径加载绕过 voxcpm 包重依赖链）
@@ -83,7 +84,7 @@ def verify_vae_decoder(device: str = "cpu") -> float:
     orig.eval()
 
     max_diff = 0.0
-    for seed, t_frames in ((0, 6), (1, 14)):  # 6 帧 = 流式窗口口径；14 帧 = 长窗
+    for seed, t_frames in ((0, 12), (1, 24)):  # 12 帧 = 流式窗口口径（3 patch×4）；24 帧 = 长窗
         gen = torch.Generator().manual_seed(seed)
         z = torch.randn(1, 64, t_frames, generator=gen).to(device)
         y_mine = mine.decode(z)
@@ -96,7 +97,7 @@ def verify_vae_decoder(device: str = "cpu") -> float:
 
 
 def build_orig_estimator() -> torch.nn.Module:
-    """原仓库 VoxCPMLocDiT：decoder_config = lm_config 深拷贝 + dit_config 覆写（voxcpm.py L165-175）。
+    """原仓库 VoxCPMLocDiT：decoder_config = lm_config 深拷贝 + dit_config 覆写（voxcpm.py L168-181）。
 
     load_state_dict 会把 bf16 权重 copy_ 进 fp32 参数（无损），与本仓导出权重逐位一致。
     """
@@ -114,7 +115,7 @@ def build_orig_estimator() -> torch.nn.Module:
 
     estimator = orig.VoxCPMLocDiT(decoder_config, in_channels=cfg_json["feat_dim"])
 
-    full_sd = torch.load(PYTORCH_MODEL_BIN, map_location="cpu", weights_only=True)["state_dict"]
+    full_sd = load_orig_state_dict()
     prefix = "feat_decoder.estimator."
     sd = {k.removeprefix(prefix): v for k, v in full_sd.items() if k.startswith(prefix)}
     estimator.load_state_dict(sd, strict=True)
@@ -127,16 +128,16 @@ def verify_dit(device: str = "cpu") -> float:
     print(f"[DiT] 加载独立 VoxCPMLocDiT（device={device}）…")
     mine = VoxCPMLocDiT.from_weights(WEIGHTS_DIR, device=device)
 
-    print(f"[DiT] 加载原仓库 VoxCPMLocDiT（{VOXCPM_REPO.name} + {PYTORCH_MODEL_BIN.name}）…")
+    print(f"[DiT] 加载原仓库 VoxCPMLocDiT（{VOXCPM_REPO.name} + {MODEL_SAFETENSORS.name}）…")
     orig = build_orig_estimator()
 
     max_diff = 0.0
     for seed, t_value in ((0, 1.0), (1, 0.55), (2, 0.1)):  # 覆盖 t 从 1 到 0 的采样区间
         gen = torch.Generator().manual_seed(seed)
-        x_in = torch.randn(2, 64, 2, generator=gen)
+        x_in = torch.randn(2, 64, 4, generator=gen)
         mu_in = torch.randn(2, 1024, generator=gen)
         mu_in[1].zero_()  # CFG 无条件分支：mu 置零
-        cond_in = torch.randn(2, 64, 2, generator=gen)
+        cond_in = torch.randn(2, 64, 4, generator=gen)
         t_in = torch.full((2,), t_value)
         dt_in = torch.zeros(2)  # 非 mean_mode 下 dt 恒 0
         inputs = (x_in.to(device), mu_in.to(device), t_in.to(device), cond_in.to(device), dt_in.to(device))
@@ -175,7 +176,7 @@ def build_orig_base_lm_parts(device: str = "cpu", with_embed: bool = False):
 
     orig_lm = orig_minicpm4.MiniCPMModel(lm_cfg)
 
-    full_sd = torch.load(PYTORCH_MODEL_BIN, map_location="cpu", weights_only=True)["state_dict"]
+    full_sd = load_orig_state_dict()
     lm_sd = {
         k.removeprefix("base_lm."): v
         for k, v in full_sd.items()
@@ -228,7 +229,7 @@ def verify_base_lm(device: str = "cpu") -> float:
     mine = BaseLMStep.from_weights(WEIGHTS_DIR, device=device)
     mine.setup_cache(batch_size=1, device=device)
 
-    print(f"[LM] 加载原仓库 MiniCPMModel + fsq_layer + stop 头（{VOXCPM_REPO.name} + {PYTORCH_MODEL_BIN.name}）…")
+    print(f"[LM] 加载原仓库 MiniCPMModel + fsq_layer + stop 头（{VOXCPM_REPO.name} + {MODEL_SAFETENSORS.name}）…")
     orig_lm, orig_fsq, orig_stop_proj, orig_stop_head, max_length = build_orig_base_lm_parts(device=device)
     orig_lm.setup_cache(1, max_length, torch.device(device), torch.float32)
 
@@ -276,9 +277,9 @@ def verify_base_lm(device: str = "cpu") -> float:
 
 
 def build_orig_residual_lm_parts(device: str = "cpu"):
-    """原仓库 Residual LM 单步解码：MiniCPMModel(6 层) + mu 拼接两个 proj。
+    """原仓库 Residual LM 单步解码：MiniCPMModel(8 层) + mu 拼接两个 proj。
 
-    对齐 voxcpm.py L147-152：lm_config 深拷贝仅改 num_hidden_layers=
+    对齐 voxcpm.py L151-156：lm_config 深拷贝仅改 num_hidden_layers=
     config.residual_lm_num_layers、vocab_size=0（→ embed_tokens=Identity，
     checkpoint 中亦无该权重）；其余结构与 base_lm 完全一致。
     """
@@ -292,7 +293,7 @@ def build_orig_residual_lm_parts(device: str = "cpu"):
 
     orig_res = orig_minicpm4.MiniCPMModel(res_cfg)
 
-    full_sd = torch.load(PYTORCH_MODEL_BIN, map_location="cpu", weights_only=True)["state_dict"]
+    full_sd = load_orig_state_dict()
     res_sd = {
         k.removeprefix("residual_lm."): v
         for k, v in full_sd.items()
@@ -324,7 +325,7 @@ def verify_residual_lm(device: str = "cpu") -> float:
     mine = ResidualLMStep.from_weights(WEIGHTS_DIR, device=device)
     mine.setup_cache(batch_size=1, device=device)
 
-    print(f"[RES] 加载原仓库 MiniCPMModel(6 层) + dit_proj（{VOXCPM_REPO.name} + {PYTORCH_MODEL_BIN.name}）…")
+    print(f"[RES] 加载原仓库 MiniCPMModel(8 层) + dit_proj（{VOXCPM_REPO.name} + {MODEL_SAFETENSORS.name}）…")
     orig_res, orig_lm_proj, orig_res_proj, max_length = build_orig_residual_lm_parts(device=device)
     orig_res.setup_cache(1, max_length, torch.device(device), torch.float32)
 
@@ -373,7 +374,7 @@ def verify_residual_lm(device: str = "cpu") -> float:
 def build_orig_feat_encoder(device: str = "cpu"):
     """原仓库 Feature Encoder：VoxCPMLocEnc + enc_to_lm_proj。
 
-    对齐 voxcpm.py L156-162：encoder_config = lm_config 深拷贝后覆写
+    对齐 voxcpm.py L158-166：encoder_config = lm_config 深拷贝后覆写
     hidden_size/intermediate_size/num_attention_heads/num_hidden_layers=4、
     vocab_size=0（→ embed_tokens=Identity），其余（GQA/RoPE/rms_norm_eps）
     继承 lm_config；input_dim = config.json feat_dim(64)。
@@ -392,7 +393,7 @@ def build_orig_feat_encoder(device: str = "cpu"):
 
     orig_enc = orig.VoxCPMLocEnc(enc_cfg, input_dim=cfg_json["feat_dim"])
 
-    full_sd = torch.load(PYTORCH_MODEL_BIN, map_location="cpu", weights_only=True)["state_dict"]
+    full_sd = load_orig_state_dict()
     enc_sd = {
         k.removeprefix("feat_encoder."): v
         for k, v in full_sd.items()
@@ -413,19 +414,19 @@ def build_orig_feat_encoder(device: str = "cpu"):
 def verify_feat_encoder(device: str = "cpu") -> float:
     """腿 5：Feature Encoder 对拍（mock 输入：randn pred_feat）。
 
-    两种口径：AR 单步 [1,1,2,64] 与 prompt 预填 [1,7,2,64]；比较
+    两种口径：AR 单步 [1,1,4,64] 与 prompt 预填 [1,7,4,64]；比较
     feat_encoder 输出 [B,T,1024] 与 enc_to_lm_proj 后的 curr_embed。
     """
     print(f"[ENC] 加载独立 FeatureEncoderStep（device={device}）…")
     mine = FeatureEncoderStep.from_weights(WEIGHTS_DIR, device=device)
 
-    print(f"[ENC] 加载原仓库 VoxCPMLocEnc + enc_to_lm_proj（{VOXCPM_REPO.name} + {PYTORCH_MODEL_BIN.name}）…")
+    print(f"[ENC] 加载原仓库 VoxCPMLocEnc + enc_to_lm_proj（{VOXCPM_REPO.name} + {MODEL_SAFETENSORS.name}）…")
     orig_enc, orig_proj = build_orig_feat_encoder(device=device)
 
     max_diff = 0.0
     for seed, t_patches in ((0, 1), (1, 7)):  # T=1：AR 单步；T=7：prompt 预填
         gen = torch.Generator().manual_seed(seed)
-        pred_feat = torch.randn(1, t_patches, 2, 64, generator=gen).to(device)
+        pred_feat = torch.randn(1, t_patches, 4, 64, generator=gen).to(device)
 
         feat_mine = mine.feat_encoder(pred_feat)
         curr_mine = mine.enc_to_lm_proj(feat_mine)
@@ -451,7 +452,7 @@ def verify_feat_encoder(device: str = "cpu") -> float:
 def verify_prefill(device: str = "cpu") -> float:
     """腿 6：Prompt Prefill 对拍（mock 输入：randn text_ids + randn prompt latent）。
 
-    逐行复刻 voxcpm.py L794-854 的 prefill 九步（feat_embed → embed×scale_emb
+    逐行复刻 voxcpm.py L757-854 的 prefill 九步（feat_embed → embed×scale_emb
     → mask 回混 → base_lm 全序列因果 → fill_caches → fsq 全位置回混 → 末位
     hidden → residual_inputs → residual_lm 全序列 → fill_caches），比较全部
     中间量、两套 KV cache，并做 prefill→单步缝合检查（风险最高接缝）。
@@ -466,7 +467,7 @@ def verify_prefill(device: str = "cpu") -> float:
     mine = PromptPrefill.from_weights(WEIGHTS_DIR, device=device)
     mine.setup_caches(batch_size=1, device=device)
 
-    print(f"[PRE] 加载原仓库 prefill 全套（{VOXCPM_REPO.name} + {PYTORCH_MODEL_BIN.name}）…")
+    print(f"[PRE] 加载原仓库 prefill 全套（{VOXCPM_REPO.name} + {MODEL_SAFETENSORS.name}）…")
     orig_base, orig_fsq, orig_stop_proj, orig_stop_head, _ = build_orig_base_lm_parts(
         device=device, with_embed=True
     )
@@ -476,10 +477,10 @@ def verify_prefill(device: str = "cpu") -> float:
     orig_res.setup_cache(1, max_length, torch.device(device), torch.float32)
 
     def orig_prefill(text_token, text_mask, feat, feat_mask):
-        """原仓 prefill 九步（对照 voxcpm.py L794-854 逐行）。"""
+        """原仓 prefill 九步（对照 voxcpm.py L757-854 逐行）。"""
         feat_embed = orig_enc(feat)
         feat_embed = orig_enc_proj(feat_embed)
-        scale_emb = 1.0  # use_mup=False（voxcpm.py L801-804）
+        scale_emb = 1.0  # use_mup=False（voxcpm.py L797-800）
         text_embed = orig_base.embed_tokens(text_token) * scale_emb
         combined_embed = text_mask.unsqueeze(-1) * text_embed + feat_mask.unsqueeze(-1) * feat_embed
 
@@ -516,11 +517,11 @@ def verify_prefill(device: str = "cpu") -> float:
         gen = torch.Generator().manual_seed(seed)
         text_ids = torch.randint(0, 73448, (n_text,), generator=gen)
         if n_audio > 0:
-            feat_all = torch.randn(1, n_text + 1 + n_audio, 2, 64, generator=gen)
+            feat_all = torch.randn(1, n_text + 1 + n_audio, 4, 64, generator=gen)
             feat_all[:, : n_text + 1] = 0
             prompt_feat = feat_all[0, n_text + 1 :]
         else:
-            prompt_feat = torch.zeros(0, 2, 64)
+            prompt_feat = torch.zeros(0, 4, 64)
         inputs = build_prefill_inputs(text_ids.tolist(), prompt_feat, device=device)
         kw = {k: inputs[k] for k in ("text_token", "text_mask", "feat", "feat_mask")}
 

@@ -34,7 +34,7 @@
 //
 // CLI 为简化形态：支持 `--type q4_0|q8_0`（与 GGML_FTYPE_MOSTLY_Q4_0 / Q8_0
 // 对应），以及阶段⑥ 实验混合模式 `--type q4k_mlp|q5k_mlp|q6k_mlp`：
-// base_lm / residual_lm 的 MLP（.mlp.{gate,up,down}_proj.weight，24+6 层）
+// base_lm / residual_lm 的 MLP（.mlp.{gate,up,down}_proj.weight，24+8 层）
 // → Q4_K/Q5_K/Q6_K（decode 每步权重带宽主体，base_lm 占 302M/357M 参数），
 // attn q/k/v/o_proj / embed_tokens / feat_encoder MLP 维持 Q8_0，fsq/stop
 // 不动，其余部分与 q4_0 模式同口径（audio_vae 基础类型仍 Q4_0）。
@@ -92,6 +92,7 @@ struct QuantizeOptions {
     // q?k_mlp 模式：这些块号的 MLP 权重保 Q8_0 不降 K 量化（层保护，
     // 应对 massive activation 层；块号按各 stack 自身索引匹配）
     std::vector<int> mlp_q8_layers;
+    std::string keep_f16;  // 独立精度实验，默认不改变任何权重
     // 阶段⑩ 实验：base_lm.embed_tokens.weight → Q4_K。实测未过 prefill
     // 主验收轨（8/14 项超差 1.2~1.8×），在役维持 Q8_0；仅作实验复现能力保留
     bool embed_q4_k = false;
@@ -128,6 +129,7 @@ struct Options {
     std::string output_path;
     ggml_ftype file_type = GGML_FTYPE_MOSTLY_Q4_0;  // CLI 内部用 ftype 表达
     std::vector<int> mlp_q8_layers;
+    std::string keep_f16;      // 独立精度实验，默认不改变任何权重
     bool embed_q4_k = false;   // 阶段⑩ 实验：embed_tokens → Q4_K（未过验收，默认关）
     std::string imatrix_path;  // 激活加权量化（inference/voxcpm-imatrix 产物）；空 = 不用
     int threads = 4;
@@ -150,6 +152,7 @@ void print_usage(const char* argv0) {
               << "  --imatrix PATH (激活加权量化，inference/voxcpm-imatrix 产物 GGUF；\n"
               << "                  Q4_K/Q5_K 等 K 量化消费，Q4_0/Q8_0/Q6_K 不消费)\n"
               << "  --threads INT (default: 4)\n"
+              << "  --keep-f16 GROUPS (q4_0 实验，逗号分隔 dit,fsq,enc-proj,base-N，N 从 0 起)\n"
               << "  --dry-run\n";
 }
 
@@ -214,6 +217,10 @@ Options parse_args(int argc, char** argv) {
                     options.mlp_q8_layers.push_back(std::stoi(piece));
                 }
             }
+        } else if (arg == "--keep-f16") {
+            if (!options.keep_f16.empty()) fail("--keep-f16 must be specified only once");
+            options.keep_f16 = require_value("--keep-f16");
+            if (options.keep_f16.empty() || options.keep_f16.back() == ',') fail("empty --keep-f16 group");
         } else if (arg == "--embed-q4-k") {
             // 阶段⑩ 实验：base_lm.embed_tokens.weight → Q4_K（q4_0 基底模式）。
             // 实测未过 prefill 主验收轨，不出在役产物（README 阶段⑩）
@@ -237,6 +244,9 @@ Options parse_args(int argc, char** argv) {
     }
     if (options.output_path.empty() && !options.dry_run) {
         fail("--output is required unless --dry-run is used");
+    }
+    if (!options.keep_f16.empty() && (options.file_type != GGML_FTYPE_MOSTLY_Q4_0 || options.embed_q4_k)) {
+        fail("--keep-f16 requires q4_0 without --embed-q4-k");
     }
     if (options.threads < 1) {
         fail("--threads must be >= 1");
@@ -716,8 +726,8 @@ ggml_type choose_audio_vae_target_type(const ggml_tensor* tensor, const std::str
     //   k 主序单 GEMM 权重 wcat，在役 W_cat 类型为 Q8_0，见该函数注释）。
     // VoxCPM.cpp 的 transpose_conv 一律 F16 为保守策略，无实测否决记录。
     // Q8_0 相对同分支已量化 Q4_0 的 regular conv 有 2 倍 bpw 冗余，补偿其
-    // 波形末端位置；model.{2..5}.block.1 折叠后行宽 K*Cout =
-    // {12288, 6144, 1920, 384} 均整除 32。
+    // 波形末端位置；转置卷积折叠后行宽 K*Cout（VoxCPM-0.5B model.{2..5}：
+    // {12288, 6144, 1920, 384}；VoxCPM1.5 model.{2..6}：{14336, 7168, 3072, 768, 256}）均整除 32。
     if (is_audio_vae_transpose_conv_weight(name)) {
         return GGML_TYPE_Q8_0;
     }
@@ -725,6 +735,37 @@ ggml_type choose_audio_vae_target_type(const ggml_tensor* tensor, const std::str
     const ggml_type base_type = quantize_base_type(options.file_type);
     VOXCPM_ASSERT(base_type != GGML_TYPE_COUNT);
     return base_type;
+}
+
+// 实验只允许将原本 Q8_0 的矩阵改为 F16。用完整层前缀，避免第 2 层匹配第 20 层。
+std::vector<std::string> f16_prefixes(const std::string& groups, const QuantizationPlan& plan) {
+    std::vector<std::string> prefixes;
+    std::istringstream input(groups);
+    std::string group;
+    while (std::getline(input, group, ',')) {
+        std::string prefix;
+        if (group == "dit")
+            prefix = "dit.";
+        else if (group == "fsq")
+            prefix = "fsq_layer.";
+        else if (group == "enc-proj")
+            prefix = "enc_to_lm_proj.";
+        else if (has_prefix(group, "base-")) {
+            const int layer = std::stoi(group.substr(5));
+            if (layer < 0 || group != "base-" + std::to_string(layer) ||
+                layer > plan.layouts.at("base_lm.layers.").max_block_index) {
+                fail("invalid --keep-f16 group: " + group);
+            }
+            prefix = "base_lm.layers." + std::to_string(layer) + ".";
+        } else {
+            fail("unknown --keep-f16 group: " + group);
+        }
+        if (std::find(prefixes.begin(), prefixes.end(), prefix) != prefixes.end()) {
+            fail("duplicate --keep-f16 group: " + group);
+        }
+        prefixes.push_back(prefix);
+    }
+    return prefixes;
 }
 
 ggml_type choose_target_type(const ggml_tensor* tensor, const std::string& name, ggml_ftype file_type,
@@ -743,14 +784,16 @@ ggml_type choose_target_type(const ggml_tensor* tensor, const std::string& name,
     // UnifiedCFM DiT（inference/ 项目命名 dit.*）：SwiGLU MLP（layers 1..n-1
     // 的 gate/up/down_proj）→ Q8_0，与 inference 运行时 requantize_f16_to_q8_0
     // 派生同一量化算法（scale = amax/127 F16 存储；舍入差异仅 x.5 半值边界
-    // ±1 LSB），离线化省磁盘（9 × 8 MiB F16 → 4.25 MiB Q8_0）与启动时
-    // F16+Q8_0 双份驻留。
+    // ±1 LSB），离线化省磁盘（VoxCPM-0.5B 命中 3 层 9 个矩阵，VoxCPM1.5 命中
+    // 7 层 21 个；每个 8 MiB F16 → 4.25 MiB Q8_0）与启动时 F16+Q8_0 双份驻留。
     // layer0 SwiGLU 保持 F16：cond token 激活离群值 max≈200，全 Q8 数值失败
     // （实测否决）。其余 dit 2D（attn q/k/v/o、
     // time/delta_time_mlp、in/cond/out_proj）保留 F16：179 帧全扫（对照
     // PyTorch fp32 重放）实测全 Q4_0 mean max|Δ|≈0.11 / Pearson 最低 0.97、
     // 全 Q8_0 mean ≈0.11 / 最低 0.84、MLP 保 F16 + 其余 Q8_0 mean ≈0.085
     // （均不合格）；全 F16 mean 3.2e-3 / p95 4.8e-3 / Pearson 最低 0.9988。
+    // 注：以上为 VoxCPM-0.5B 4 层 DiT 的实测记录；VoxCPM1.5 为 8 层，离群值分布须按
+    // D4 重新校准（inference L4），规则暂时沿用。
     // 该规则优先于下方"Q8_0/F16 直接走 base type"的早退——否则 --type q8_0
     // 会把 dit 全部量化成 Q8_0。注：1D norm/bias 已由 preserve 规则保 F16。
     if (has_prefix(name, "dit.") && ggml_is_matrix(tensor)) {
@@ -1398,6 +1441,11 @@ bool quantize_gguf(const QuantizeOptions& options, QuantizeStats* stats) {
     gguf_set_val_u32(gguf_out.get(), "general.quantization_version", GGML_QNT_VERSION);
     gguf_set_val_u32(gguf_out.get(), "general.file_type", static_cast<uint32_t>(options.file_type));
     attach_imatrix_metadata(options, imatrix, gguf_out.get());
+    const auto prefixes = f16_prefixes(options.keep_f16, plan);
+    if (!prefixes.empty()) {
+        gguf_set_val_str(gguf_out.get(), "quantize.keep_f16", options.keep_f16.c_str());
+        std::cout << "keep_f16: " << options.keep_f16 << "\n";
+    }
 
     std::vector<TensorDataBuffer> owned_buffers;
     owned_buffers.reserve(static_cast<size_t>(gguf_get_n_tensors(gguf_ctx.get())));
@@ -1422,6 +1470,10 @@ bool quantize_gguf(const QuantizeOptions& options, QuantizeStats* stats) {
         const ggml_type desired_type =
             passthrough_type ? tensor->type : choose_target_type(tensor, name, options.file_type, options, plan);
         ggml_type output_type = desired_type;
+        if (desired_type == GGML_TYPE_Q8_0 &&
+            std::any_of(prefixes.begin(), prefixes.end(), [&](const auto& p) { return has_prefix(name, p); })) {
+            output_type = GGML_TYPE_F16;
+        }
         TensorLayout output_layout =
             passthrough_type ? make_tensor_layout(tensor) : choose_output_layout(tensor, name, output_type);
         bool shape_preserved = false;
@@ -1436,8 +1488,7 @@ bool quantize_gguf(const QuantizeOptions& options, QuantizeStats* stats) {
                 output_layout = make_tensor_layout(tensor);
             }
         }
-        const bool policy_preserved =
-            passthrough_type || (desired_type == tensor->type && should_preserve_tensor(tensor, name));
+        const bool policy_preserved = passthrough_type || (output_type == tensor->type && !shape_preserved);
         const bool quantized = output_type != tensor->type;
 
         const ggml_tensor output_tensor = make_output_tensor_metadata(tensor, output_type, output_layout);
@@ -1479,6 +1530,7 @@ int main(int argc, char** argv) {
         options.file_type = cli.file_type;
         options.mlp_q8_layers = cli.mlp_q8_layers;
         options.embed_q4_k = cli.embed_q4_k;
+        options.keep_f16 = cli.keep_f16;
         options.imatrix_path = cli.imatrix_path;
         options.n_threads = cli.threads;
         options.dry_run = cli.dry_run;

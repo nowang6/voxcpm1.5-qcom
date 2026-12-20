@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""用真实 mock 数据（assets/mock，由 ../VoxCPM-0.5B/main.py 录制）串联本仓独立实现：
+"""用真实 mock 数据（assets/mock，由本仓 main.py 经 VoxCPM1.5 原仓实现录制）串联本仓独立实现：
 UnifiedCFM(DiT) + AudioVAE Decoder 统一推理。
 
 两步验证：
@@ -8,8 +8,8 @@ UnifiedCFM(DiT) + AudioVAE Decoder 统一推理。
    AudioVAE 解码，尾部拼接，与 reference.wav 对拍（阈值 1e-2）。此步不含
    DiT，用于在 loader/权重变动后单独拦截 VAE 侧错误，FAIL 则提前退出。
 2. 全链路（②DiT→①VAE）：每帧用捕获的 mu/cond/x0 跑本仓 sample_patch 采样出
-   latent patch（euler + CFG 双分支 + CFG-Zero*），重建 6 帧流式窗口（初始
-   4 帧上下文取自 window_0000 前 4 帧 = 2 个 prompt 尾 patch），再送本仓
+   latent patch（euler + CFG 双分支 + CFG-Zero*），重建 P×3 帧流式窗口（P=patch_size；
+   初始 2P 帧上下文取自 window_0000 前缀 = 2 个 prompt 尾 patch），再送本仓
    AudioVAE 解码拼接成完整音频 → assets/out/unified_replay.wav。
    原仓推理为 bf16/CUDA，本仓为 fp32/CPU，latent 偏差为 bf16 舍入量级，
    只报告数值差异（latent cos / 波形相关），不作硬阈值判定，产出音频供试听。
@@ -25,9 +25,10 @@ import numpy as np
 import soundfile as sf
 import torch
 from dit import VoxCPMLocDiT, sample_patch
+from lm.prefill import STREAMING_PREFIX_LEN
 from vae import AudioVAE
 
-from tools.common import ASSETS, MOCK_DIR, read_manifest
+from tools.common import ASSETS, MOCK_DIR, decode_window, read_manifest
 
 MANIFEST_PATH = MOCK_DIR / "manifest.json"
 OUT_DIR = ASSETS / "out"
@@ -41,7 +42,7 @@ SANITY_PASS_THRESHOLD = 1e-2
 
 def decode_streaming(vae: AudioVAE, windows: list[torch.Tensor], patch_len: int) -> np.ndarray:
     """流式解码：每步取窗口输出尾部 patch_len 采样拼接（与原仓流式口径一致）。"""
-    chunks = [vae.decode(z).reshape(-1)[-patch_len:] for z in windows]
+    chunks = [decode_window(vae, z, patch_len) for z in windows]
     return torch.cat(chunks).cpu().numpy()
 
 
@@ -60,8 +61,10 @@ def main() -> None:
         torch.from_numpy(np.load(MOCK_DIR / w["file"])["z"]).to(device)
         for w in manifest["windows"]
     ]
-    if len(ref_windows) != n_frames:
-        print(f"警告: 窗口数 {len(ref_windows)} != 帧数 {n_frames}，按较小值继续")
+    if not n_frames or len(ref_windows) != n_frames or len(manifest["frames"]) != n_frames:
+        raise ValueError("录制帧与流式窗口数不一致或为空，请检查 mock")
+    if manifest["prefill"]["streaming_prefix_len"] != STREAMING_PREFIX_LEN:
+        raise ValueError("录制窗口长度与推理配置不一致，请检查 mock")
 
     print(f"加载独立 AudioVAE + VoxCPMLocDiT（device={device}）…")
     vae = AudioVAE.from_weights(ASSETS / "weights", device=device)
@@ -104,10 +107,13 @@ def main() -> None:
         if frame["index"] % 40 == 0:
             print(f"  [chain] frame {frame['index']:4d}: latent cos = {cos:.6f}, max|Δ| = {diff:.3e}")
 
-    # 重建流式窗口：window_i = [context, patch_i-1, patch_i] 的最后 6 帧
-    context4 = ref_windows[0][..., :4]  # 首个捕获窗口的前 4 帧 = 2 个 prompt 尾 patch
-    latents_flat = torch.cat([context4, *latents_ours], dim=-1)
-    our_windows = [latents_flat[..., 2 * i : 2 * i + 6] for i in range(n_frames)]
+    # 重建流式窗口：window_i = [context, patch_i-1, patch_i] 的最后 P×S 帧
+    # （P=patch_size，S=streaming_prefix_len；上下文 = 首个捕获窗口的前 (S-1)×P 帧 = 2 个 prompt 尾 patch）
+    p = int(manifest["patch_size"])
+    s = STREAMING_PREFIX_LEN
+    context = ref_windows[0][..., : p * (s - 1)]
+    latents_flat = torch.cat([context, *latents_ours], dim=-1)
+    our_windows = [latents_flat[..., p * i : p * i + p * s] for i in range(n_frames)]
 
     wav_out = decode_streaming(vae, our_windows, patch_len)
     OUT_DIR.mkdir(parents=True, exist_ok=True)

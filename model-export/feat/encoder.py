@@ -1,15 +1,15 @@
 """Feature Encoder 导出模块：feat_encoder（VoxCPMLocEnc）+ enc_to_lm_proj 一个整体。
 
-逻辑对齐 VoxCPM-0.5B voxcpm/modules/locenc/local_encoder.py 与 AR 循环调用口径：
+逻辑对齐 VoxCPM1.5 voxcpm/modules/locenc/local_encoder.py 与 AR 循环调用口径：
     curr_embed = enc_to_lm_proj(feat_encoder(pred_feat.unsqueeze(1)))  # [B,1,1024]
     curr_embed_step = curr_embed[:, 0, :]                              # ③④ 的单步输入
 
 feat_encoder 内部（原 local_encoder.py forward 逐行对齐）：
     in_proj(64→1024, bias) → 每个 patch 内序列最前拼 special_token（P→P+1）
-    → (B*T, P+1, C) 展开 → 4 层非因果 MiniCPMDecoderLayer（无 KV cache）
+    → (B*T, P+1, C) 展开 → 8 层非因果 MiniCPMDecoderLayer（无 KV cache）
     → 取 position 0（special token 位置）→ [B, T, 1024]
 
-内部 Transformer 与 DiT 骨干同构（同一 4 层非因果 MiniCPMModel，键名
+内部 Transformer 与 DiT 骨干同构（同一 8 层非因果 MiniCPMModel，键名
 feat_encoder.encoder.layers.N.* / feat_encoder.encoder.norm.weight 与
 checkpoint 天然一致），直接复用 dit.minicpm（DiT 对拍已 bit 级验证）。
 
@@ -42,7 +42,7 @@ class VoxCPMLocEnc(nn.Module):
         # 与 checkpoint 键名层级一致：feat_encoder.special_token / in_proj / encoder.*
         self.special_token = nn.Parameter(torch.randn(1, 1, 1, config.hidden_size))
         self.in_proj = nn.Linear(config.in_dim, config.hidden_size, bias=True)
-        # 4 层非因果 MiniCPMModel（DitConfig 默认值即 encoder_config 口径）
+        # 8 层非因果 MiniCPMModel（DitConfig 默认值即 encoder_config 口径）
         self.encoder = MiniCPMModel(DitConfig(num_hidden_layers=config.num_hidden_layers))
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
@@ -103,8 +103,8 @@ class FeatureEncoderStep(nn.Module):
     def forward_step(self, pred_feat: torch.Tensor) -> torch.Tensor:
         """AR 单步：上一步预测的 latent patch → LM 输入 embedding。
 
-        pred_feat: [B, 2, 64]（一个 patch，patch_size=2 帧 × feat_dim=64；
-                   与 DiT 输出 latent [B,64,2] 差一次 transpose）
+        pred_feat: [B, P, 64]（一个 patch，P=patch_size=4 帧 × feat_dim=64；
+                   与 DiT 输出 latent [B,64,P] 差一次 transpose）
         返回: curr_embed [B, 1024]（= enc_to_lm_proj(feat_encoder(...))[:,0,:]）
 
         端上胶水（不导出）：pred_feat 来自② 当帧采样结果的 transpose，

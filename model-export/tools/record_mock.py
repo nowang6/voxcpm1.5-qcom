@@ -1,15 +1,14 @@
 #!/usr/bin/env python
 """执行本仓 main.py 录制真实 mock 数据（UnifiedCFM 输入 + VAE 解码窗口 + LM 状态）。
 
-以本仓 main.py 为入口（与原仓 VoxCPM-0.5B/main.py 仅 PROMPT_PATH 一行不同——
-参考音频移至仓库根 assets/，runpy 执行；voxcpm 实现经 sys.path 首位仍取自
-原仓，文本/超参以 main.py 为准，不在本文件重复维护），
+以本仓 main.py 为入口（VoxCPM1.5 接口；参考音频在仓库根 assets/，runpy 执行；
+voxcpm 实现经 sys.path 首位取自原仓，文本/超参以 main.py 为准，不在本文件重复维护），
 通过包一层 VoxCPM.from_pretrained 在返回的 tts_model 实例上打录制钩子：
 
 1. feat_decoder.solve_euler  → 每帧 mu / cond / 初始噪声 x0 / 参考输出 latent_ref
-   （UnifiedCFM 的完整输入，供本仓独立 DiT 重放）
-2. audio_vae.decode          → 每个流式解码窗口 z=[1,64,6]
-   （供本仓独立 VAE 单独对拍，隔离 DiT 漂移）
+   （UnifiedCFM 的完整输入，供本仓独立 DiT 重放；patch 4 → x/cond [1,64,4]）
+2. audio_vae.decode          → 每个流式解码窗口 z=[1,64,12]
+   （3 patch × 4 帧；供本仓独立 VAE 单独对拍，隔离 DiT 漂移）
 3. base_lm.forward / residual_lm.forward（prefill 全序列）
    → 记录末位置 hidden（enc_last / res_last），作 AR 循环初始 lm_hidden /
    residual_hidden（末位为音频段，lm_hidden_0 = fsq(enc_last) 由重放侧计算）；
@@ -29,16 +28,16 @@
    latent 资产，tts.py 的文本→语音链路直接消费）
 
 夹具固定种子（FIXTURE_SEED）：runpy 执行 main.py 前注入全局 RNG seed
-（torch CPU/CUDA、numpy、random），main.py 本身保持与原仓零差异（仍不传
-seed）。背景（2026-09-20 QA 事故）：此前每次录制 RNG 状态不同，夹具在重录
-间漂移，而 L1 主验收轨的 lm_hidden 门槛是 1024 维单通道绝对极值统计，对夹具
-抽取敏感——重录后在 2.0e-2 门槛附近变成掷硬币。钉住 seed 后重录间可复现，
-门槛校准基准（docs/quantization-qa.md §6.1）随之固定。
+（torch CPU/CUDA、numpy、random），main.py 本身不传 seed。背景（2026-09-20
+QA 事故）：此前每次录制 RNG 状态不同，夹具在重录间漂移，而 L1 主验收轨的
+lm_hidden 门槛是 1024 维单通道绝对极值统计，对夹具抽取敏感——重录后在 2.0e-2
+门槛附近变成掷硬币。钉住 seed 后重录间可复现，门槛校准基准
+（docs/quantization-qa.md §6.1）随之固定。
 reference.wav 为 main.py 输出的逐字节拷贝。
 
 运行方式（本仓 .venv，工作目录 = model-export/）：
 
-    cd ~/code/voxcpm-qnn/model-export
+    cd ~/code/voxcpm1.5-qcom/model-export
     python -m tools.record_mock
 
 产物写入仓库根 assets/mock/。
@@ -61,18 +60,11 @@ from tools.common import CAPTURES_DIR, MANIFEST_PATH, MOCK_DIR, VOXCPM_REPO, wri
 
 LOCAL_ROOT = Path(__file__).resolve().parent.parent  # model-export/（main.py 与 assets 所在）
 LOCAL_MAIN = LOCAL_ROOT / "main.py"
-MAIN_OUTPUT_WAV = LOCAL_ROOT / "output_voxcpm_0.5b_cloned.wav"  # main.py 的输出文件名
+MAIN_OUTPUT_WAV = LOCAL_ROOT / "output_voxcpm1.5_cloned.wav"  # main.py 的输出文件名
 REFERENCE_WAV = MOCK_DIR / "reference.wav"
 LM_INIT_NPZ = MOCK_DIR / "lm_init.npz"
 LM_STEPS_NPZ = MOCK_DIR / "lm_steps.npz"
 PREFILL_NPZ = MOCK_DIR / "prefill.npz"
-
-# main.py 顶层常量（仅写入 manifest 备查；执行时以 main.py 实际值为准，不在此覆盖）
-MAIN_TEXT = (
-    "迈特芯专注于端侧大模型AI协处理器芯片研发，致力于为终端及具身智能市场提供新一代高词元效率的AI端侧芯片，"
-    "赋能端侧个人智能体的本地化高效运行。"
-)
-MAIN_PROMPT_TEXT = "希望你以后能够做得比我还好呦。"
 
 # 夹具固定种子：runpy 前注入全局 RNG（见模块 docstring「夹具固定种子」节）。
 # 取值 = 首次钉住日期，便于在 manifest 与决策记录中对照。
@@ -83,9 +75,8 @@ MIN_LEN = 2
 
 
 def main() -> None:
-    # 优先取原仓源码而非本仓 venv site-packages 的 voxcpm 安装副本（与工作目录无关）
+    # 优先取原仓源码而非本仓 venv site-packages 的安装副本（与工作目录无关）
     sys.path.insert(0, str(VOXCPM_REPO))
-    import torchaudio_compat  # noqa: F401  torchaudio 2.10 I/O 兼容（无 torchcodec 时回退 soundfile）
     from voxcpm import VoxCPM
 
     MOCK_DIR.mkdir(parents=True, exist_ok=True)
@@ -109,7 +100,7 @@ def main() -> None:
         "raw_hidden": [],    # base_lm.forward_step 输出（fsq 前）[N,1024]
         "res_in": [],        # residual_lm.forward_step 输入（fsq_hidden + curr_embed）[N,1024]
         "residual_hidden": [],  # residual_lm.forward_step 输出 [N,1024]
-        "pred_feat": [],     # feat_encoder AR 步输入 [N,2,64]
+        "pred_feat": [],     # feat_encoder AR 步输入 [N,P,64]（P=patch_size）
         "feat_out": [],      # feat_encoder AR 步输出（enc_to_lm_proj 前）[N,1024]
         "curr_embed": [],    # enc_to_lm_proj 输出 = curr_embed [N,1024]
     }
@@ -120,8 +111,9 @@ def main() -> None:
         return t.detach().float().cpu().numpy()
 
     # ---- 钩子 1：录制 UnifiedCFM 每次采样的完整输入/输出 --------------------
-    # 兼容原仓新旧签名：旧 (x, t_span, mu, cond) / 新 (state, time_steps,
-    # condition, audio_condition)——按位置序一致映射，多余关键字透传丢弃
+    # 1.5 原仓 unified_cfm.forward 以关键字 x=/t_span=/mu=/cond= 调用 solve_euler
+    # （0.5B 原仓形参名为 state/time_steps/condition/audio_condition）；
+    # 按位置序一致映射，多余关键字透传丢弃
     def recording_solve_euler(x=None, t_span=None, mu=None, cond=None, cfg_value=1.0,
                               use_cfg_zero_star=True, **kwargs):
         x = x if x is not None else kwargs.get("state")
@@ -129,7 +121,7 @@ def main() -> None:
         mu = mu if mu is not None else kwargs.get("condition")
         cond = cond if cond is not None else kwargs.get("audio_condition")
         latent = meta["orig_solve_euler"](
-            state=x, time_steps=t_span, condition=mu, audio_condition=cond,
+            x=x, t_span=t_span, mu=mu, cond=cond,
             cfg_value=cfg_value, use_cfg_zero_star=use_cfg_zero_star,
         )
         index = len(frames)
@@ -242,6 +234,7 @@ def main() -> None:
         tts = model.tts_model
         meta["sample_rate"] = tts.sample_rate
         meta["chunk_size"] = tts.chunk_size
+        meta["patch_size"] = tts.patch_size
         meta["orig_solve_euler"] = tts.feat_decoder.solve_euler
         meta["orig_decode"] = tts.audio_vae.decode
         tts.feat_decoder.solve_euler = recording_solve_euler
@@ -305,7 +298,8 @@ def main() -> None:
     cwd = os.getcwd()
     os.chdir(LOCAL_ROOT)
     try:
-        runpy.run_path(str(LOCAL_MAIN), run_name="__main__")
+        # 返回 main.py 的全局命名空间：录制文本与参考文本以 main.py 为准（写 manifest 备查）
+        main_ns = runpy.run_path(str(LOCAL_MAIN), run_name="__main__")
     finally:
         os.chdir(cwd)
 
@@ -335,7 +329,8 @@ def main() -> None:
     prefill["text_length"] = text_length
     prefill["audio_length"] = audio_length
     prefill["t_prefill"] = t_prefill
-    # 参考音色 latent 资产（denoise 后真实 prompt patch）：tts.py 文本→语音链路消费
+    # 参考音色 latent 资产（原仓 1.5 不降噪，sf.read + soxr 重采样后的真实 prompt patch）：
+    # tts.py 文本→语音链路消费
     prefill["prompt_feat"] = prefill["feat"][text_length:]
     assert text_length + audio_length == t_prefill, (
         f"mask 长度不自洽：{text_length}+{audio_length} != {t_prefill}"
@@ -351,11 +346,12 @@ def main() -> None:
         "torch_version": torch.__version__,
         "source": f"{LOCAL_MAIN} 字面执行（runpy，voxcpm 实现取自原仓）+ from_pretrained 录制钩子",
         "seed": FIXTURE_SEED,  # 夹具固定种子（runpy 前注入全局 RNG，main.py 不传 seed）
-        "text": MAIN_TEXT,
-        "prompt_text": MAIN_PROMPT_TEXT,
+        "text": main_ns["text"],
+        "prompt_text": main_ns["PROMPT_TEXT"],
         "sample_rate": meta.get("sample_rate"),
         "hop_length": meta.get("chunk_size"),
-        "patch_len_samples": 2 * meta.get("chunk_size", 640),
+        "patch_size": meta.get("patch_size"),
+        "patch_len_samples": meta["patch_size"] * meta["chunk_size"],
         "n_timesteps": len(frames[0]["t_span"]) - 1 if frames else None,
         "cfg_value": frames[0]["cfg_value"] if frames else None,
         "sway_sampling_coef": 1.0,

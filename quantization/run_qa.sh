@@ -9,18 +9,28 @@
 # 用法（需先构建 quantize 并产出 models/<系列>-unified-{fp16,q4_0}.gguf）：
 #   cd model-export && source .venv/bin/activate && cd ..
 #   ./quantization/run_qa.sh [候选产物.gguf] [--report-only]
-# 默认验收在役蒸馏产物；fp16 基准按产物名自动联动（-q4_0.gguf → -fp16.gguf），
-# FP16_GGUF 显式覆盖（官方口径：./quantization/run_qa.sh models/voxcpm-0.5b-unified-q4_0.gguf）
+# 默认验收蒸馏候选（VoxCPM1.5）；fp16 基准按产物名自动联动（-q4_0.gguf → -fp16.gguf），
+# FP16_GGUF 显式覆盖（官方口径：./quantization/run_qa.sh models/voxcpm1.5-0.5b-unified-q4_0.gguf）。
+# SKIP_L2=1 显式跳过 L2（仅检查量化时使用；日志会标明"L2 未运行"）。
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 MODELS="$ROOT/models"
 FP16_GGUF="${FP16_GGUF:-}"
-PRODUCT="${1:-$MODELS/voxcpm1-0.5b-distill-unified-q4_0.gguf}"
+PRODUCT="$MODELS/voxcpm1.5-0.5b-distill-unified-q4_0.gguf"
+if [[ $# -gt 0 && "$1" != --* ]]; then
+    PRODUCT="$1"
+    shift
+fi
+if [[ $# -gt 1 || ( $# -eq 1 && "$1" != --report-only ) ]]; then
+    echo "用法: $0 [候选产物.gguf] [--report-only]" >&2
+    exit 2
+fi
 [[ -n "$FP16_GGUF" ]] || FP16_GGUF="${PRODUCT/-q4_0.gguf/-fp16.gguf}"
-EXTRA="${2:-}"
+REPORT_ONLY="${1:-}"
+SKIP_L2="${SKIP_L2:-0}"
 PY="${PYTHON:-python}"
-if [[ -n "${PREFILL_BIN:-}" ]]; then
+if [[ "$SKIP_L2" != 1 && -n "${PREFILL_BIN:-}" ]]; then
     [[ -f "$PREFILL_BIN" && -x "$PREFILL_BIN" ]] || { echo "[run_qa] PREFILL_BIN 不可执行: $PREFILL_BIN" >&2; exit 1; }
     PREFILL_BIN="$(realpath -- "$PREFILL_BIN")"
 else
@@ -38,15 +48,24 @@ echo "================ [0/5] fp16 自对照哨兵（应全零） ===============
 "$PY" validate_prefill_q4_0.py --gguf "$FP16_GGUF" --fp16 "$FP16_GGUF"
 
 echo "================ [1/5] L0 块级校验（全文件理论上界） ================"
-"$PY" validate_block_level.py --gguf "$PRODUCT" --fp16 "$FP16_GGUF" $EXTRA
+"$PY" validate_block_level.py --gguf "$PRODUCT" --fp16 "$FP16_GGUF" "$@"
 
 echo "================ [2/5] L1 主验收轨（真实录制输入，硬断言） ================"
-"$PY" validate_prefill_q4_0.py --gguf "$PRODUCT" --fp16 "$FP16_GGUF" $EXTRA
+"$PY" validate_prefill_q4_0.py --gguf "$PRODUCT" --fp16 "$FP16_GGUF" "$@"
 
 echo "================ [3/5] L1 单步辅验（③ Base LM / ④ Residual LM / ⑤ Feat Encoder） ================"
 "$PY" validate_base_lm_q4_0.py --gguf "$PRODUCT"
 "$PY" validate_residual_lm_q4_0.py --gguf "$PRODUCT"
 "$PY" validate_feat_encoder_q4_0.py --gguf "$PRODUCT"
+
+if [[ "$REPORT_ONLY" == --report-only ]]; then
+    echo "仅诊断，未执行 L0/L1 数值门槛验收"
+fi
+if [[ "$SKIP_L2" == "1" ]]; then
+    echo "================ [4/5] L2 C++ 实现对拍：跳过（SKIP_L2=1） ================"
+    echo "================ L0/L1 已完成，L2 未运行 ================"
+    exit 0
+fi
 
 echo "================ [4/5] L2 C++ 实现对拍（门槛表硬断言） ================"
 if [[ -x "$PREFILL_BIN" ]]; then
@@ -60,4 +79,6 @@ else
     exit 0
 fi
 
-echo "================ QA 链全部通过 ✔ 产物: $PRODUCT ================"
+if [[ "$REPORT_ONLY" != --report-only ]]; then
+    echo "================ QA 链全部通过 ✔ 产物: $PRODUCT ================"
+fi

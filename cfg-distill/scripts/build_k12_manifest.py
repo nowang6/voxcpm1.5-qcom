@@ -13,11 +13,12 @@ scripts/precompute_dit_conditions.py。
 
 用法：
     PYTHONPATH=. python scripts/build_k12_manifest.py \
-        --wav_dir /home/niwang/code/voxcpm1.5-qcom/k12_tts_out \
+        --wav_dir /data/datasets/cfg-distill/voxcpm1.5/k12_tts_out \
         --out_dir /data/datasets/cfg-distill/voxcpm1.5/k12-manifest
 """
 
 import argparse
+import hashlib
 import json
 import os
 import sys
@@ -29,9 +30,19 @@ import soundfile as sf
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from prepare_tts_data import TARGET_SR, assign_ref_audio, write_manifests  # noqa: E402
 
-DEFAULT_WAV_DIR = "/home/niwang/code/voxcpm1.5-qcom/k12_tts_out"
+DEFAULT_WAV_DIR = "/data/datasets/cfg-distill/voxcpm1.5/k12_tts_out"
 DEFAULT_CHUNKS = "/data/datasets/K12textbook/out/k12_tts_chunks_clean.jsonl"
 DATASET = "k12tts"
+
+
+def write_snapshot_meta(out_dir: Path, seed: int):
+    manifests = {}
+    for path in sorted((out_dir / "manifests").glob("*.jsonl")):
+        with path.open("rb") as f:
+            digest = hashlib.file_digest(f, "sha256").hexdigest()
+        with path.open("rb") as f:
+            manifests[path.name] = {"rows": sum(1 for _ in f), "sha256": digest}
+    (out_dir / "__meta__.json").write_text(json.dumps({"seed": seed, "manifests": manifests}, indent=2))
 
 
 def main():
@@ -50,6 +61,9 @@ def main():
     p.add_argument("--seed", type=int, default=42)
     args = p.parse_args()
 
+    out_dir = Path(args.out_dir)
+    if out_dir.exists() and any(out_dir.iterdir()):
+        raise SystemExit(f"{out_dir} 已有数据，拒绝重划验证集。请换 --out_dir 并生成新的 LMDB")
     wav_dir = Path(args.wav_dir).resolve()
     input_json = Path(args.input_json) if args.input_json else wav_dir / "k12_tts_input.json"
     with open(input_json, encoding="utf-8") as f:
@@ -104,14 +118,15 @@ def main():
 
     n_paired = assign_ref_audio(rows, args.ref_min_dur, args.ref_max_dur, args.seed)
     print(f"ref_audio 配对：{n_paired}/{len(rows)}", flush=True)
-    out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
+    (out_dir / "manifests").mkdir()  # 独占此快照，防止并发覆盖
     summary = write_manifests({DATASET: rows}, out_dir, args.val_samples, args.seed)
     summary[DATASET]["filtered"] = dict(stats)
     summary[DATASET]["stage"] = dict(Counter(r.get("stage") for r in rows))
     summary[DATASET]["source"] = {"wav_dir": str(wav_dir), "input_json": str(input_json), "text_field": args.text_field}
     with open(out_dir / "stats.json", "w", encoding="utf-8") as f:
         json.dump(summary, f, ensure_ascii=False, indent=2)
+    write_snapshot_meta(out_dir, args.seed)
     print(json.dumps(summary, ensure_ascii=False, indent=2), flush=True)
 
 

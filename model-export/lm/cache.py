@@ -1,4 +1,4 @@
-"""静态定长 KV cache，逻辑逐行对齐 VoxCPM-0.5B minicpm4/cache.py。
+"""静态定长 KV cache，逻辑逐行对齐 VoxCPM1.5 minicpm4/cache.py。
 
 buffer 形状 [2, L, B, nkv, max_len, head_dim]（base_lm: [2,24,1,2,4096,64]），
 单步前向 in-place scatter 到 position_id 后对全槽位做带 mask 的 SDPA；

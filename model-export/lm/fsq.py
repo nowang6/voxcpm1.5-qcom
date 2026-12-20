@@ -1,4 +1,4 @@
-"""FSQ 标量量化层，逻辑逐行对齐 VoxCPM-0.5B scalar_quantization_layer.py。
+"""FSQ 标量量化层，逻辑逐行对齐 VoxCPM1.5 scalar_quantization_layer.py。
 
 推理（eval）走真实量化分支：round(tanh(x)·scale)/scale（19 个电平：
 -1, -8/9, …, 1），不跳过、不用 STE；训练分支（STE）保留以与原文件一致。

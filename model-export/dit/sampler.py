@@ -1,4 +1,4 @@
-"""ODE 采样胶水（端上调用层参考实现），逐行对齐 VoxCPM-0.5B unified_cfm.py solve_euler。
+"""ODE 采样胶水（端上调用层参考实现），逐行对齐 VoxCPM1.5 unified_cfm.py solve_euler。
 
 不属于导出图：时间表弯曲、euler 积分、CFG 双分支、CFG-Zero* 最优缩放都在
 调用层完成，估计器 VoxCPMLocDiT 只负责单次前向。

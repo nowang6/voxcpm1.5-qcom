@@ -1,14 +1,14 @@
-"""DiT（VoxCPMLocDiT）配置，字段取值对齐 VoxCPM-0.5B 的构造方式（voxcpm.py L165-175）。
+"""DiT（VoxCPMLocDiT）配置，字段取值对齐 VoxCPM1.5 的构造方式（voxcpm.py L168-181）。
 
 原实现用 lm_config 深拷贝后覆写得到 decoder_config：
   hidden_size=1024, intermediate_size=4096, num_attention_heads=16,
-  num_hidden_layers=4, kv_channels=None, vocab_size=0；
+  num_hidden_layers=8, kv_channels=None, vocab_size=0；
 其余继承 lm_config：num_key_value_heads=2, rms_norm_eps=1e-5,
 rope_theta=10000, rope_scaling(short_factor 32 项), use_mup=False。
 
 与原实现的差异：
 - 只保留 DiT 前向用到的字段（embed/scale_emb/kv_channels/vocab 等无关项删除）；
-- LongRoPE 仅需 short_factor：DiT 序列长度为 1+prefix+T=5，远小于
+- LongRoPE 仅需 short_factor：DiT 序列长度为 1+prefix+T=9，远小于
   original_max_position_embeddings(32768)，且 scaling_factor = sqrt(1+log(1)/log(32768)) = 1，
   即等价于按 short_factor 缩放的标准 RoPE；
 - 附带 ODE 采样超参（solve_euler 默认值），供 mock/链路验证统一引用。
@@ -34,14 +34,14 @@ class DitConfig(BaseModel):
     hidden_size: int = 1024
     intermediate_size: int = 4096
     num_attention_heads: int = 16
-    num_hidden_layers: int = 4
+    num_hidden_layers: int = 8
     num_key_value_heads: int = 2
     rms_norm_eps: float = 1e-5
     rope_theta: float = 10000.0
     rope_short_factor: list[float] = ROPE_SHORT_FACTOR
 
     in_channels: int = 64  # 音频 latent 维度（feat_dim）
-    patch_size: int = 2    # 单个 patch 的 latent 帧数
+    patch_size: int = 4    # 单个 patch 的 latent 帧数（160 ms/轮）
 
     # ODE 采样超参（对齐 UnifiedCFM 参考调用：euler / cfg=2.0 / sway=1.0 / cfg_zero_star）
     n_timesteps: int = 10

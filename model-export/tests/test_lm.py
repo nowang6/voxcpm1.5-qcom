@@ -25,8 +25,8 @@ def test_lm_config_defaults():
     assert cfg.head_dim == 64
     assert cfg.fsq_latent_dim == 256
     assert cfg.fsq_scale == 9
-    assert cfg.max_length == 4096
-    assert cfg.residual_num_hidden_layers == 6
+    assert cfg.max_length == 8192
+    assert cfg.residual_num_hidden_layers == 8
     assert len(cfg.rope_short_factor) == 32
     assert len(cfg.rope_long_factor) == 32
     assert not cfg.use_mup
@@ -139,10 +139,10 @@ def _make_residual_step() -> ResidualLMStep:
 
 
 def test_residual_step_structure():
-    """residual_lm 为 6 层（lm_config 深拷贝仅改层数与 vocab_size=0），embed_tokens=Identity。"""
+    """residual_lm 为 8 层（lm_config 深拷贝仅改层数与 vocab_size=0），embed_tokens=Identity。"""
     step = _make_residual_step()
-    assert len(step.residual_lm.layers) == 6
-    assert step.residual_lm.kv_cache.kv_cache.shape == (2, 6, 1, 2, 4096, 64)
+    assert len(step.residual_lm.layers) == 8
+    assert step.residual_lm.kv_cache.kv_cache.shape == (2, 8, 1, 2, 8192, 64)
     assert isinstance(step.residual_lm.embed_tokens, torch.nn.Identity)
     # lm_to_dit_proj / res_to_dit_proj：Linear(1024→1024) 带 bias
     assert step.lm_to_dit_proj.weight.shape == (1024, 1024)

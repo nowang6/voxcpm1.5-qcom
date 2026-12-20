@@ -17,6 +17,7 @@ Output: <out_dir>/part_00 (block-packed LMDB, one key per 1024-patch block) + __
 Resume: estimates complete rows from committed patches and may replay some rows.
 """
 import argparse
+import hashlib
 import json
 import math
 import os
@@ -54,6 +55,28 @@ def resume_prefix(rows, start_patch, vae_fps, patch_size):
     return len(rows), cum
 
 
+def check_resume_inputs(args):
+    with open(args.manifest, "rb") as f:
+        digest = hashlib.file_digest(f, "sha256").hexdigest()
+    inputs = {
+        "manifest_sha256": digest,
+        "max_samples": args.max_samples,
+        "compute_dtype": args.dtype,
+        "block": args.block,
+        "pretrained_path": str(Path(args.pretrained_path).resolve()),
+    }
+    root = Path(args.out_dir)
+    path = root / "__meta__.json"
+    if path.exists():
+        old = json.loads(path.read_text())
+        for key, value in inputs.items():
+            if old.get(key) != value:
+                raise SystemExit(f"{path}: {key} 缺失或已变更，请换 --out_dir 重新预计算")
+    elif any(root.glob("part_*/data.mdb")):
+        raise SystemExit(f"缺少 {path}，请换 --out_dir 重新预计算")
+    return inputs
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--pretrained_path", default="/data/models/VoxCPM1.5")
@@ -68,6 +91,7 @@ def main():
     p.add_argument("--max_samples", type=int, default=0)
     p.add_argument("--dtype", default="bfloat16", choices=["bfloat16", "float32"])
     args = p.parse_args()
+    inputs = check_resume_inputs(args)
 
     import lmdb
     import soundfile as sf
@@ -175,7 +199,7 @@ def main():
     with open(out_dir / "__meta__.json", "w") as f:
         json.dump({
             "total_patches": None,  # filled on completion
-            "block": block,
+            **inputs,
             "dtype": "bfloat16",  # 块内存储精度（pack_block 固定 bf16，与 --dtype 的计算精度无关）
             "shapes": shapes,
             "layout": (
@@ -184,7 +208,6 @@ def main():
             ),
             "patch_size": patch_size,
             "sample_rate": vae_sr,
-            "pretrained_path": args.pretrained_path,
             "source_manifest": args.manifest,
         }, f, indent=2)
 

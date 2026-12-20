@@ -6,10 +6,10 @@
     腿 1  单步估计器 forward(w=2.0)：随机 x/mu/t/cond/dt，
           本仓 VoxCPMLocDiT(use_distill=True) vs cfg-distill VoxCPMLocDiT
     腿 2  10 步全轨迹：本仓 sample_patch_distill vs 内联复刻的 distill_solver
-          （网格/步进/单前向/dt=0/w 烘焙逐项对齐 cfg-distill unified_cfm.py:391-441；
+          （网格/步进/单前向/dt=0/w 烘焙逐项对齐 cfg-distill unified_cfm.py:391-446；
           不 import 其 unified_cfm.py——顶层 torch.func.jvp 依赖）
 
-教师权重 = cfg-distill 训练产物（DISTILL_DIT_SAFETENSORS，55 键 BF16→fp32）；
+教师权重 = cfg-distill 训练产物（DISTILL_DIT_SAFETENSORS，91 键 BF16→fp32，8 层 patch 4）；
 学生权重 = weights-distill/unified.safetensors 的 dit.*（由 export_weights --dit-weights
 从同一文件导出，fp32）——两侧权重同源，差异只剩实现。
 
@@ -23,7 +23,6 @@ import sys
 import torch
 from dit import DitConfig, VoxCPMLocDiT
 from dit.sampler import make_t_span, sample_patch_distill
-from safetensors.torch import load_file
 
 from tools.common import (
     DISTILL_DIT_SAFETENSORS,
@@ -31,29 +30,32 @@ from tools.common import (
     PASS_THRESHOLD,
     WEIGHTS_DISTILL_DIR,
     load_distill_locdit_module,
+    load_distill_state_dict,
 )
 
 SEED = 20260920
 W = 2.0          # 训练/推理引导强度（cfg_value 即 w）
 N_TIMESTEPS = 10
 SWAY = 1.0
-B, C, T, T_COND, H = 1, 64, 2, 2, 1024
+CONFIG = DitConfig()
+B, C, T, T_COND, H = 1, CONFIG.in_channels, CONFIG.patch_size, CONFIG.patch_size, CONFIG.hidden_size
 
 
 def build_teacher() -> torch.nn.Module:
     """cfg-distill 参考 VoxCPMLocDiT（含 cfg_mlp），加载蒸馏 safetensors（fp32）。"""
     mod = load_distill_locdit_module()
-    lm_cfg = __import__("json").loads(ORIG_CONFIG_JSON.read_text())["lm_config"]
-    decoder_config = sys.modules["distx.minicpm4.config"].MiniCPM4Config(**lm_cfg)
-    # 对齐 voxcpm.py L106-112：lm_config 深拷贝后覆写 DiT 结构字段
-    decoder_config.hidden_size = H
-    decoder_config.intermediate_size = 4096
-    decoder_config.num_attention_heads = 16
-    decoder_config.num_hidden_layers = 4
-    decoder_config.kv_channels = None
+    cfg = __import__("json").loads(ORIG_CONFIG_JSON.read_text())
+    decoder_config = sys.modules["distx.minicpm4.config"].MiniCPM4Config(**cfg["lm_config"])
+    # 对齐 voxcpm.py L168-181：lm_config 深拷贝后覆写 DiT 结构字段
+    dit_cfg = cfg["dit_config"]
+    decoder_config.hidden_size = dit_cfg["hidden_dim"]
+    decoder_config.intermediate_size = dit_cfg["ffn_dim"]
+    decoder_config.num_attention_heads = dit_cfg["num_heads"]
+    decoder_config.num_hidden_layers = dit_cfg["num_layers"]
+    decoder_config.kv_channels = dit_cfg.get("kv_channels")
     decoder_config.vocab_size = 0
-    teacher = mod.VoxCPMLocDiT(decoder_config, in_channels=C)
-    sd = {k: v.to(torch.float32) for k, v in load_file(str(DISTILL_DIT_SAFETENSORS)).items()}
+    teacher = mod.VoxCPMLocDiT(decoder_config, in_channels=cfg["feat_dim"])
+    sd = {k: v.to(torch.float32) for k, v in load_distill_state_dict(DISTILL_DIT_SAFETENSORS).items()}
     missing, unexpected = teacher.load_state_dict(sd, strict=False)
     assert not unexpected, f"教师权重多余键: {unexpected}"
     assert not missing, f"教师权重缺失键: {missing}"

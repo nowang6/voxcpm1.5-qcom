@@ -3,14 +3,14 @@
 from safetensors import safe_open
 from tools.common import UNIFIED_WEIGHTS_PATH
 
-EXPECTED_DECODER = 122  # weight_norm 的 weight_g/weight_v 成对保留
-EXPECTED_DIT = 51
+EXPECTED_DECODER = 150  # weight_norm 的 weight_g/weight_v 成对保留（38 对）
+EXPECTED_DIT = 87
 # base_lm 218（含 embed_tokens [73448,1024]，阶段⑤'）+ fsq_layer 4 + stop 3
-# + residual_lm 55（无 embed_tokens）+ lm_to_dit_proj 2 + res_to_dit_proj 2
-EXPECTED_LM = 284
-# feat_encoder 40（special_token + in_proj 2 + 4 层 encoder 36 + encoder.norm）
+# + residual_lm 73（无 embed_tokens）+ lm_to_dit_proj 2 + res_to_dit_proj 2
+EXPECTED_LM = 302
+# feat_encoder 76（special_token + in_proj 2 + 8 层 encoder 72 + encoder.norm）
 # + enc_to_lm_proj 2
-EXPECTED_ENC = 42
+EXPECTED_ENC = 78
 LM_PREFIXES = (
     "base_lm.", "fsq_layer.", "stop_proj.", "stop_head.",
     "residual_lm.", "lm_to_dit_proj.", "res_to_dit_proj.",
@@ -19,7 +19,7 @@ FEAT_PREFIXES = ("feat_encoder.", "enc_to_lm_proj.")
 
 
 def test_unified_contains_all_prefixes():
-    """统一权重 = audio_vae.decoder.*（122）+ dit.*（51）+ lm 系（284）+ feat 系（42），无其他键。"""
+    """统一权重 = audio_vae.decoder.*（150）+ dit.*（87）+ lm 系（302）+ feat 系（78），无其他键。"""
     if not UNIFIED_WEIGHTS_PATH.exists():
         import pytest
 

@@ -2,9 +2,9 @@
 """阶段⑤' Prompt Prefill 量化产物 模型级数值验证（双轨口径）。
 
 读取 quantization 产出的 unified GGUF（q4_0 策略产物：base_lm 含 embed_tokens
-全 Q8_0 + residual_lm/feat_encoder 全 Q8_0 + dit 保 F16），反量化 prefill 子树
+矩阵主要为 Q8_0，DiT 为 F16 与 Q8_0 混合精度），反量化 prefill 子树
 （base_lm.*/fsq_layer.*/stop_* + residual_lm.*/dit_proj + feat_encoder.*/enc_to_lm_proj，
-共 326 张量，含阶段⑤' 唯一新增的 base_lm.embed_tokens.weight [73448,1024]），
+共 380 张量（VoxCPM1.5：residual 8 层、feat 8 层），含阶段⑤' 唯一新增的 base_lm.embed_tokens.weight [73448,1024]），
 注入本仓 PromptPrefill（组合 BaseLMStep + ResidualLMStep + FeatureEncoderStep，
 无自有参数；与 ③ 脚本不同，embed_tokens 不过滤、vocab_size 取自 GGUF KV）。
 
@@ -14,12 +14,13 @@
 base_lm/residual_lm/feat_encoder 尊重 ③④⑤ 单步结论维持 Q8_0。
 
 主验收轨（真实数据，--fp16 提供同代码 fp16 对照模型）：
-  用 assets/mock/prefill.npz 的原仓真实录制输入（T=130，真实文本 token +
-  真实音频 latent）对拍 q4_0 产物 vs fp16 输入模型（同代码同精度，隔离
-  纯量化噪声），比较九个中间量 + 双 KV + prefill→单步缝合。
-  实测（2026-09-18，q4_0 产物）：enc_raw max|Δ|=2.05（参考幅值 ±2477，
-  相对 ~0.1%）r=0.999988；lm_hidden 1.4e-2；residual_hidden 6.1e-2；
-  base/res_kv 0.10/0.13；缝 mu 3.3e-2 r=0.99992。全门槛通过。
+  用 assets/mock/prefill.npz 的原仓真实录制输入（VoxCPM1.5：T=141，真实文本
+  token + 真实音频 latent）对拍 q4_0 产物 vs fp16 输入模型（同代码同精度，隔离
+  纯量化噪声），比较八个中间量 + 双 KV + prefill→单步缝合。
+  VoxCPM-0.5B 历史记录（2026-09-18，q4_0 产物）：enc_raw max|Δ|=2.05（参考幅值
+  ±2477，相对 ~0.1%）r=0.999988；lm_hidden 1.4e-2；residual_hidden 6.1e-2；
+  base/res_kv 0.10/0.13；缝 mu 3.3e-2 r=0.99992。全门槛通过。VoxCPM1.5 的超差
+  记录见 docs/quantization-qa.md §6.1。
 
 压力测试轨（mock 腿 6，信息级）：复刻 tools.verify 腿 6 的 mock 协议
   （randn text_ids + randn prompt latent，vs 原仓库 fp32 参考）。已知结论：
@@ -38,10 +39,10 @@ embed_tokens 块级专项（--fp16）：Q8_0 反量化 vs fp16 输入逐行对�
 
 用法（在 model-export 的 .venv 下）:
     python ../quantization/validate_prefill_q4_0.py \
-        --gguf ../models/voxcpm-0.5b-unified-q4_0.gguf
+        --gguf ../models/voxcpm1.5-0.5b-distill-unified-q4_0.gguf
     # fp16 舍入基线（主验收轨自对照，应全零）：
     python ../quantization/validate_prefill_q4_0.py \
-        --gguf ../models/voxcpm-0.5b-unified-fp16.gguf
+        --gguf ../models/voxcpm1.5-0.5b-distill-unified-fp16.gguf
 """
 from __future__ import annotations
 
@@ -57,7 +58,8 @@ sys.path.insert(0, str(MODEL_EXPORT_DIR))
 
 import numpy as np
 import torch
-from feat import FeatureEncoderStep
+from dit import DitConfig
+from feat import EncConfig, FeatureEncoderStep
 from gguf import GGUFReader
 from gguf.quants import dequantize
 from lm import BaseLMStep, LmConfig, PromptPrefill, ResidualLMStep, build_prefill_inputs
@@ -71,24 +73,28 @@ BASE_PREFIXES = ("base_lm.", "fsq_layer.", "stop_proj.", "stop_head.")   # ③ +
 RES_PREFIXES = ("residual_lm.", "lm_to_dit_proj.", "res_to_dit_proj.")   # ④
 ENC_PREFIXES = ("feat_encoder.", "enc_to_lm_proj.")                      # ⑤
 
-NUM_BASE, NUM_RES, NUM_ENC = 225, 59, 42  # base 含 ⑤' embed_tokens（224 + 1）
-NUM_EXPECTED = NUM_BASE + NUM_RES + NUM_ENC  # 326
+NUM_BASE, NUM_RES, NUM_ENC = 225, 77, 78  # base 含 ⑤' embed_tokens（224 + 1）；1.5：residual 8 层、feat 8 层
+NUM_EXPECTED = NUM_BASE + NUM_RES + NUM_ENC  # 380
 
+PATCH_SIZE = DitConfig().patch_size  # VoxCPM1.5 patch_size（压力轨 mock 的 latent patch 维）
 FSQ_GRID = 1.0 / 9.0   # 0.1111，格点翻转判定阈值的一半为 1/18
 FSQ_HALF = FSQ_GRID / 2.0
 
-# 全文件类型直方图（468 张量）：13 audio_vae 普通卷积核 Q4_0 + 258 Q8_0
-# （= ③④⑤ 旧 244 + base_lm.embed_tokens 1 + 阶段⑧ audio_vae 转置卷积 4 +
-#  阶段⑨ dit SwiGLU MLP layers1..3 共 9）+ 197 F16（dit 其余 2D 42 +
-# audio_vae 74 + 1D 透传 81）。阶段⑩ 实测 embed_tokens Q4_K 未过主验收轨，
-# 在役维持 Q8_0（= 阶段⑨ 口径）。
-EXPECT_FULL_HISTOGRAM = {"Q4_0": 13, "Q8_0": 258, "F16": 197}
-# 326 张量子树：Q8_0 245 = base 组 171（base_lm 168 + embed_tokens 1 + fsq 2）
-#   + residual 组 44（residual_lm 42 + dit_proj 2）+ feat 组 30；
-#   F16 81 = base 组 54（norm 49 + fsq bias 2 + stop 3）+ residual 组 15 + feat 组 12
-EXPECT_SUBTREE_HISTOGRAM = {"Q8_0": 245, "F16": 81}
+# 结构常量（VoxCPM1.5，与 tools/export_gguf.EXPECTED_TOTAL 一致；蒸馏版 dit.cfg_mlp +4 全为 F16）。
+# 由 quantize.cpp 规则逐张量推算并经 --dry-run 证实：
+#   Q4_0 16 = audio_vae 普通卷积（model.1 + 5 块 × 3 个 k=1 卷积）
+#   Q8_0 313 = prefill 子树 287 + audio_vae 转置卷积 5（model.2～6）+ dit SwiGLU layers 1..7 共 21
+#   F16 250 = prefill 子树 93 + audio_vae 91（depthwise 16 + bias/alpha 75）+ dit 其余 66
+EXPECT_TOTAL = 579
+N_Q4_0, N_Q8_0, N_F16 = 16, 313, 250
+N_SUB_Q8_0, N_SUB_F16 = 287, 93
+EXPECT_FULL_HISTOGRAM = {"Q4_0": N_Q4_0, "Q8_0": N_Q8_0, "F16": N_F16}
+# 380 张量子树：Q8_0 287 = base 组 171（base_lm 168 + embed_tokens 1 + fsq 2）
+#   + residual 组 58（residual_lm 56 + dit_proj 2）+ feat 组 58（layers 56 + in_proj/enc_to_lm_proj 2）；
+#   F16 93 = base 组 54（norm 49 + fsq bias 2 + stop 3）+ residual 组 19 + feat 组 20
+EXPECT_SUBTREE_HISTOGRAM = {"Q8_0": N_SUB_Q8_0, "F16": N_SUB_F16}
 
-# CFG 蒸馏版 DiT 带 cfg_mlp 4 张量（F16 透传，全文件 468 → 472）；半套（1–3 张量）
+# CFG 蒸馏版 DiT 带 cfg_mlp 4 张量（F16 透传，全文件 579 → 583）；半套（1–3 张量）
 # 是导出/量化事故，与推理侧 unified-cfm 的 use_distill ⟺ cfg_mlp 4 键校验同构
 DISTILL_NAME_PREFIX = "dit.cfg_mlp."
 
@@ -99,13 +105,13 @@ def count_distill_extra(names) -> int:
     assert n in (0, 4), f"dit.cfg_mlp.* 仅 {n}/4 张量，半套是导出/量化事故"
     return n
 
-# 阶段⑩ 实验（--embed-q4-k，未过主验收轨仅存档）：embed_tokens → Q4_K，
+# 阶段⑩ 实验（--embed-q4-k，VoxCPM-0.5B 未过主验收轨仅存档）：embed_tokens → Q4_K，
 # 其余同在役口径。
-EXPECT_FULL_HISTOGRAM_EMBED_Q4K = {"Q4_0": 13, "Q4_K": 1, "Q8_0": 257, "F16": 197}
-EXPECT_SUBTREE_HISTOGRAM_EMBED_Q4K = {"Q4_K": 1, "Q8_0": 244, "F16": 81}
+EXPECT_FULL_HISTOGRAM_EMBED_Q4K = {"Q4_0": N_Q4_0, "Q4_K": 1, "Q8_0": N_Q8_0 - 1, "F16": N_F16}
+EXPECT_SUBTREE_HISTOGRAM_EMBED_Q4K = {"Q4_K": 1, "Q8_0": N_SUB_Q8_0 - 1, "F16": N_SUB_F16}
 
 # 阶段⑥ q?k_mlp 策略族（base_lm + residual_lm 的 MLP → Q4_K/Q5_K/Q6_K）：
-# MLP 张量自 Q8_0 移出（无层保护 90 张量，--mlp-q8-layers 保护 6 张量/层组）；
+# MLP 张量自 Q8_0 移出（无层保护 96 张量，--mlp-q8-layers 保护 6 张量/层组）；
 # attn q/k/v/o_proj、embed_tokens、fsq/stop 不变（embed 冻结在阶段⑥ Q8_0
 # 口径）；feat MLP 实验未过 ⑤ 验收回退 Q8_0。K 张量数参数化 + 名称结构
 # 断言双重核对。
@@ -120,10 +126,45 @@ def mlp_k_type_in(full_stats: dict[str, int]) -> str | None:
     return next((k for k in Q4K_MLP_K_TYPES if full_stats.get(k, 0) > 1), None)
 
 
+def checked_f16_groups(reader: GGUFReader) -> set[str]:
+    """只认可显式声明的实验。按模型结构逐张量核对，不能由候选直方图反推策略。"""
+    field = reader.fields.get("quantize.keep_f16")
+    if field is None:
+        return set()
+    names = field.contents().split(",")
+    groups = set(names)
+    projections = ("self_attn.q", "self_attn.k", "self_attn.v", "self_attn.o", "mlp.gate", "mlp.up", "mlp.down")
+    matrices = {
+        "dit": {f"dit.decoder.layers.{i}.{p}_proj.weight" for i in range(1, 8) for p in projections[4:]},
+        "fsq": {"fsq_layer.in_proj.weight", "fsq_layer.out_proj.weight"},
+        "enc-proj": {"enc_to_lm_proj.weight"},
+        **{f"base-{i}": {f"base_lm.layers.{i}.{p}_proj.weight" for p in projections} for i in range(24)},
+    }
+    if len(names) != len(groups) or groups - matrices.keys():
+        raise ValueError(f"无效的 quantize.keep_f16: {names}")
+    types = {t.name: t.tensor_type.name for t in reader.tensors}
+    for group, weights in matrices.items():
+        expected = "F16" if group in groups else "Q8_0"
+        for key in weights:
+            if types.get(key) != expected:
+                raise ValueError(f"{key} 应为 {expected}，实得 {types.get(key)}")
+    if "dit" in groups and any(v != "F16" for k, v in types.items() if k.startswith("dit.")):
+        raise ValueError("DiT 全 F16 实验中仍存在其他精度")
+    print(f"[QA] quantize.keep_f16={field.contents()}")
+    return groups
+
+
 def expected_histograms(
-    full_stats: dict[str, int], distill_extra: int = 0
+    full_stats: dict[str, int], distill_extra: int = 0, groups: set[str] | None = None
 ) -> tuple[dict[str, int], dict[str, int]]:
-    f16 = 197 + distill_extra
+    f16 = N_F16 + distill_extra
+    if groups:
+        sub = 2 * ("fsq" in groups) + ("enc-proj" in groups) + 7 * sum(g.startswith("base-") for g in groups)
+        total = sub + 21 * ("dit" in groups)
+        return (
+            {"Q4_0": N_Q4_0, "Q8_0": N_Q8_0 - total, "F16": f16 + total},
+            {"Q8_0": N_SUB_Q8_0 - sub, "F16": N_SUB_F16 + sub},
+        )
     if full_stats.get("Q4_K") == 1 and mlp_k_type_in(full_stats) is None:
         return {**EXPECT_FULL_HISTOGRAM_EMBED_Q4K, "F16": f16}, EXPECT_SUBTREE_HISTOGRAM_EMBED_Q4K
     k_type = mlp_k_type_in(full_stats)
@@ -131,8 +172,8 @@ def expected_histograms(
         return {**EXPECT_FULL_HISTOGRAM, "F16": f16}, EXPECT_SUBTREE_HISTOGRAM
     n = full_stats[k_type]
     return (
-        {"Q4_0": 13, k_type: n, "Q8_0": 258 - n, "F16": f16},
-        {k_type: n, "Q8_0": 245 - n, "F16": 81},
+        {"Q4_0": N_Q4_0, k_type: n, "Q8_0": N_Q8_0 - n, "F16": f16},
+        {k_type: n, "Q8_0": N_SUB_Q8_0 - n, "F16": N_SUB_F16},
     )
 
 CASES = [(0, 17, 7), (1, 6, 0)]        # tools.verify 腿 6 协议，seed 生成顺序逐行一致
@@ -150,12 +191,14 @@ EXT_CASES = [(2, 33, 15), (3, 9, 0)]   # --extend：长序列统计误差随 T �
 # （FIXTURE_SEED=20260920）参考幅值，等值换算：钉定夹具上验收水平与旧绝对
 # 门槛严格一致（逐项占用不变），仅消除未来夹具幅值平移的耦合。
 # 依据与换算表：docs/quantization-qa.md §6.1。
+#
+# VoxCPM1.5 沿用原相对门槛。两项已知超差与复现记录见 docs/precision-voxcpm15-20261220.md#5-原量化版超差复验。
 REAL_GATES = {
     "feat_embed": (4.9e-3, 0.9999),        # 1.0e-2 ÷ 2.042
     "combined_embed": (4.9e-3, 0.9999),
     "enc_outputs_raw": (1.54e-2, 0.9998),  # 3.0    ÷ 194.7（≈1.5%）
     "enc_outputs": (1.54e-2, 0.9998),
-    "lm_hidden": (1.91e-2, 0.999),         # 3.0e-2 ÷ 1.570（2026-09-20 重校准水平，§6.1）
+    "lm_hidden": (1.91e-2, 0.999),
     "residual_inputs": (1.54e-2, 0.9998),
     "residual_outputs": (6.4e-3, 0.9998),  # 3.0e-1 ÷ 46.98
     "residual_hidden": (3.7e-3, 0.9998),   # 8.0e-2 ÷ 21.39
@@ -163,7 +206,7 @@ REAL_GATES = {
 REAL_KV_GATES = {"base_kv": 1.05e-2, "res_kv": 1.6e-2}  # 0.15÷14.2、0.2÷12.5
 REAL_SEAM_GATES = {
     "seam_raw": (1.37e-2, 0.998),          # 5.0e-2 ÷ 3.651
-    "seam_fsq": (2.05e-2, 0.998),          # 4.0e-2 ÷ 1.947
+    "seam_fsq": (2.05e-2, 0.998),
     "seam_stop": (2.54e-2, 0.998),         # 1.5e-1 ÷ 5.899
     "seam_res": (1.17e-2, 0.998),          # 6.0e-2 ÷ 5.109
     "seam_mu": (1.02e-2, 0.998),           # 5.0e-2 ÷ 4.921
@@ -194,28 +237,28 @@ def load_prefill_state_dict(
     return sd, full_stats, subtree_stats, reader
 
 
+def read_config(reader: GGUFReader, section: str, config_type):
+    """导出器会写出全部配置字段。缺键或损坏时禁止混用类默认值。"""
+    values = {}
+    for name in config_type.model_fields:
+        key = f"voxcpm_{section}_config_{name}"
+        if key not in reader.fields:
+            raise ValueError(f"GGUF 缺少配置 {key}")
+        values[name] = reader.fields[key].contents()
+    return config_type.model_validate(values)
+
+
 def lm_config_from_gguf(reader: GGUFReader) -> LmConfig:
-    """从 GGUF KV 元数据构建 LmConfig（缺失字段回退默认值），不硬编码。"""
-
-    def kv(key: str, default: int) -> int:
-        field = reader.fields.get(f"voxcpm_lm_config_{key}")
-        if field is None:
-            return default
-        try:
-            return int(field.contents())
-        except Exception:  # noqa: BLE001 —— 字段解析失败回退默认值
-            return default
-
-    return LmConfig(
-        vocab_size=kv("vocab_size", 73448),
-        audio_start_token=kv("audio_start_token", 101),
-        scale_emb=kv("scale_emb", 12),
-        use_mup=bool(kv("use_mup", 0)),
-        max_length=kv("max_length", 4096),
-    )
+    return read_config(reader, "lm", LmConfig)
 
 
-def build_prefill(sd: dict[str, torch.Tensor], config: LmConfig, device: str) -> PromptPrefill:
+def enc_config_from_gguf(reader: GGUFReader) -> EncConfig:
+    return read_config(reader, "enc", EncConfig)
+
+
+def build_prefill(
+    sd: dict[str, torch.Tensor], config: LmConfig, device: str, enc_config: EncConfig | None = None
+) -> PromptPrefill:
     """按前缀分三组注入 BaseLMStep / ResidualLMStep / FeatureEncoderStep 并装配。"""
     base_sd = {k: v for k, v in sd.items() if k.startswith(BASE_PREFIXES)}
     res_sd = {k: v for k, v in sd.items() if k.startswith(RES_PREFIXES)}
@@ -224,11 +267,11 @@ def build_prefill(sd: dict[str, torch.Tensor], config: LmConfig, device: str) ->
     assert len(res_sd) == NUM_RES, f"residual 组预期 {NUM_RES}，实得 {len(res_sd)}"
     assert len(enc_sd) == NUM_ENC, f"feat 组预期 {NUM_ENC}，实得 {len(enc_sd)}"
 
-    base = BaseLMStep(LmConfig(vocab_size=config.vocab_size, max_length=config.max_length))
+    base = BaseLMStep(config)
     base.load_state_dict(base_sd, strict=True)
     residual = ResidualLMStep(config)
     residual.load_state_dict(res_sd, strict=True)
-    feat = FeatureEncoderStep()
+    feat = FeatureEncoderStep(enc_config or EncConfig())
     feat.load_state_dict(enc_sd, strict=True)
     mine = PromptPrefill(base=base, residual=residual, feat=feat, config=config)
     return mine.to(device=device, dtype=torch.float32).eval()
@@ -310,6 +353,7 @@ def real_input_track(
     fp16_path: Path,
     mock_path: Path,
     config: LmConfig,
+    enc_config: EncConfig,
     device: str,
     report_only: bool = False,
 ) -> None:
@@ -318,12 +362,12 @@ def real_input_track(
     report_only=True 时为诊断口径：逐项打印 OK/FAIL 但不硬断言（结构断言
     与 fp16 基线自对照不受影响），用于策略横向对比时看全部门槛画像。
     """
-    if not fp16_path.exists():
-        print(f"\n[PRE-Q] !! 主验收轨跳过：找不到 fp16 对照 {fp16_path}（--fp16）")
-        return
     print("\n[PRE-Q] ===== 主验收轨：真实录制输入（vs fp16 输入模型，同代码隔离量化噪声） =====")
-    ref_sd, _, _, _ = load_prefill_state_dict(str(fp16_path))
-    ref_model = build_prefill(ref_sd, config, device)
+    ref_sd, _, _, ref_reader = load_prefill_state_dict(str(fp16_path))
+    if lm_config_from_gguf(ref_reader) != config or enc_config_from_gguf(ref_reader) != enc_config:
+        raise ValueError("候选与 FP16 的 LM 或 FeatEncoder 配置不一致")
+    ref_model = build_prefill(ref_sd, config, device, enc_config)
+    del ref_sd, ref_reader
     ref_model.setup_caches(batch_size=1, device=device)
 
     data = np.load(mock_path)
@@ -334,13 +378,25 @@ def real_input_track(
         "feat_mask": torch.from_numpy(data["feat_mask"]).float().unsqueeze(0).to(device),
     }
     t = int(kw["text_token"].shape[1])
+    if kw["feat"].shape != (1, t, PATCH_SIZE, enc_config.in_dim):
+        raise ValueError(f"{mock_path}: feat 形状与 GGUF 配置不符")
     print(f"[PRE-Q] 输入 {mock_path.name}: T={t} text_length={int(kw['text_mask'].sum())} "
           f"audio_length={int(kw['feat_mask'].sum())}")
 
-    r_q = mine.forward(**kw)
-    r_f = ref_model.forward(**kw)
+    # out_proj 的输入是离散后的潜变量，输出投影的 1024 个通道已不在格点上。
+    cells = []
+
+    def capture_cells(_module, inputs):
+        z = inputs[0]
+        cells.append(z.reshape(-1, z.shape[-1])[-1].detach().clone())
+
+    with mine.base.fsq_layer.out_proj.register_forward_pre_hook(capture_cells), \
+            ref_model.base.fsq_layer.out_proj.register_forward_pre_hook(capture_cells):
+        r_q = mine.forward(**kw)
+        r_f = ref_model.forward(**kw)
 
     print(f"[PRE-Q]   {'输出':<18s}{'max|Δ|':>10s} {'参考幅值':>10s} {'相对':>9s} {'Pearson':>9s}  门槛(rel,r)")
+    failures = []
     for name, gate in REAL_GATES.items():
         a, b = getattr(r_q, name), getattr(r_f, name)
         d = float((a - b).abs().max())
@@ -350,10 +406,9 @@ def real_input_track(
         ok = rel <= gate[0] and p >= gate[1] and d <= REAL_CATASTROPHIC_REL * amp
         flag = "OK" if ok else "FAIL"
         print(f"[PRE-Q]   {name:<18s}{d:10.3e} {amp:10.3e} {rel:9.2e} {p:9.5f}  "
-              f"({gate[0]:.1e},{gate[1]:.4f}) {flag}")
-        if not report_only:
-            assert ok, (f"主验收轨 {name} 超门槛: max|Δ|={d:.3e}（相对 {rel:.3e}，"
-                        f"≤{gate[0]:.1e}）r={p:.5f} (≥{gate[1]})")
+              f"({gate[0]:.2e},{gate[1]:.4f}) {flag}")
+        if not ok:
+            failures.append(name)
 
     kv_pairs = (
         ("base_kv", mine.base.base_lm.kv_cache.kv_cache, ref_model.base.base_lm.kv_cache.kv_cache),
@@ -365,10 +420,10 @@ def real_input_track(
         rel = d / max(amp, 1e-30)
         gate = REAL_KV_GATES[name]
         ok = rel <= gate and d <= REAL_CATASTROPHIC_REL * amp
-        print(f"[PRE-Q]   {name:<18s}{d:10.3e} {amp:10.3e} {rel:9.2e} {'—':>9s}  ({gate:.1e},—) "
+        print(f"[PRE-Q]   {name:<18s}{d:10.3e} {amp:10.3e} {rel:9.2e} {'—':>9s}  ({gate:.2e},—) "
               f"{'OK' if ok else 'FAIL'}")
-        if not report_only:
-            assert ok, f"主验收轨 {name} 超门槛: max|Δ|={d:.3e}（相对 {rel:.3e}，≤{gate:.1e}）"
+        if not ok:
+            failures.append(name)
 
     # prefill→单步缝合（decode 实际起点，mine 口径自对照）
     gen = torch.Generator().manual_seed(1234)
@@ -376,8 +431,13 @@ def real_input_track(
     pos_q = mine.base.base_lm.kv_cache.step()
     pos_f = ref_model.base.base_lm.kv_cache.step()
     assert pos_q == pos_f == t, f"接缝位置不一致 {pos_q}/{pos_f}/{t}"
-    o_q = mine.base.forward_step(curr_embed, torch.tensor([pos_q]))
-    o_f = ref_model.base.forward_step(curr_embed, torch.tensor([pos_f]))
+    with mine.base.fsq_layer.out_proj.register_forward_pre_hook(capture_cells), \
+            ref_model.base.fsq_layer.out_proj.register_forward_pre_hook(capture_cells):
+        o_q = mine.base.forward_step(curr_embed, torch.tensor([pos_q]))
+        o_f = ref_model.base.forward_step(curr_embed, torch.tensor([pos_f]))
+    last_q, last_f, step_q, step_f = cells
+    print(f"[PRE-Q]   FSQ 潜变量格点翻转: 末位 {int((last_q != last_f).sum())}/{last_f.numel()} "
+          f"首步 {int((step_q != step_f).sum())}/{step_f.numel()}")
     r_q2 = mine.residual.forward_step(
         o_q["fsq_hidden"], curr_embed, torch.tensor([mine.residual.residual_lm.kv_cache.step()])
     )
@@ -385,7 +445,7 @@ def real_input_track(
         o_f["fsq_hidden"], curr_embed, torch.tensor([ref_model.residual.residual_lm.kv_cache.step()])
     )
     sq_f, sq_n = grid_flips(o_q["fsq_hidden"], o_f["fsq_hidden"])
-    print(f"[PRE-Q]   缝合单步（pos={t}）: fsq 格点翻转 {sq_f}/{sq_n}")
+    print(f"[PRE-Q]   缝合单步（pos={t}）: FSQ 输出投影后差值超过半格 {sq_f}/{sq_n}")
     for name, a, b in (
         ("seam_raw", o_q["raw_hidden"], o_f["raw_hidden"]),
         ("seam_fsq", o_q["fsq_hidden"], o_f["fsq_hidden"]),
@@ -401,12 +461,13 @@ def real_input_track(
         ok = rel <= gate[0] and p >= gate[1] and d <= REAL_CATASTROPHIC_REL * amp
         flag = "OK" if ok else "FAIL"
         print(f"[PRE-Q]   {name:<18s}{d:10.3e} {amp:10.3e} "
-              f"{rel:9.2e} {p:9.5f}  ({gate[0]:.1e},{gate[1]:.4f}) {flag}")
-        if not report_only:
-            assert ok, (f"主验收轨 {name} 超门槛: max|Δ|={d:.3e}（相对 {rel:.3e}，"
-                        f"≤{gate[0]:.1e}）r={p:.5f} (≥{gate[1]})")
+              f"{rel:9.2e} {p:9.5f}  ({gate[0]:.2e},{gate[1]:.4f}) {flag}")
+        if not ok:
+            failures.append(name)
     if report_only:
         print("[PRE-Q] [report-only] 主验收轨画像输出完毕（不作为验收结论）")
+    elif failures:
+        raise SystemExit(f"主验收轨超门槛：{', '.join(failures)}")
     else:
         print("[PRE-Q] 主验收轨全部门槛通过 ✔")
 
@@ -471,11 +532,11 @@ def mock_stress_track(mine: PromptPrefill, device: str, extend: bool) -> None:
         gen = torch.Generator().manual_seed(seed)
         text_ids = torch.randint(0, 73448, (n_text,), generator=gen)
         if n_audio > 0:
-            feat_all = torch.randn(1, n_text + 1 + n_audio, 2, 64, generator=gen)
+            feat_all = torch.randn(1, n_text + 1 + n_audio, PATCH_SIZE, 64, generator=gen)
             feat_all[:, : n_text + 1] = 0
             prompt_feat = feat_all[0, n_text + 1:]
         else:
-            prompt_feat = torch.zeros(0, 2, 64)
+            prompt_feat = torch.zeros(0, PATCH_SIZE, 64)
         inputs = build_prefill_inputs(text_ids.tolist(), prompt_feat, device=device)
         kw = {k: inputs[k] for k in ("text_token", "text_mask", "feat", "feat_mask")}
 
@@ -590,7 +651,7 @@ def main() -> None:
     ap.add_argument("--device", default="cpu")
     ap.add_argument(
         "--fp16",
-        default=str(Path(__file__).resolve().parent.parent / "models" / "voxcpm-0.5b-unified-fp16.gguf"),
+        default=str(Path(__file__).resolve().parent.parent / "models" / "voxcpm1.5-0.5b-distill-unified-fp16.gguf"),
         help="主验收轨 fp16 对照模型 + embed_tokens 块级对照的输入 GGUF",
     )
     ap.add_argument(
@@ -605,6 +666,11 @@ def main() -> None:
     )
     args = ap.parse_args()
     device = args.device
+    fp16_path = Path(args.fp16)
+    mock_path = Path(args.mock)
+    for path in (fp16_path, mock_path):
+        if not path.is_file():
+            ap.error(f"主验收轨缺少文件 {path}")
 
     # ---- 加载与结构断言 ----
     print(f"[PRE-Q] 加载并反量化 {args.gguf} …")
@@ -612,19 +678,18 @@ def main() -> None:
     n_tensors = sum(full_stats.values())
     print(f"[PRE-Q] GGUF {n_tensors} 张量: {dict(sorted(full_stats.items()))}")
     distill_extra = count_distill_extra(t.name for t in reader.tensors)
-    expect_total = 468 + distill_extra
+    expect_total = EXPECT_TOTAL + distill_extra
     assert n_tensors == expect_total, (
-        f"预期 {expect_total} 张量（官方 468 + 蒸馏 cfg_mlp {distill_extra}），实得 {n_tensors}"
+        f"预期 {expect_total} 张量（官方 {EXPECT_TOTAL} + 蒸馏 cfg_mlp {distill_extra}），实得 {n_tensors}"
     )
     print(f"[PRE-Q] Prefill 子树 {len(sd)} 张量: {dict(sorted(subtree_stats.items()))}")
     assert len(sd) == NUM_EXPECTED, f"预期 {NUM_EXPECTED} 个 Prefill 子树张量，实得 {len(sd)}"
 
     quantized = any(k in subtree_stats for k in ("Q4_0", "Q8_0") + Q4K_MLP_K_TYPES)
     if quantized:
-        # 量化产物：严格核对类型直方图（embed_tokens 阶段⑩ 起 q4_0 在役产物
-        # 定 Q4_K；阶段⑥ q?k_mlp 实验族为 MLP K 量化 + embed_tokens 维持
-        # Q8_0 的冻结口径），防止 choose_target_type 分支放错位置而静默通过
-        expect_full, expect_subtree = expected_histograms(full_stats, distill_extra)
+        # 核对类型直方图，区分当前 Q8_0 词嵌入与历史 K 量化实验。
+        groups = checked_f16_groups(reader)
+        expect_full, expect_subtree = expected_histograms(full_stats, distill_extra, groups)
         assert full_stats == expect_full, (
             f"全文件类型直方图 {full_stats} ≠ 预期 {expect_full}"
         )
@@ -650,8 +715,8 @@ def main() -> None:
             embed_expect = "Q8_0"
         for name, expect in (
             ("base_lm.embed_tokens.weight", embed_expect),
-            ("fsq_layer.in_proj.weight", "Q8_0"),
-            ("base_lm.layers.0.self_attn.v_proj.weight", "Q8_0"),
+            ("fsq_layer.in_proj.weight", "F16" if "fsq" in groups else "Q8_0"),
+            ("base_lm.layers.0.self_attn.v_proj.weight", "F16" if "base-0" in groups else "Q8_0"),
         ):
             t = next(t for t in reader.tensors if t.name == name)
             assert t.tensor_type.name == expect, f"{name} 应为 {expect}，实得 {t.tensor_type.name}"
@@ -660,31 +725,27 @@ def main() -> None:
         assert subtree_stats == {"F16": NUM_EXPECTED}
         print("[PRE-Q] 未检出量化张量，按 fp16 舍入基线口径运行")
 
+    if reader.fields["voxcpm_dit_config_patch_size"].contents() != PATCH_SIZE:
+        raise ValueError(f"GGUF patch_size 与 VoxCPM1.5 不符，预期 {PATCH_SIZE}")
     config = lm_config_from_gguf(reader)
+    enc_config = enc_config_from_gguf(reader)
     print(
         f"[PRE-Q] LmConfig（GGUF KV）: vocab_size={config.vocab_size} "
         f"audio_start_token={config.audio_start_token} scale_emb={config.scale_emb} "
         f"use_mup={config.use_mup} max_length={config.max_length}"
     )
 
-    fp16_path = Path(args.fp16)
-    mock_path = Path(args.mock)
     if quantized:
-        if fp16_path.exists():
-            embed_tokens_block_check(args.gguf, str(fp16_path))
-        else:
-            print(f"[PRE-Q] 跳过 embed_tokens 块级专项（找不到 fp16 对照 {fp16_path}）")
+        embed_tokens_block_check(args.gguf, str(fp16_path))
 
     # ---- 构造 PromptPrefill 并注入反量化权重 ----
     print(f"[PRE-Q] 构造 PromptPrefill 并注入反量化权重（device={device}）…")
-    mine = build_prefill(sd, config, device)
+    mine = build_prefill(sd, config, device, enc_config)
+    del sd, reader
     mine.setup_caches(batch_size=1, device=device)
 
     # ---- 主验收轨：真实录制输入（需 fp16 对照；mock 输入与权重无关无需重录） ----
-    if mock_path.exists():
-        real_input_track(mine, fp16_path, mock_path, config, device, report_only=args.report_only)
-    else:
-        print(f"\n[PRE-Q] !! 主验收轨跳过：找不到真实录制输入 {mock_path}（--mock）")
+    real_input_track(mine, fp16_path, mock_path, config, enc_config, device, report_only=args.report_only)
 
     # ---- 压力测试轨：mock 腿 6（信息级 + 结构硬断言） ----
     mock_stress_track(mine, device, args.extend)

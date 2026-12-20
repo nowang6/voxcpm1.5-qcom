@@ -26,6 +26,7 @@ void PrefillConfig::load_from_store(const VoxCPMWeightStore& s) {
     float f = 0.0f;
     bool b = false;
 
+    if (s.get_u32("voxcpm_dit_config_patch_size", u)) patch_size = static_cast<int>(u);
     if (s.get_u32("voxcpm_lm_config_vocab_size", u)) vocab_size = static_cast<int>(u);
     if (s.get_f32("voxcpm_lm_config_scale_emb", f)) scale_emb = f;
     if (s.get_bool("voxcpm_lm_config_use_mup", b)) use_mup = b;
@@ -42,6 +43,10 @@ bool PrefillModel::load_from_store(const std::shared_ptr<VoxCPMWeightStore>& sto
         return false;
     }
     config_.load_from_store(*store);
+    if (config_.patch_size != 2 && config_.patch_size != 4) {
+        std::fprintf(stderr, "[Prefill] GGUF 缺少或不支持 patch_size=%d\n", config_.patch_size);
+        return false;
+    }
 
     // 旧版 467 张量 GGUF 无此张量（也无 vocab_size 等 KV），给调用方清晰报错
     embed_tokens_w_ = store->get_tensor("base_lm.embed_tokens.weight");
@@ -95,7 +100,7 @@ PrefillOutputs PrefillModel::forward(VoxCPMContext& ctx, ggml_tensor* token_ids,
 
     VOXCPM_ASSERT(token_ids->type == GGML_TYPE_I32 && token_ids->ne[0] == T);
     VOXCPM_ASSERT(text_mask->ne[0] == T && feat_mask->ne[0] == T);
-    VOXCPM_ASSERT(feat->ne[0] == feat_.config().in_dim && feat->ne[1] == 2);
+    VOXCPM_ASSERT(feat->ne[0] == feat_.config().in_dim && feat->ne[1] == config_.patch_size);
     VOXCPM_ASSERT(T > 1 && T <= max_length && T <= prefill_max_len);
 
     PrefillOutputs out;

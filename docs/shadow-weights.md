@@ -3,6 +3,7 @@
 影子权重是推理时为特定计算阶段准备的矩阵副本。同一个 BaseLM 的 MLP 矩阵，磁盘上是 Q8_0，prefill 用重排后的 Q8_0，逐帧解码用重新量化的 Q4_0。三者可以同时存在，GGUF 文件保持不变。
 
 **判断实际精度要看模型、阶段和派生日志。** VoxCPM-0.5B 蒸馏模型的 LM 单步和 DiT 都传 `cpu_q4 + mlp`，只有 LM 单步会降到 Q4_0。
+VoxCPM1.5 蒸馏候选按同一保护规则保留 44 个 F16 矩阵，仅允许重排第 1～7 层已有的 21 个 Q8_0 矩阵。初验用 `off`，开启重排后须核对 `q8_copy=21` 和转精度计数全零。
 VoxCPM1.5 官方 DiT 不走蒸馏版的精度保护，同样的参数会把全部 MLP 降为 Q4_0。适配后先设 `VOXCPM_DIT_QC=off`，默认值见[待决策](migration-voxcpm1.5.md#5-待决策)。
 
 ## 在役配置与日志
@@ -13,7 +14,7 @@ VoxCPM1.5 官方 DiT 不走蒸馏版的精度保护，同样的参数会把全�
 unset VOXCPM_PREFILL_QC_LAYERS VOXCPM_LM_QC_LAYERS VOXCPM_DIT_QC_LAYERS
 export VOXCPM_PREFILL_QC=cpu_q8 VOXCPM_PREFILL_QC_SCOPE=all
 export VOXCPM_LM_QC=cpu_q4 VOXCPM_LM_QC_SCOPE=mlp
-export VOXCPM_DIT_QC=cpu_q4 VOXCPM_DIT_QC_SCOPE=mlp   # VoxCPM1.5 官方版改为 off
+export VOXCPM_DIT_QC=cpu_q4 VOXCPM_DIT_QC_SCOPE=mlp   # VoxCPM1.5 初验改为 off
 ```
 
 保存标准输出和标准错误，在日志中查找 `QC 影子派生`。下表按 VoxCPM-0.5B 在役文件 `voxcpm1-0.5b-distill-unified-q4_0.gguf` 和源码选取范围推算，假设没有层过滤且所有候选均派生成功。

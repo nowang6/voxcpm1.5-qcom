@@ -80,7 +80,7 @@ source .venv/bin/activate
 
 ```bash
 cd eval && source .venv/bin/activate
-export EVAL_LANG=hard_zh MODEL=voxcpm1.5-0.5b-unified-q4_0.gguf
+export EVAL_LANG=hard_zh MODEL=voxcpm1.5-0.5b-distill-unified-q4_0.gguf
 export DIT_QC=off DIT_QC_SCOPE=mlp DIT_QC_LAYERS= PREFILL_QC=cpu_q8 TIMESTEPS=10
 export RESULTS_ROOT="$PWD/results/${MODEL%.gguf}/${DIT_QC}-${DIT_QC_SCOPE}-${PREFILL_QC}-$(date +%Y%m%d-%H%M%S)"
 bash scripts/device_eval.sh push

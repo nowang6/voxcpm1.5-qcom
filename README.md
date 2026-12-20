@@ -4,7 +4,9 @@
 
 模型导出和量化在 Linux x86_64 主机上完成。端侧推理使用 C++ 和 ggml，目前支持 SM6650（Android）和 QCS8550（Ubuntu）。
 
-> **迁移状态**：文档已按 VoxCPM1.5 更新，代码仍按 VoxCPM-0.5B 实现；`cfg-distill/` 除外，其代码已按 VoxCPM1.5 迁移并在训练。下面的命令在完成[迁移说明](docs/migration-voxcpm1.5.md)第 3 节的改动并通过第 4 节的验收前无法运行。
+> **迁移状态（2026-12-20）**：`cfg-distill/`、`model-export/`、`quantization/` 已按 VoxCPM1.5 迁移——蒸馏产物 `models/voxcpm1.5-0.5b-distill-unified-{fp16,q4_0}.gguf`（583 张量）已导出并量化。L0 通过，L1 有 13/15 项通过，`lm_hidden` 和 `seam_fsq` 超差。主机 L2 已能运行，按原门槛未通过。见 [L1 超差分析](docs/precision-voxcpm15-20261220.md#5-原量化版超差复验)。合成、L4 和评测仍待[迁移](docs/migration-voxcpm1.5.md)，候选暂不可部署。
+
+另有两份[FP16 分组实验候选](docs/precision-voxcpm15-20261220.md)通过 L0、L1 全部 15 项和主机 L2。原默认产物保持不变，新候选尚待闭环和设备评测。
 
 ## 仓库结构
 
@@ -21,7 +23,7 @@
 
 ## 从模型导出到端侧合成
 
-以下示例使用 VoxCPM1.5 官方权重。VoxCPM1.5 的蒸馏 DiT 已训出首个权重但尚未接入下游，[蒸馏链路](cfg-distill/README.md)面向 VoxCPM1.5；导出示例使用官方权重。每一步都从仓库根目录执行。
+以下示例以 VoxCPM1.5 CFG 蒸馏版为部署目标（学生权重 `/data/models/voxcpm1.5-0.5b-distill/k12_single_v1/final/model.safetensors`，见[蒸馏链路](cfg-distill/README.md)）；官方权重只用于统一权重导出、对拍与夹具录制。每一步都从仓库根目录执行。
 
 ### 1. 导出模型和分词器
 
@@ -30,34 +32,38 @@
 ```bash
 cd model-export
 source .venv/bin/activate
-python -m tools.export_weights
-python -m tools.record_mock        # 首次导出或更换模型时重录 assets/mock/，旧录制只适用于 VoxCPM-0.5B
-python -m tools.verify
-python -m tools.export_gguf
+python -m tools.export_weights                 # 官方 → assets/weights/（617 张量，供 verify 对拍）
+python -m tools.record_mock                    # 首次导出或更换模型时重录 assets/mock/，旧录制只适用于 VoxCPM-0.5B
+python -m tools.verify                         # 六腿对拍，阈值 1e-6
+python -m tools.export_weights --dit-weights   # 蒸馏 DiT → assets/weights-distill/（621 张量）
+python -m tools.verify_distill
+python -m tools.export_gguf --weights-dir ../assets/weights-distill   # → models/voxcpm1.5-0.5b-distill-unified-fp16.gguf（583 张量）
+python -m tools.record_distill_dit --gguf ../models/voxcpm1.5-0.5b-distill-unified-fp16.gguf
 python -m tools.export_tokenizer_gguf --verify
 ```
 
 ### 2. 量化模型
 
-文件名中的 `q4_0` 表示[离线量化策略](quantization/README.md)。以 Q8_0 为主的 GGUF 在设备加载后按阶段派生[影子权重](docs/shadow-weights.md)，无需额外导出或传输副本。双 LM 在 prefill 使用 Q8_0，单步解码时将 MLP 转为 Q4_0。VoxCPM1.5 官方 DiT 的影子配置尚未确定，适配后先用 `VOXCPM_DIT_QC=off` 验收。
+文件名中的 `q4_0` 表示[离线量化策略](quantization/README.md)。以 Q8_0 为主的 GGUF 在设备加载后按阶段派生[影子权重](docs/shadow-weights.md)，无需额外导出或传输副本。双 LM 在 prefill 使用 Q8_0，单步解码时将 MLP 转为 Q4_0。VoxCPM1.5 蒸馏 DiT 离线为 21 个 Q8_0 SwiGLU 矩阵 + 其余 F16，端侧影子配置待 inference 迁移后确定。
 
 ```bash
 cd quantization
 cmake -B build -DCMAKE_BUILD_TYPE=Release -DGGML_OPENMP=OFF
 cmake --build build --target quantize -j"$(nproc)"
 ./build/quantize \
-  --input ../models/voxcpm1.5-0.5b-unified-fp16.gguf \
-  --output ../models/voxcpm1.5-0.5b-unified-q4_0.gguf \
+  --input ../models/voxcpm1.5-0.5b-distill-unified-fp16.gguf \
+  --output ../models/voxcpm1.5-0.5b-distill-unified-q4_0.gguf \
   --threads 8
 ```
 
 ### 3. 验收量化精度
 
-脚本自动匹配 FP16 基准模型，执行 L0 块级检查和 L1 精度验收。L1 以 `assets/mock/prefill.npz` 的结果为准。若已构建主机对拍工具，脚本还会运行 L2。x86 主机跳过影子派生，端侧配置需单独验证。VoxCPM1.5 的门槛须按新录制重新校准，规则见[门槛变更规则](docs/quantization-qa.md#65-门槛变更规则)。
+脚本自动匹配 FP16 基准模型，执行 L0 块级检查和 L1 精度验收。L1 以 `assets/mock/prefill.npz` 的结果为准。仅检查量化时用 `SKIP_L2=1`。L0 通过，L1 有 13/15 项通过，`lm_hidden` 和 `seam_fsq` 超差。主机 L2 已能运行，按原门槛未通过。见 [L1 超差分析](docs/precision-voxcpm15-20261220.md#5-原量化版超差复验)。严格模式会以非零退出，诊断模式会继续运行单步辅验。
 
 ```bash
 source model-export/.venv/bin/activate
-./quantization/run_qa.sh models/voxcpm1.5-0.5b-unified-q4_0.gguf
+SKIP_L2=1 ./quantization/run_qa.sh                 # 默认即 models/voxcpm1.5-0.5b-distill-unified-q4_0.gguf
+SKIP_L2=1 ./quantization/run_qa.sh models/voxcpm1.5-0.5b-distill-unified-q4_0.gguf --report-only
 ```
 
 ### 4. 部署并合成语音

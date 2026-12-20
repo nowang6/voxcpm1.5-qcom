@@ -1,10 +1,10 @@
 # VoxCPM1.5-QNN 架构与设计决策
 
 VoxCPM1.5 在 Linux x86_64 主机上导出、量化和验证，在高通 ARM64 设备上用三个 CPU 核合成语音。
-VoxCPM1.5 目前只有官方权重，DiT 按有条件、无条件两路计算 CFG。**CFG 蒸馏版 DiT** 只在 VoxCPM-0.5B 上部署过；[蒸馏](../cfg-distill/README.md)代码已迁移到 VoxCPM1.5，首个学生权重已训出，待评测与下游适配。
+VoxCPM1.5 官方 DiT 通过有条件、无条件两路计算 CFG。[蒸馏](../cfg-distill/README.md)学生 `k12_single_v1` 只算一路，已导出并量化，L0 通过，L1 与主机 L2 未通过，详见[实测记录](precision-voxcpm15-20261220.md#5-原量化版超差复验)。
 唯一合成入口 `tts-bin` 接收目标文本、参考音色特征和转写，输出 44.1 kHz PCM16 WAV。
 
-**代码仍按 VoxCPM-0.5B 实现。** 本文的层数、张量数和生成流程按 VoxCPM1.5 的配置与权重描述；标注"VoxCPM-0.5B"的表格、门槛和实测记录是旧模型的校准依据，替换前继续有效。两版差异和改动清单见[迁移说明](migration-voxcpm1.5.md)。
+**合成和评测仍待迁移。** 本文的层数、张量数和生成流程按 VoxCPM1.5 的配置与权重描述；标注"VoxCPM-0.5B"的表格、门槛和实测记录是旧模型的校准依据，替换前继续有效。两版差异和改动清单见[迁移说明](migration-voxcpm1.5.md)。
 
 - 修改模型或量化策略时，先核对[产物契约](#2-产物契约)和[验收范围](#5-验证与误差归因)。
 - 修改推理代码时，先看[生成流程](#3-一次合成如何执行)和[运行时约束](#6-推理运行时)。
@@ -15,7 +15,7 @@ VoxCPM1.5 目前只有官方权重，DiT 按有条件、无条件两路计算 CF
 
 ```text
 主机
-  官方权重（VoxCPM-0.5B 可替换为蒸馏 DiT）→ model-export → FP16 GGUF → quantization → 混合精度 GGUF
+  官方权重（可替换为同版本的蒸馏 DiT）→ model-export → FP16 GGUF → quantization → 混合精度 GGUF
   tokenizer.json → model-export → 分词器 GGUF
   参考音频 → 重采样 → AudioVAE encoder → zero_shot_prompt_feat.npz（原仓不降噪）
   原仓真实推理 → assets/mock/ → 量化验收与推理对拍
@@ -38,17 +38,18 @@ VoxCPM1.5 目前只有官方权重，DiT 按有条件、无条件两路计算 CF
 
 [权重导出器](../model-export/tools/export_weights.py)将各模块统一命名并保存为 FP32。
 [GGUF 导出器](../model-export/tools/export_gguf.py)合并 AudioVAE 的 weight_norm 参数（VoxCPM1.5 为 38 对，VoxCPM-0.5B 为 31 对），检查 FP16 数值有限性，写盘后逐字节读回校验。
-量化保持张量总数不变。VoxCPM1.5 的张量数由权重文件统计，量化后的类型分布和大小待验收后填入；VoxCPM-0.5B 两行取自[量化验收快照](../quantization/README.md)。
+量化保持张量总数不变。VoxCPM1.5 蒸馏版一行取自 2026-12-20 的导出与 `--dry-run` 实测（L0 通过，L1 与主机 L2 未过，见[量化验收快照](../quantization/README.md)）；VoxCPM-0.5B 两行取自历史快照。
 
 | 版本 | FP32 张量 | GGUF 张量 | Q4_0 / Q8_0 / F16 张量数 | 权重大小（FP16 → 量化） |
 |---|---:|---:|---:|---:|
-| VoxCPM1.5 官方版（目标） | 617 | 579 | 待验收 | 约 1611 MiB（张量数据） → 待验收 |
+| VoxCPM1.5 蒸馏版（k12_single_v1，部署目标） | 621 | 583 | 16 / 313 / 254 | 1615.00 → 890.95 MiB |
+| VoxCPM1.5 官方版 | 617 | 579 | 16 / 313 / 250（推算，未生成） | 约 1611 MiB → 约 887 MiB |
 | VoxCPM-0.5B 蒸馏版（旧在役） | 503 | 472 | 13 / 258 / 201 | 1299.46 → 715.74 MiB |
 | VoxCPM-0.5B 官方版 | 499 | 468 | 13 / 258 / 197 | 1295.46 → 711.73 MiB |
 
-VoxCPM1.5 的目标产物为 `models/voxcpm1.5-0.5b-unified-q4_0.gguf`，校验时使用同源的 `-fp16.gguf`。旧在役文件为 `models/voxcpm1-0.5b-distill-unified-q4_0.gguf`。
-VoxCPM-0.5B 蒸馏版替换 `dit.*` 并新增四个 `dit.cfg_mlp.*` 张量，另外 417 个张量与官方版相同。
-[DiT 加载器](../inference/src/unified-cfm.cpp)要求 `voxcpm_dit_config_use_distill` 为真时四个张量齐全，为假时全部缺省。VoxCPM1.5 该值为假。
+VoxCPM1.5 的目标产物为 `models/voxcpm1.5-0.5b-distill-unified-q4_0.gguf`，校验时使用同源的 `-fp16.gguf`。旧在役文件为 `models/voxcpm1-0.5b-distill-unified-q4_0.gguf`。
+两版蒸馏版都替换 `dit.*` 并新增四个 `dit.cfg_mlp.*` 张量，其余张量与各自官方版相同（VoxCPM1.5 官方版只导出 FP32 统一权重供 `tools.verify` 对拍，未生成 GGUF）。
+[DiT 加载器](../inference/src/unified-cfm.cpp)要求 `voxcpm_dit_config_use_distill` 为真时四个张量齐全，为假时全部缺省。VoxCPM1.5 蒸馏版该值为真，官方版为假。
 
 ### 2.2 模型布局
 
@@ -80,7 +81,7 @@ LongRoPE 的 cos/sin 表由运行时重建。下表为 VoxCPM1.5，BaseLM、FSQ 
 1. 将参考转写和目标文本拼接后分词，中文按单字拆分，不加 BOS，末尾追加 `audio_start`。目标文本单独计数，用于限制生成长度。
 2. 将文本段和参考音频段拼成长度为 `T` 的序列，用互补掩码选择词嵌入和 FeatEncoder 批量计算的音频嵌入。
 3. [PrefillModel](../inference/src/prefill.cpp) 复用 FeatEncoder、BaseLM 和 ResidualLM，一次因果前向写入两套 KV cache。文本位置保留 BaseLM 原始输出，音频位置将 FSQ 输出与音频嵌入相加，再送入 ResidualLM。
-4. 两路末位隐藏状态经投影拼接得到首帧 `mu`。参考音频最后一个 patch 提供首帧 `cond`。
+4. 两路末位隐藏状态分别投影后相加得到首帧 `mu`。参考音频最后一个 patch 提供首帧 `cond`。
 
 生成上限取目标 token 数 × 6 + 10、`--max-len` 和剩余 KV 容量的最小值。
 正数 `--max-frames` 可进一步截断。引擎在分配双 KV 前按前缀长度和生成上限收缩容量。当前只支持一次完整 prefill。
@@ -96,7 +97,7 @@ mu、cond、噪声 x0 → DiT → 当前 patch → 流式 AudioVAE → 变速 �
   当前 patch → 下一轮 cond
 ```
 
-1. **生成 patch**。[UnifiedCFM](../inference/src/unified-cfm.cpp)执行 10 步 Euler 求解。VoxCPM1.5 用官方版：有条件和无条件两个分支合成 batch 计算 CFG，每步为 2 × 9 行（1 个条件向量、4 个前缀位置、4 个带噪位置）。VoxCPM-0.5B 蒸馏版每步只算一路，`cfg_mlp` 将训练时的 `w` 编入时间条件，推理保持 `cfg_value = w = 2.0`、dt 嵌入输入为零。
+1. **生成 patch**。[UnifiedCFM](../inference/src/unified-cfm.cpp)执行 10 步 Euler 求解。VoxCPM1.5 官方版采用有条件和无条件两个分支合成 batch 计算 CFG，每步为 2 × 9 行（1 个条件向量、4 个前缀位置、4 个带噪位置）。VoxCPM1.5 蒸馏版每步只算一路 9 行，`cfg_mlp` 将训练时的 `w` 编入时间条件，推理保持 `cfg_value = w = 2.0`、dt 嵌入输入为零。
 2. **提交音频并判断停止**。当前 patch 先进入 VAE 队列。当 `i > min_len` 且上一轮 BaseLM 的 `stop_proj → SiLU → stop_head` 预测停止时，保留当前 patch，排空尾部队列并结束。
 3. **更新隐藏状态**。FeatEncoder 将当前 patch 编成 `curr_embed`。BaseLM 更新 KV 并预测下一次停止标志。FSQ 将隐藏维度从 1024 投影到 256，执行 `round(tanh(x) × 9) / 9`，再投影回 1024。
 4. **准备下一轮**。ResidualLM 接收 `FSQ 输出 + curr_embed`，与 BaseLM 一样写入位置 `T + i`。下一轮的 `mu` 投影已并入 ResidualLM 单步图。
@@ -119,13 +120,13 @@ mu、cond、噪声 x0 → DiT → 当前 patch → 流式 AudioVAE → 变速 �
 ggml 沿行宽分块，直接使用卷积核宽度常常无法对齐。量化器把三维卷积核折叠成二维，保持扁平元素顺序不变。
 运行时再按计算布局重排转置卷积权重。实验类型与完整优先级见[量化说明](../quantization/README.md)。
 
-表中的依据来自 VoxCPM-0.5B 的实验。VoxCPM1.5 的 DiT 和解码器层数、卷积核宽度都已变化，适配后先用同一规则导出候选，再按第 5 节验收并重新校准，不能直接沿用旧结论。
+表中的依据来自 VoxCPM-0.5B 的实验。VoxCPM1.5 的 DiT 和解码器层数、卷积核宽度都已变化。2026-12-20 已用同一规则量化 1.5 蒸馏候选（DiT 第 1～7 层 21 个 SwiGLU 矩阵 Q8_0，解码器 16 Q4_0 / 5 Q8_0），L0 通过；L0/L1 不覆盖 DiT 与 VAE 的数值，D4 在 1.5 上的结论须待 inference 迁移后用 L4 和蒸馏开环回放重新校准，不能直接沿用旧结论。
 
 ## 5. 验证与误差归因
 
 先固定实现和输入，再改变权重精度。导出阶段用 `python -m tools.verify` 对照原仓的五个模块和 prefill，
-VoxCPM-0.5B 蒸馏版另用 `python -m tools.verify_distill` 检查估计器单步和 10 步轨迹。两者均使用同权重、同输入、CPU FP32，阈值为 `1e-6`。
-VoxCPM1.5 适配后须先重录 `assets/mock/`，L1 和 L2 的门槛按[量化 QA](quantization-qa.md#65-门槛变更规则)重新校准。
+蒸馏版另用 `python -m tools.verify_distill` 检查估计器单步和 10 步轨迹。两者均使用同权重、同输入、CPU FP32，阈值为 `1e-6`。
+VoxCPM1.5 已重录 `assets/mock/`。如需修改 L1 和 L2 门槛，须按[量化 QA](quantization-qa.md#65-门槛变更规则)重新校准。
 
 | 层级 | 要回答的问题 | 工具与判据 |
 |---|---|---|
@@ -134,17 +135,17 @@ VoxCPM1.5 适配后须先重录 `assets/mock/`，L1 和 L2 的门槛按[量化 Q
 | L2 | C++ prefill 能否正确接入首步？ | [voxcpm-prefill-forward](../inference/tools/prefill_forward.cpp)比较中间量、FSQ 格点、双 KV 和首步输出，退出码 0 表示通过 |
 | L3 | 影子权重在目标 CPU 上有何收益？ | 同设备、绑核、输入和生成参数下做 A/B，核对实际派生记录，分别跑 L4 |
 | L4 | 实际配置能否完成闭环生成？ | `tts-bin --timesteps 10 --x0-dir …/captures` 固定录制噪声，要求 cond0 校验通过、首帧 mu 余弦相似度 ≥ 0.999、stop 正常触发 |
-| 蒸馏 DiT 专项（VoxCPM-0.5B） | 固定输入后，DiT 的误差集中在哪些帧？ | [voxcpm-dit-replay](../inference/tools/dit_replay.cpp) 逐帧对照同源 FP32 参考，记录误差分布。仅优化计算内核时，还须在同一设备验证优化前后的数值等价性 |
+| 蒸馏 DiT 专项 | 固定输入后，DiT 的误差集中在哪些帧？ | [voxcpm-dit-replay](../inference/tools/dit_replay.cpp) 逐帧对照同源 FP32 参考，记录误差分布。仅优化计算内核时，还须在同一设备验证优化前后的数值等价性 |
 
 **覆盖边界**。L0 检查全文件，L1 主验收和 L2 只执行 prefill 及其与单步的衔接。
 首帧 mu 是 DiT 的输入，无法单独证明 DiT 输出正确。改动 DiT 或 VAE 后还要检查 L4 的 latent、停止行为和音频。闭环误差会逐帧累积，整段波形相关性仅供参考。
 
 [录制工具](../model-export/tools/record_mock.py)使用固定种子 `20260920` 记录原仓推理。L2 和 L4 必须同步原始 `assets/mock/` 整包。
-现有录制来自 VoxCPM-0.5B，VoxCPM1.5 适配后沿用同一种子重录，并记录 torch 版本和帧数。
+当前夹具由 VoxCPM1.5 用 torch 2.15.0+cu132 录制，T=141，共 128 帧。
 
 - `manifest.json` 记录文本、超参数、来源和帧数。`prefill.npz` 提供输入及参考中间量，`lm_init.npz` 保存双 KV 和末位状态，`lm_steps.npz` 用于单步回放。
 - `captures/` 保存各帧的 mu、cond、x0、参考 latent 和解码窗口。`reference.wav` 提供波形参照。超过录制帧数后允许现场采样，录制范围内发生回退须检查缺帧。
-- `dit_distill.npz` 保存 VoxCPM-0.5B 蒸馏检查点的开环参考，VoxCPM1.5 没有对应文件。官方 L4 首帧 latent 的 0.996 门槛不适用于这份参考。QCS8550 和 SM6650 各自按[蒸馏 DiT 专项验收](quantization-qa.md#67-蒸馏-dit-专项验收)核对权重、回放结果和加速路径。
+- `dit_distill.npz` 保存 1.5 学生检查点的开环参考，含 128 帧。官方 L4 首帧 latent 的 0.996 门槛不适用于这份参考。QCS8550 和 SM6650 各自按[蒸馏 DiT 专项验收](quantization-qa.md#67-蒸馏-dit-专项验收)核对权重、回放结果和加速路径。
 
 门槛表、校准依据和实验记录见[量化 QA](quantization-qa.md)。禁止根据候选结果倒调门槛（D9、D10）。
 
@@ -187,6 +188,7 @@ GQA 由 `flash_attn_ext` 直接处理不同的查询头和 KV 头数量，禁止
 | Prefill | `VOXCPM_PREFILL_QC=cpu_q8` | 序列前向使用 Q8_0 副本，L2 工具默认关闭此项 |
 | LM 单步 | `VOXCPM_LM_QC=cpu_q4`，范围 `mlp` | 双 LM 的 MLP 使用 Q4_0 副本，与 prefill 分开选择 |
 | DiT（VoxCPM-0.5B 蒸馏版） | `VOXCPM_DIT_QC=cpu_q4`，范围 `mlp` | 兼容旧参数，保留 GGUF 精度，仅重排第 1～3 层已有的 9 个 Q8_0 SwiGLU 矩阵 |
+| DiT（VoxCPM1.5 蒸馏候选） | 先设 `off` | 保持 44 个 F16 矩阵，只允许重排第 1～7 层的 21 个 Q8_0 SwiGLU 矩阵，须独立复验 |
 | DiT（VoxCPM1.5 官方版） | 待定，适配后先 `off` | 精度保护只对蒸馏模型生效，`cpu_q4 + mlp` 会把 8 层的 24 个 MLP 矩阵降为 Q4_0，见[待决策](migration-voxcpm1.5.md#5-待决策) |
 
 [DiT](../inference/src/unified-cfm.cpp)预计算时间条件表和 F32 常量。VoxCPM-0.5B 蒸馏版单请求每步的序列由 1 个条件向量、2 个前缀位置和 2 个带噪位置组成，共 5 列。
@@ -222,7 +224,7 @@ GQA 由 `flash_attn_ext` 直接处理不同的查询头和 KV 头数量，禁止
 
 按[QCS8550 部署步骤](../inference/README.md#qcs8550-部署与合成)同步并通过 L4 后，在板端仓库的 `inference/` 目录运行。
 Android 使用 [SM6650 部署命令](../inference/README.md#sm6650-部署与合成)和 `taskset e0`。
-VoxCPM1.5 官方 DiT 的影子配置待定，示例先关闭 DiT 影子。VoxCPM-0.5B 蒸馏版改用 `VOXCPM_DIT_QC=cpu_q4 VOXCPM_DIT_QC_SCOPE=mlp`。
+VoxCPM1.5 的影子配置待设备验证，示例先关闭 DiT 影子。VoxCPM-0.5B 蒸馏版改用 `VOXCPM_DIT_QC=cpu_q4 VOXCPM_DIT_QC_SCOPE=mlp`。
 
 ```bash
 mkdir -p ../assets/out
@@ -230,7 +232,7 @@ VOXCPM_LM_QC="${VOXCPM_LM_QC:-cpu_q4}" VOXCPM_LM_QC_SCOPE="${VOXCPM_LM_QC_SCOPE:
 VOXCPM_DIT_QC="${VOXCPM_DIT_QC:-off}" VOXCPM_PREFILL_QC=cpu_q8 \
 OMP_NUM_THREADS=3 LD_LIBRARY_PATH="$PWD/build-qcs8550/ggml/src" \
   taskset -c 5-7 ./build-qcs8550/examples/tts-bin --backend cpu --threads 3 \
-  --model ../models/voxcpm1.5-0.5b-unified-q4_0.gguf \
+  --model ../models/voxcpm1.5-0.5b-distill-unified-q4_0.gguf \
   --tokenizer ../models/voxcpm-tokenizer.gguf \
   --prompt-feat ../assets/out/zero_shot_prompt_feat.npz --prompt-text "$(cat ../assets/zero_shot_prompt.txt)" \
   --text "你好，欢迎体验端侧语音合成。" --seed 42 \

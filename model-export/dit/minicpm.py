@@ -1,4 +1,4 @@
-"""MiniCPM Transformer 非因果前向子集，逻辑对齐 VoxCPM-0.5B minicpm4/model.py。
+"""MiniCPM Transformer 非因果前向子集，逻辑对齐 VoxCPM1.5 minicpm4/model.py。
 
 仅保留 DiT 前向所需：RMSNorm / LongRoPE(short_factor) / Attention(SDPA, enable_gqa)
 / MLP / DecoderLayer / Model 的 forward 全序列路径。
