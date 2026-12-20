@@ -3,6 +3,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <fstream>
 #include <memory>
 #include <vector>
 
@@ -15,7 +16,7 @@
 using namespace voxcpm;
 
 int main(int argc, char** argv) {
-    if (argc != 3) vio::die("用法: voxcpm-dit-replay <蒸馏 GGUF> <dit_distill.npz>");
+    if (argc != 3 && argc != 4) vio::die("用法: voxcpm-dit-replay <蒸馏 GGUF> <dit_distill.npz> [输出.f32]");
     if (std::getenv("VOXCPM_DIT_TRUNC_STEPS")) vio::die("开环对拍请取消 VOXCPM_DIT_TRUNC_STEPS");
     apply_tts_qc_defaults();
     VoxCPMBackend backend(3);
@@ -71,6 +72,12 @@ int main(int argc, char** argv) {
 
     std::vector<float> got(elements), ref(elements), z(elements), prefix(elements), scores;
     double sum = 0;
+    // 可选逐帧原始输出 [N, patch, C]，供同设备不同内核直接比较。
+    std::ofstream dump;
+    if (argc == 4) {
+        dump.open(argv[3], std::ios::binary);
+        if (!dump) vio::die("无法创建开环输出");
+    }
     std::puts("frame,latent_cos,max_abs");
     for (int64_t i = 0; i < frames; ++i) {
         // NPZ [N,C,T] 行主序转 ggml 的 C 连续布局。
@@ -90,8 +97,13 @@ int main(int argc, char** argv) {
         float diff = 0;
         for (size_t j = 0; j < got.size(); ++j) diff = std::max(diff, std::abs(got[j] - ref[j]));
         std::printf("%lld,%.9f,%.9g\n", static_cast<long long>(i), cos, diff);
+        if (argc == 4) dump.write(reinterpret_cast<const char*>(got.data()), elements * sizeof(float));
         scores.push_back(cos);
         sum += cos;
+    }
+    if (argc == 4) {
+        dump.close();
+        if (!dump) vio::die("写入开环输出失败");
     }
     auto worst = std::min_element(scores.begin(), scores.end());
     std::fprintf(stderr, "frames=%lld frame0=%.9f mean=%.9f min=%.9f worst_frame=%td\n", static_cast<long long>(frames),

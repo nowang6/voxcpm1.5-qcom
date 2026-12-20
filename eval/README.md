@@ -3,7 +3,7 @@
 对设备端（SM6650 / Snapdragon 6 Gen 4 等 Android 平板）`tts-bin` 生成的音频，按
 CV3-Eval 协议计算三项客观指标：
 
-> 代码、缓存的音色特征和历史基线均对应 VoxCPM-0.5B（16 kHz，`prompt_feat [T_a,2,64]`）。VoxCPM1.5 输出 44.1 kHz、`prompt_feat [T_a,4,64]`，`data/prompt_feats/` 须重新提取，评分工具的输入采样率须核对，见[迁移说明](../docs/migration-voxcpm1.5.md#34-eval)。
+> 代码、缓存的音色特征和历史基线均对应 VoxCPM-0.5B（16 kHz，`prompt_feat [T_a,2,64]`）。VoxCPM1.5 输出 44.1 kHz、`prompt_feat [T_a,4,64]`，`data/prompt_feats/` 须重新提取，评分工具的输入采样率须核对。
 
 
 | 指标            | 工具                                          | 说明                       |

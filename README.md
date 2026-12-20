@@ -4,9 +4,9 @@
 
 模型导出和量化在 Linux x86_64 主机上完成。端侧推理使用 C++ 和 ggml，目前支持 SM6650（Android）和 QCS8550（Ubuntu）。
 
-> **迁移状态（2026-12-20）**：`cfg-distill/`、`model-export/`、`quantization/` 已按 VoxCPM1.5 迁移——蒸馏产物 `models/voxcpm1.5-0.5b-distill-unified-{fp16,q4_0}.gguf`（583 张量）已导出并量化。L0 通过，L1 有 13/15 项通过，`lm_hidden` 和 `seam_fsq` 超差。主机 L2 已能运行，按原门槛未通过。见 [L1 超差分析](docs/precision-voxcpm15-20261220.md#5-原量化版超差复验)。合成、L4 和评测仍待[迁移](docs/migration-voxcpm1.5.md)，候选暂不可部署。
+> **迁移状态（2026-12-20）**：`cfg-distill/`、`model-export/`、`quantization/` 已按 VoxCPM1.5 迁移——蒸馏产物 `models/voxcpm1.5-0.5b-distill-unified-{fp16,q4_0}.gguf`（583 张量）已导出并量化。L0 通过，L1 有 13/15 项通过，`lm_hidden` 和 `seam_fsq` 超差。主机 L2 已能运行，按原门槛未通过。见 [量化验收快照](quantization/README.md#验收快照)。合成和 L4 已适配，默认量化版未通过 L4，评测仍待迁移。
 
-另有两份[FP16 分组实验候选](docs/precision-voxcpm15-20261220.md)通过 L0、L1 全部 15 项和主机 L2。原默认产物保持不变，新候选尚待闭环和设备评测。
+另有两份[FP16 分组实验候选](quantization/README.md)通过 L0、L1 全部 15 项和主机 L2。默认产物保持不变。两份候选中的 `dit_fsq_lm10` 已通过主机和 [QCS8550 的 L4](docs/architecture.md#74-qcs8550-复测记录voxcpm15-2026-12-20)，仍待质量评测。
 
 ## 仓库结构
 
@@ -19,7 +19,7 @@
 | [`eval/`](eval/README.md) | 评测朗读准确性、音色相似度和音质 |
 | `assets/` | 存放参考音频、测试数据和中间权重 |
 | `models/` | 存放模型和分词器的 GGUF 文件 |
-| `docs/` | [架构与设计决策](docs/architecture.md) · [迁移说明](docs/migration-voxcpm1.5.md) · [影子权重](docs/shadow-weights.md) · [量化验收标准](docs/quantization-qa.md) |
+| `docs/` | [架构与设计决策](docs/architecture.md) · [影子权重](docs/shadow-weights.md) · [量化验收标准](docs/quantization-qa.md) |
 
 ## 从模型导出到端侧合成
 
@@ -44,7 +44,7 @@ python -m tools.export_tokenizer_gguf --verify
 
 ### 2. 量化模型
 
-文件名中的 `q4_0` 表示[离线量化策略](quantization/README.md)。以 Q8_0 为主的 GGUF 在设备加载后按阶段派生[影子权重](docs/shadow-weights.md)，无需额外导出或传输副本。双 LM 在 prefill 使用 Q8_0，单步解码时将 MLP 转为 Q4_0。VoxCPM1.5 蒸馏 DiT 离线为 21 个 Q8_0 SwiGLU 矩阵 + 其余 F16，端侧影子配置待 inference 迁移后确定。
+文件名中的 `q4_0` 表示[离线量化策略](quantization/README.md)。以 Q8_0 为主的 GGUF 在设备加载后按阶段派生[影子权重](docs/shadow-weights.md)，无需额外导出或传输副本。双 LM 在 prefill 使用 Q8_0，单步解码时将 MLP 转为 Q4_0。VoxCPM1.5 蒸馏 DiT 离线为 21 个 Q8_0 SwiGLU 矩阵 + 其余 F16，端侧 `cpu_q4 + mlp` 只重排这 21 个矩阵（QCS8550 已核对 `q8_copy=21`）；含保留 F16 分组的候选须三开关全 `off`。
 
 ```bash
 cd quantization
@@ -58,7 +58,7 @@ cmake --build build --target quantize -j"$(nproc)"
 
 ### 3. 验收量化精度
 
-脚本自动匹配 FP16 基准模型，执行 L0 块级检查和 L1 精度验收。L1 以 `assets/mock/prefill.npz` 的结果为准。仅检查量化时用 `SKIP_L2=1`。L0 通过，L1 有 13/15 项通过，`lm_hidden` 和 `seam_fsq` 超差。主机 L2 已能运行，按原门槛未通过。见 [L1 超差分析](docs/precision-voxcpm15-20261220.md#5-原量化版超差复验)。严格模式会以非零退出，诊断模式会继续运行单步辅验。
+脚本自动匹配 FP16 基准模型，执行 L0 块级检查和 L1 精度验收。L1 以 `assets/mock/prefill.npz` 的结果为准。仅检查量化时用 `SKIP_L2=1`。L0 通过，L1 有 13/15 项通过，`lm_hidden` 和 `seam_fsq` 超差。主机 L2 已能运行，按原门槛未通过。见 [量化验收快照](quantization/README.md#验收快照)。严格模式会以非零退出，诊断模式会继续运行单步辅验。
 
 ```bash
 source model-export/.venv/bin/activate

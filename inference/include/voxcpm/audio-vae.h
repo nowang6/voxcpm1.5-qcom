@@ -41,8 +41,9 @@ struct AudioVAEStreamSiteSpec {
     int64_t frames = 0;  // 尾段帧数（convT=1 / res dw=6·dilation / final conv=6）
 };
 
-// host 侧状态影子库：17 个站点（4 convT + 12 res dw + 1 final conv）。
-// 站点序：每 block b（b=0..3）按 [convT, res0(d1), res1(d3), res2(d9)] 排，
+// host 侧状态影子库：站点数 4·blocks+1（每 block 1 convT + 3 res dw，末尾 1 final conv）；
+// VoxCPM-0.5B 4 块=17，VoxCPM1.5 5 块=21。
+// 站点序：每 block b（b=0..blocks−1）按 [convT, res0(d1), res1(d3), res2(d9)] 排，
 // 末尾为 final conv。每次 compute 后 tensor_get 回影子、下次 compute 前
 // tensor_set 进图（满足共享 gallocr arena 的"最后一刻写入"纪律）。
 struct AudioVAEStreamBank {
@@ -153,10 +154,10 @@ class AudioVAE {
     /**
      * @brief 增量解码图：z 为 [kStreamLatentHistory + t_new, C]（L1 布局，
      *        前 kStreamLatentHistory 帧为 latent 历史）。与 decode() 同构，
-     *        另在 17 个卷积边界站点接线 state_in（图输入）/state_out（图输出）。
+     *        另在 4·blocks+1 个卷积边界站点接线 state_in（图输入）/state_out（图输出）。
      *        输出音频 [1, t_new·hop]。
      *
-     * 同一 AudioVAE 可先后构建多张共存图（稳态 T=2N 图 + 预热 T=4 小图）：
+     * 同一 AudioVAE 可先后构建多张共存图（稳态 T=patch_size·N 图 + 预热 T=2·patch_size 小图）：
      * 本函数**不清空** depthwise_ops_/snake_ops_（custom op userdata 生命周期
      * 覆盖所有存活图；decode()/encode() 入口的 clear 语义不变）。
      * @param w_out       状态接线存放处；nullptr 用内置稳态成员（stream_state_in_/out_）

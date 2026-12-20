@@ -3,8 +3,9 @@
 影子权重是推理时为特定计算阶段准备的矩阵副本。同一个 BaseLM 的 MLP 矩阵，磁盘上是 Q8_0，prefill 用重排后的 Q8_0，逐帧解码用重新量化的 Q4_0。三者可以同时存在，GGUF 文件保持不变。
 
 **判断实际精度要看模型、阶段和派生日志。** VoxCPM-0.5B 蒸馏模型的 LM 单步和 DiT 都传 `cpu_q4 + mlp`，只有 LM 单步会降到 Q4_0。
-VoxCPM1.5 蒸馏候选按同一保护规则保留 44 个 F16 矩阵，仅允许重排第 1～7 层已有的 21 个 Q8_0 矩阵。初验用 `off`，开启重排后须核对 `q8_copy=21` 和转精度计数全零。
-VoxCPM1.5 官方 DiT 不走蒸馏版的精度保护，同样的参数会把全部 MLP 降为 Q4_0。适配后先设 `VOXCPM_DIT_QC=off`，默认值见[待决策](migration-voxcpm1.5.md#5-待决策)。
+VoxCPM1.5 蒸馏版按同一保护规则保留 44 个 F16 矩阵，仅重排第 1～7 层已有的 21 个 Q8_0 矩阵。QCS8550 已于 2026-12-20 核对 `q8_copy=21` 且转精度计数全零。
+**含保留 F16 分组的候选（`*-f16-q4_0`、`*-fp16`）须 `VOXCPM_DIT_QC`、`VOXCPM_PREFILL_QC`、`VOXCPM_LM_QC` 三开关全 `off`**：`VOXCPM_LM_QC` 未设时默认开启，LM 单步与 prefill 派生会把恢复的 F16 再量化，L4 和 RTF 随之失效；此时 DiT 无 Q8_0 可重排，关闭影子后无 DiT 派生日志。`guard_*.sh`、`bench_rtf.sh`、`run_cpu.sh` 按模型名自动选择。
+VoxCPM1.5 官方 DiT 不走蒸馏版的精度保护，同样的参数会把全部 MLP 降为 Q4_0，官方版用 `VOXCPM_DIT_QC=off`。
 
 ## 在役配置与日志
 
@@ -14,7 +15,7 @@ VoxCPM1.5 官方 DiT 不走蒸馏版的精度保护，同样的参数会把全�
 unset VOXCPM_PREFILL_QC_LAYERS VOXCPM_LM_QC_LAYERS VOXCPM_DIT_QC_LAYERS
 export VOXCPM_PREFILL_QC=cpu_q8 VOXCPM_PREFILL_QC_SCOPE=all
 export VOXCPM_LM_QC=cpu_q4 VOXCPM_LM_QC_SCOPE=mlp
-export VOXCPM_DIT_QC=cpu_q4 VOXCPM_DIT_QC_SCOPE=mlp   # VoxCPM1.5 初验改为 off
+export VOXCPM_DIT_QC=cpu_q4 VOXCPM_DIT_QC_SCOPE=mlp   # 官方 DiT 与 keep-f16 候选改为 off（后者三开关全 off）
 ```
 
 保存标准输出和标准错误，在日志中查找 `QC 影子派生`。下表按 VoxCPM-0.5B 在役文件 `voxcpm1-0.5b-distill-unified-q4_0.gguf` 和源码选取范围推算，假设没有层过滤且所有候选均派生成功。
@@ -26,14 +27,15 @@ export VOXCPM_DIT_QC=cpu_q4 VOXCPM_DIT_QC_SCOPE=mlp   # VoxCPM1.5 初验改为 o
 | LM 单步 | 每层 gate、up、down，注意力沿用原权重 | `[BaseLM] q8_to_q4=72`，`[ResLM] q8_to_q4=18` |
 | 蒸馏 DiT | 仅第 1～3 层的 gate、up、down | `[LocDiT]` 中 `q8_copy=9`，`q4_copy`、`q8_to_q4`、`f16_to_q4`、`f16_to_q8` 全为 0 |
 
-VoxCPM1.5 的 ResidualLM 和 FeatEncoder 各为 8 层，BaseLM 不变。按同一选取规则推算如下，适配后以实测日志为准。
+VoxCPM1.5 的 ResidualLM 和 FeatEncoder 各为 8 层，BaseLM 不变。下表为 QCS8550 2026-12-20 的 L4 实测日志，与按同一选取规则的推算逐项一致。
 
-| 阶段 | VoxCPM1.5 预期日志 |
+| 阶段 | VoxCPM1.5 实测日志（默认 `q4_0` 蒸馏版） |
 |---|---|
 | Prefill 双 LM | `[BaseLM] q8_copy=168`，`[ResLM] q8_copy=56` |
 | Prefill FeatEncoder | `[FeatEnc] q8_copy=58` |
 | LM 单步 | `[BaseLM] q8_to_q4=72`，`[ResLM] q8_to_q4=24` |
-| DiT | `VOXCPM_DIT_QC=off`，无派生记录 |
+| DiT | `[LocDiT] … 仅重排 Q8 MLP（候选=21）`，`QC 影子派生（request=cpu_q8 scope=mlp）：成功=21 … q8_copy=21 q8_to_q4=0 f16_to_q4=0 f16_to_q8=0` |
+| DiT（`*-f16-q4_0` 候选，三开关全 off） | 无派生记录 |
 
 `*_copy` 表示沿用原量化值并重排布局，`*_to_*` 表示改变精度。双 LM 各有两条汇总，按 `request` 和 `scope` 区分。DiT 先打印精度保护前的请求，再按 `request=cpu_q8 scope=mlp` 执行重排。只看到候选数还不能确认派生成功。
 
@@ -60,7 +62,7 @@ VoxCPM1.5 的 ResidualLM 和 FeatEncoder 各为 8 层，BaseLM 不变。按同�
 
 ## 蒸馏 DiT 的精度保护
 
-本节只适用于 VoxCPM-0.5B 蒸馏模型。VoxCPM1.5 官方 DiT 走通用派生路径：`cpu_q4 + mlp` 会把 8 层的 24 个 MLP 矩阵降为 Q4_0，这正是下段实验否决过的降精度；`cpu_q8` 则按文件类型重排或升为 Q8_0。其默认值待定，适配后先用 `off` 通过 L4 再逐项实验。
+本节的实验数据来自 VoxCPM-0.5B 蒸馏模型；保护逻辑对 VoxCPM1.5 蒸馏版同样生效（8 层 → 第 1～7 层 21 个 Q8_0，65 个二维权重中 44 个 F16），QCS8550 已实测 `q8_copy=21`。VoxCPM1.5 官方 DiT 走通用派生路径：`cpu_q4 + mlp` 会把 8 层的 24 个 MLP 矩阵降为 Q4_0，这正是下段实验否决过的降精度；`cpu_q8` 则按文件类型重排或升为 Q8_0。官方版默认 `off`。
 
 [旧版实验](quantization-qa.md#42-第-0-层-mlp-的-q4-重量化2026-12-18)中，全部 MLP 转 Q4 后，固定输入回放中索引 49 的余弦相似度降至 0.536282。只保护第 0 层仍有其他帧偏差较大。[保留文件精度](quantization-qa.md#43-蒸馏-dit-精度保护)后，同一索引达到 0.999984。这是单句诊断结果，不能用作通用验收门槛。
 
@@ -74,7 +76,7 @@ VoxCPM1.5 的 ResidualLM 和 FeatEncoder 各为 8 层，BaseLM 不变。按同�
 | `cpu_q8` | `attn` | 对照实验，将 16 个注意力矩阵转为 Q8_0 |
 | `cpu_q8` | `all` | 全 Q8 对照，重排 9 个 Q8_0，另将 26 个 F16 转为 Q8_0 |
 
-在役蒸馏 DiT 共有 37 个二维权重，其中 28 个 F16、9 个 Q8_0。通用派生代码收集 35 个候选矩阵（26 个 F16、9 个 Q8_0），另外两个 `cfg_mlp` 矩阵始终保留 F16。纯 FP16 文件在精度保护路径下没有可重排的 Q8_0。官方非蒸馏版不走这条保护路径。
+在役 VoxCPM-0.5B 蒸馏 DiT 共有 37 个二维权重，其中 28 个 F16、9 个 Q8_0；VoxCPM1.5 蒸馏 DiT 为 65 个二维权重，44 个 F16、21 个 Q8_0。通用派生代码收集除两个 `cfg_mlp` 之外的候选矩阵，`cfg_mlp` 始终保留 F16。纯 FP16 文件或 `--keep-f16 dit` 导出的候选在精度保护路径下没有可重排的 Q8_0，派生被跳过。官方非蒸馏版不走这条保护路径。
 
 ## 内存与执行顺序
 

@@ -42,9 +42,12 @@ int main(int argc, char** argv) {
     }
     std::vector<float> captured;
     size_t writes = 0, ends = 0;
+    int sink_rate = 0;  // 由引擎按 GGUF 推导；写盘须用同一采样率才能与引擎 WAV 逐字节比对
     PcmSink sink;
     sink.write = [&](const float* pcm, size_t samples, int rate) {
-        if (rate != 16000 || samples == 0 || ends != 0) return false;
+        // VoxCPM1.5 输出 44.1 kHz（VoxCPM-0.5B 为 16 kHz）：断言 GGUF 推导的采样率已传递到 sink
+        if (rate != 44100 || samples == 0 || ends != 0) return false;
+        sink_rate = rate;
         ++writes;
         if ((std::this_thread::get_id() != caller) != options.parallel_vae)
             throw std::runtime_error("wrong sink callback thread");
@@ -103,7 +106,7 @@ int main(int argc, char** argv) {
     if (fail_finish) return result == 1 && writes > 0 && ends == 1 ? 0 : 1;
     if (result != 0 || writes == 0 || ends != 1) return 1;
     const std::string sink_path = options.out_wav + ".sink.wav";
-    vio::write_wav_pcm16(sink_path, captured, 16000);
+    vio::write_wav_pcm16(sink_path, captured, sink_rate);
     std::ifstream a(options.out_wav, std::ios::binary), b(sink_path, std::ios::binary);
     const std::vector<char> from_engine((std::istreambuf_iterator<char>(a)), {});
     const std::vector<char> from_sink((std::istreambuf_iterator<char>(b)), {});

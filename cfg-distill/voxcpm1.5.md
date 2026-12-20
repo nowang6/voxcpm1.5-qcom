@@ -1,6 +1,6 @@
 # voxcpm1.5
 
-本文描述 cfg-distill 内置的 `voxcpm` 包：**VoxCPM1.5-0.5B** 的推理、全参数微调与 CFG 蒸馏代码，配合 `/data/models/VoxCPM1.5` 教师。蒸馏流程见 [README](README.md)，与 VoxCPM-0.5B 的差异见[迁移说明](../docs/migration-voxcpm1.5.md)。
+本文描述 cfg-distill 内置的 `voxcpm` 包：**VoxCPM1.5-0.5B** 的推理、全参数微调与 CFG 蒸馏代码，配合 `/data/models/VoxCPM1.5` 教师。蒸馏流程见 [README](README.md)，模型结构见[模型布局](../docs/architecture.md#22-模型布局)。
 
 代码抽取自 OpenBMB/VoxCPM，并以原仓 `~/code/voxcpm1.5-0.5b`（`300e4260` 的推理精简版）为对齐基准：`modules/minicpm4/`、`modules/locenc/`、`modules/layers/` 与原仓逐字节相同，`modules/locdit/` 与原仓只差蒸馏补丁。
 

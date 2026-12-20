@@ -413,6 +413,17 @@ bool AudioVAE::load_from_store(const std::shared_ptr<VoxCPMWeightStore>& store, 
         !has_decoder_rates) {
         return false;
     }
+    // hop_length 是导出侧写入的冗余键：存在时必须与 encoder_rates 乘积一致
+    // （VoxCPM1.5：2·3·6·7·7=1764；VoxCPM-0.5B：640）。不列入必需键，兼容无该键的独立 VAE。
+    {
+        uint32_t gguf_hop = 0;
+        if (store->get_u32("voxcpm_audio_vae_config_hop_length", gguf_hop) &&
+            static_cast<int>(gguf_hop) != config_.hop_length()) {
+            std::fprintf(stderr, "[AudioVAE] GGUF hop_length=%u 与 encoder_rates 乘积 %d 不一致\n", gguf_hop,
+                         config_.hop_length());
+            return false;
+        }
+    }
     if (config_.encoder_rates.empty() || config_.decoder_rates.empty()) {
         return false;
     }
@@ -670,7 +681,8 @@ const std::vector<AudioVAEStreamSiteSpec>& AudioVAE::stream_site_specs() const {
             stream_site_specs_.push_back({cout_n, 18});  // res1 dw k7（d=3）
             stream_site_specs_.push_back({cout_n, 54});  // res2 dw k7（d=9）
         }
-        // final conv k7（96→1，因果左 6 采样）：输入通道 = 权重 ne[1]
+        // final conv k7（Cin→1，Cin = decoder_dim/2^blocks：0.5B 96、VoxCPM1.5 64；因果左 6 采样）：输入通道 = 权重
+        // ne[1]
         stream_site_specs_.push_back({weights_.decoder_final_conv_weight->ne[1], 6});
     }
     return stream_site_specs_;
@@ -803,18 +815,6 @@ void AudioVAE::prepare_decode_inputs(VoxCPMBackend& backend) const {
 
 namespace {
 
-// Q4_0 每行字节数（32 元素/块 = fp16 d + 16B nibble = 18B）
-size_t q4_0_row_bytes(int64_t ne0) {
-    VOXCPM_ASSERT(ne0 % 32 == 0);
-    return static_cast<size_t>(ne0 / 32) * 18;
-}
-
-// convT 折叠权重反量化 + 拆半重排（输出 F16）。
-// 真实文件布局：ggml [K*Cout, Cin]，量化块沿 ne[0]——ne[0]=j（j = k + cout*K，
-// k 最快）是块维，ne[1]=ci 是行；元素 (j, ci) = w3(k=j%K, cout=j/K, ci)。
-// lowering 需要（W_A/W_B 张量 [Cin, s*Cout]，F16）：
-//   W_A(ci, i = k*Cout + cout)     = file 值 (j = cout*K + k, ci)   (k∈[0,s))
-//   W_B(ci, i = (k-s)*Cout + cout) = file 值 (j = cout*K + k, ci)   (k∈[s,2s))
 // convT 折叠权重行重排 + Q8_0 重量化（Stage 4b：双 GEMM 合并为单 GEMM）。
 // 输入 [K·Cout, Cin]（量化块沿 ne[0]，行 = ci，行内 j = cout*K + k，cout 主序）
 // → 输出 W_cat [Cin, K·Cout]（行 = r = k*Cout + cout，k 主序）。
@@ -824,7 +824,7 @@ size_t q4_0_row_bytes(int64_t ne0) {
 // 无损；统一走"反量化 → F32 重排 → Q8_0"（W_cat 的在役权重类型）。
 // 源权重类型/布局：
 //  - 独立 audio-vae GGUF（量化期已折叠）：2D ne=[K*Cout, Cin]，可为 Q4_0
-//    （按 18B 块手工反量化）或 F16/F32/Q8_0（type traits 反量化）；
+//    或 F16/F32/Q8_0；
 //  - 统一模型 GGUF（torch state_dict 原样导出）：3D ne=[K, Cout, Cin] F16。
 //    ggml 列主序展平（dim0=k 最快）的元素序恰为 (j = k + cout*K, ci) =
 //    f32[ci][j] 的行主序，与 2D 布局同一寻址 —— to_float 后直接使用。
@@ -837,51 +837,25 @@ void reorder_convt_weight_q8_0(const ggml_tensor* w, int s, std::vector<uint8_t>
     VOXCPM_ASSERT(j_n % K == 0);
     const int64_t cout_n = j_n / K;
 
-    // 反量化 file → f32[ci][j]
-    std::vector<float> deq(static_cast<size_t>(cin) * j_n);
-    if (file_2d && w->type == GGML_TYPE_Q4_0) {
-        const size_t rb = q4_0_row_bytes(w->ne[0]);
-        const uint8_t* src = static_cast<const uint8_t*>(w->data);
-        const int nblk = static_cast<int>(j_n / 32);
-        for (int64_t ci = 0; ci < cin; ++ci) {
-            const uint8_t* row = src + static_cast<size_t>(ci) * rb;
-            for (int b = 0; b < nblk; ++b) {
-                const uint8_t* blk = row + static_cast<size_t>(b) * 18;
-                ggml_fp16_t d16;
-                memcpy(&d16, blk, 2);
-                const float df = ggml_fp16_to_fp32(d16);
-                float* dst = deq.data() + static_cast<size_t>(ci) * j_n + static_cast<size_t>(b) * 32;
-                for (int i = 0; i < 16; ++i) {
-                    dst[i] = (static_cast<int>(blk[2 + i] & 0x0F) - 8) * df;
-                    dst[16 + i] = (static_cast<int>(blk[2 + i] >> 4) - 8) * df;
-                }
-            }
-        }
-    } else {
-        const ggml_type_traits* traits = ggml_get_type_traits(w->type);
-        VOXCPM_ASSERT(traits != nullptr && traits->to_float != nullptr);
-        traits->to_float(w->data, deq.data(), ggml_nelements(w));
-    }
-
-    // 行重排为 k 主序：r = k*Cout + cout
-    std::vector<float> cat(deq.size());
-    for (int64_t c = 0; c < cout_n; ++c) {
-        for (int k = 0; k < K; ++k) {
-            const int64_t j = c * K + k;
-            const int64_t r = k * cout_n + c;
-            for (int64_t ci = 0; ci < cin; ++ci) {
-                cat[r * cin + ci] = deq[static_cast<size_t>(ci) * j_n + j];
-            }
-        }
-    }
-
-    // F32 → Q8_0（行宽 = cin，per-32 块 d = amax/127 存 F16）
-    VOXCPM_ASSERT(cin % 32 == 0);
+    // 一次只展开一个 Q8_0 输出块所需的 32 个 ci，按 j 连续读取每行。
+    VOXCPM_ASSERT(cin % 32 == 0 && ggml_is_contiguous(w));
+    const auto* traits = ggml_get_type_traits(w->type);
+    VOXCPM_ASSERT(w->type == GGML_TYPE_F32 || traits->to_float != nullptr);
     const int64_t nblk_out = cin / 32;
+    const size_t row_bytes = ggml_row_size(w->type, j_n);
+    std::vector<float> deq(32 * j_n);
     out.resize(static_cast<size_t>(j_n * nblk_out) * 34);
-    for (int64_t r = 0; r < j_n; ++r) {
-        for (int64_t b = 0; b < nblk_out; ++b) {
-            const float* blk = cat.data() + static_cast<size_t>(r) * cin + static_cast<size_t>(b) * 32;
+    for (int64_t b = 0; b < nblk_out; ++b) {
+        const auto* src = static_cast<const uint8_t*>(w->data) + b * 32 * row_bytes;
+        if (w->type == GGML_TYPE_F32)
+            std::memcpy(deq.data(), src, deq.size() * sizeof(float));
+        else
+            traits->to_float(src, deq.data(), 32 * j_n);
+
+        for (int64_t j = 0; j < j_n; ++j) {
+            const int64_t r = (j % K) * cout_n + j / K;
+            float blk[32];
+            for (int i = 0; i < 32; ++i) blk[i] = deq[i * j_n + j];
             float amax = 0.0f;
             for (int i = 0; i < 32; ++i) {
                 amax = std::max(amax, std::abs(blk[i]));
@@ -1102,12 +1076,12 @@ void depthwise_conv_l2_custom(ggml_tensor* dst, const ggml_tensor* x, const ggml
     // 通道全部连续（x/dst 行内 nb[0]==4）时按 t 行并行，acc 沿通道驻留寄存器组。
     if (w_is_f32_2d && (bias == nullptr || bias->type == GGML_TYPE_F32) && x->nb[0] == sizeof(float) &&
         dst->nb[0] == sizeof(float) && weight->nb[0] == sizeof(float)) {
-        const int64_t n_vec = channels / 4;  // 模型 C 均 4 的倍数（64~1536）
+        const int64_t n_vec = channels / 4;  // 模型 C 均 4 的倍数（深度卷积最大 C = decoder_dim/2：0.5B 768、1.5 1024）
         const int64_t work_items = t_len * batch;
         const int64_t per = (work_items + nth - 1) / nth;
         const int64_t r0 = ith * per;
         const int64_t r1 = std::min(r0 + per, work_items);
-        // acc 缓冲：C=1536 → 384 个 float32x4 = 6 KiB 栈
+        // acc 缓冲：上限 384 个 float32x4 = 6 KiB 栈（深度卷积最大 C=1024 → n_vec=256，0.5B 为 192）
         float32x4_t acc[384];
         VOXCPM_ASSERT(n_vec <= 384);
 
@@ -1407,6 +1381,7 @@ void final_conv_k7_l2_custom(ggml_tensor* dst, const ggml_tensor* x, const ggml_
 
     const uint8_t* w_data = static_cast<const uint8_t*>(weight->data);
     // 权重预取并转置：wt[k*C + c]（k 行、c 连续——与激活的通道连续向量化对齐）
+    // 上限 96 通道：final conv Cin = decoder_dim / 2^blocks（0.5B 96、VoxCPM1.5 64），k=7
     float wt[96 * 7];
     VOXCPM_ASSERT(channels * kernel <= static_cast<int64_t>(sizeof(wt) / sizeof(float)));
     for (int64_t c = 0; c < channels; ++c) {
@@ -1431,6 +1406,7 @@ void final_conv_k7_l2_custom(ggml_tensor* dst, const ggml_tensor* x, const ggml_
 #if defined(__ARM_NEON)
         const int64_t n_vec = channels / 4;
         float32x4_t acc[96 / 4];
+        VOXCPM_ASSERT(n_vec <= static_cast<int64_t>(sizeof(acc) / sizeof(acc[0])));
         for (int64_t v = 0; v < n_vec; ++v) {
             acc[v] = vdupq_n_f32(0.0f);
         }
@@ -1450,7 +1426,7 @@ void final_conv_k7_l2_custom(ggml_tensor* dst, const ggml_tensor* x, const ggml_
             s = vaddq_f32(s, acc[v]);
         }
         float sum = vaddvq_f32(s);
-        // 标量尾（C % 4 ≠ 0；当前模型 C=96 不触发）
+        // 标量尾（C % 4 ≠ 0；当前模型 C=64（VoxCPM1.5）/96（0.5B）均不触发）
         for (int64_t c = n_vec * 4; c < channels; ++c) {
             for (int64_t k = 0; k < kernel; ++k) {
                 const int64_t st = t + k - causal;
@@ -1727,7 +1703,7 @@ ggml_tensor* AudioVAE::decode_tensor_l2(ggml_context* ctx, ggml_tensor* z, ggml_
         x = ggml_view_3d(ctx, x, x->ne[0], t_new, 1, x->nb[1], t_new * x->nb[1], p0 * x->nb[1]);
     }
 
-    // model.1：pw 64→1536（K=1 短路，替代 im2col 路径）
+    // model.1：pw latent_dim→decoder_dim（0.5B 64→1536、VoxCPM1.5 64→2048；K=1 短路，替代 im2col 路径）
     // L2 布局（[C,T,1]，通道最快维）下激活本身就是 XT [Cin, T]——一次 reshape_2d 视图（零拷贝）直接喂 GEMM，省掉 im2col
     // 展开和尾部转置
     x = pointwise_l2(ctx, x, weights_.decoder_model_1_weight, lookup_derived("decoder.model.1.bias/f32"));

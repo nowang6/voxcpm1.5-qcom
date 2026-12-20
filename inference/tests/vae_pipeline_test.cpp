@@ -12,6 +12,9 @@ static void require(bool ok, const char* message) {
 
 int main() {
     try {
+        // 稳态 z 尺寸随模型变化：C=64，6 帧历史 + 3 patch × patch_size 帧
+        // （VoxCPM-0.5B 768，VoxCPM1.5 1152）。此处只验证队列所有权，尺寸取 1.5。
+        constexpr size_t kSteadyZ = 64u * (6u + 3u * 4u);
         for (size_t capacity : {1u, 2u}) {
             size_t count = 0, finishes = 0;
             const auto caller = std::this_thread::get_id();
@@ -19,7 +22,7 @@ int main() {
                 capacity,
                 [&](VaeTask task) {
                     require(std::this_thread::get_id() != caller, "callback on caller");
-                    require(task.sequence == count && task.z.size() == 768, "task order/ownership");
+                    require(task.sequence == count && task.z.size() == kSteadyZ, "task order/ownership");
                     require(task.z[100] == static_cast<float>(count), "input overwritten");
                     ++count;
                 },
@@ -27,7 +30,7 @@ int main() {
             for (size_t i = 0; i < 1000; ++i) {
                 VaeTask task;
                 task.sequence = i;
-                task.z.assign(768, static_cast<float>(i));
+                task.z.assign(kSteadyZ, static_cast<float>(i));
                 pipeline.submit(std::move(task));
             }
             pipeline.finish();

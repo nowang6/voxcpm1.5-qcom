@@ -14,9 +14,10 @@ static void require(bool ok, const char* message) {
     }
 }
 
-static std::vector<float> stretch(const std::vector<float>& input, float tempo, const std::vector<int>& chunks) {
+static std::vector<float> stretch(int rate, const std::vector<float>& input, float tempo,
+                                  const std::vector<int>& chunks) {
     StreamingTimeStretch stream;
-    require(stream.init(16000, 1, tempo), "init");
+    require(stream.init(rate, 1, tempo), "init");
     std::vector<float> result, output{123.0f};
     size_t offset = 0, chunk = 0;
     while (offset < input.size()) {
@@ -33,30 +34,38 @@ static std::vector<float> stretch(const std::vector<float>& input, float tempo, 
     return result;
 }
 
-int main() {
-    std::vector<float> input(48000);
-    for (size_t i = 0; i < input.size(); ++i) input[i] = 0.4f * std::sin(2.0 * 3.141592653589793 * 220.0 * i / 16000.0);
+static std::vector<float> check_rate(int rate) {
+    std::fprintf(stderr, "Testing %d Hz\n", rate);
+    std::vector<float> input(3 * rate);
+    for (size_t i = 0; i < input.size(); ++i) input[i] = 0.4f * std::sin(2.0 * 3.141592653589793 * 220.0 * i / rate);
     const auto original = input;
     for (float tempo : {0.75f, 0.80f, 0.85f, 0.90f, 1.0f}) {
-        const auto whole = stretch(input, tempo, {48000});
+        const auto whole = stretch(rate, input, tempo, {3 * rate});
         for (const auto& chunks :
-             {std::vector<int>{1280}, std::vector<int>{3840}, std::vector<int>{1, 257, 5031, 7, 1280}}) {
-            const auto output = stretch(input, tempo, chunks);
-            require(std::abs(static_cast<double>(output.size()) - input.size() / tempo) < 800,
+             {std::vector<int>{rate * 80 / 1000}, std::vector<int>{rate * 240 / 1000},
+              std::vector<int>{rate * 48 / 1000, rate * 240 / 1000}, std::vector<int>{1, 257, 5031, 7, 1280}}) {
+            const auto output = stretch(rate, input, tempo, chunks);
+            require(std::abs(static_cast<double>(output.size()) - input.size() / tempo) < rate / 20,
                     "duration differs by more than 50ms");
-            require(std::abs(static_cast<long long>(output.size()) - static_cast<long long>(whole.size())) < 320,
+            require(std::abs(static_cast<long long>(output.size()) - static_cast<long long>(whole.size())) < rate / 50,
                     "chunk boundaries change duration by more than 20ms");
             for (float sample : output) require(std::isfinite(sample) && std::fabs(sample) <= 1.0f, "invalid output");
             // 稳态纯音零交叉：检查速度变化没有把 220Hz 音高一起改变。
             size_t crossings = 0;
-            for (size_t i = 16001; i < output.size() - 16000; ++i)
+            for (size_t i = rate + 1; i + rate < output.size(); ++i)
                 if (output[i - 1] <= 0.0f && output[i] > 0.0f) ++crossings;
-            const double hz = crossings * 16000.0 / (output.size() - 32000);
+            const double hz = crossings * static_cast<double>(rate) / (output.size() - 2 * rate);
             require(std::fabs(hz - 220.0) < 3.0, "pitch changed");
         }
     }
     require(input == original, "input mutated");
 
+    return input;
+}
+
+int main() {
+    auto input = check_rate(16000);
+    check_rate(44100);
     StreamingTimeStretch stream;
     std::vector<float> output{1.0f};
     require(!stream.process(input.data(), 1, output) && output.empty(), "uninitialized process");

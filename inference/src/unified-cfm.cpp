@@ -188,7 +188,7 @@ bool LocDiTModel::load_from_store(const std::shared_ptr<VoxCPMWeightStore>& stor
     // 末层 norm
     if (!get("dit.decoder.norm.weight", &weights_.norm_weight)) return false;
 
-    // 4 × DecoderLayer
+    // n_layer × DecoderLayer（0.5B 4、VoxCPM1.5 8）
     weights_.layers.assign(config_.n_layer, LocDiTLayerWeights{});
     for (int i = 0; i < config_.n_layer; ++i) {
         auto& lw = weights_.layers[i];
@@ -757,10 +757,10 @@ ggml_tensor* LocDiTModel::forward_single_step(VoxCPMContext& vctx, ggml_tensor* 
     ggml_tensor* mu_token = ggml_reshape_3d(ctx, mu_with_time, H, 1, B);  // [H, 1, B]
 
     // ------- 拼接 [mu_token | c_proj | x_proj] along seq -------
-    ggml_tensor* mid = ggml_concat(ctx, mu_token, c_proj, 1);  // [H, 1+T, B]
-    ggml_tensor* seq = ggml_concat(ctx, mid, x_proj, 1);       // [H, 1+T+T, B]
+    ggml_tensor* mid = ggml_concat(ctx, mu_token, c_proj, 1);  // [H, 1+T_cond, B]
+    ggml_tensor* seq = ggml_concat(ctx, mid, x_proj, 1);       // [H, 1+T_cond+T, B]
 
-    // ------- decoder 4 层（非因果） -------
+    // ------- decoder n_layer 层（非因果；0.5B 4、VoxCPM1.5 8） -------
     ggml_tensor* hidden = seq;
     for (int i = 0; i < config_.n_layer; ++i) {
         hidden = decoder_layer(ctx, hidden, PC, i);

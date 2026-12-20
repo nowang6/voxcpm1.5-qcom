@@ -5,14 +5,12 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."   # inference/
 
-# 与设备 bench 同环境（host 无 I8MM 时影子派生自动跳过，仅验证代码路径）
-MODEL=${MODEL:-voxcpm1-0.5b-distill-unified-q4_0.gguf}
-export VOXCPM_DIT_QC=${DIT_QC:-cpu_q4}
-export VOXCPM_DIT_QC_SCOPE=${DIT_QC_SCOPE:-mlp}
-export VOXCPM_PREFILL_QC=${PREFILL_QC:-cpu_q8}
+MODEL=${MODEL:-voxcpm1.5-0.5b-distill-unified-q4_0.gguf}
+
+source "$(dirname "$0")/qc_env.sh"
 
 rc=0
-out=$(./build-host/examples/tts-bin \
+out=$(env $QC_ENV ./build-host/examples/tts-bin \
   --model "../models/$MODEL" \
   --tokenizer ../models/voxcpm-tokenizer.gguf \
   --prompt-feat ../assets/mock/prefill.npz \
@@ -27,7 +25,7 @@ grep -qF '[slice] prefix_cond ==' <<<"$out" || { echo "GUARD FAIL: cond0 未校�
 mu=$(printf '%s\n' "$out" | grep -oE 'frame0: mu cos=[0-9.]+' | grep -oE '[0-9.]+$' | head -1)
 frames=$(printf '%s\n' "$out" | grep -oE '帧数=[0-9]+' | head -1 | grep -oE '[0-9]+')
 stopped=$(printf '%s\n' "$out" | grep -oE 'stop=[0-9]+' | head -1 | grep -oE '[0-9]+$')
-echo "GUARD: frame0 mu cos=$mu frames=$frames stop=$stopped"
+echo "GUARD: model=$MODEL frame0 mu cos=$mu frames=$frames stop=$stopped qc=[$QC_ENV]"
 
 awk -v m="$mu" 'BEGIN { exit !(m >= 0.999) }' || { echo "GUARD FAIL: mu cos $mu < 0.999"; exit 1; }
 [ "${frames:-0}" -ge 100 ] || { echo "GUARD FAIL: frames=$frames < 100"; exit 1; }

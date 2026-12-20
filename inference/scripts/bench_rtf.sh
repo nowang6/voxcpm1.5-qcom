@@ -8,13 +8,8 @@ N=${1:-3}
 TAG=${2:-bench}
 [[ $N =~ ^[1-9][0-9]*$ ]] || { echo "轮数须为正整数" >&2; exit 1; }
 export LC_ALL=C
-MODEL=${MODEL:-voxcpm1-0.5b-distill-unified-q4_0.gguf}
-PREFILL_QC=${PREFILL_QC:-cpu_q8}
-DIT_QC=${DIT_QC:-cpu_q4}
-DIT_QC_SCOPE=${DIT_QC_SCOPE:-mlp}
-DIT_QC_LAYERS=${DIT_QC_LAYERS:-}
-QC_EXTRA=" VOXCPM_DIT_QC_SCOPE=$DIT_QC_SCOPE"
-[ -n "$DIT_QC_LAYERS" ] && QC_EXTRA="$QC_EXTRA VOXCPM_DIT_QC_LAYERS=$DIT_QC_LAYERS"
+MODEL=${MODEL:-voxcpm1.5-0.5b-distill-unified-q4_0.gguf}
+source "$(dirname "$0")/qc_env.sh"
 TEXT='你好，欢迎体验 VoxCPM 语音合成模型。'
 DEV_DIR=/data/local/tmp/voxcpm-mp
 LOG_DIR=${LOG_DIR:-$(dirname "$0")/../autoresearch/logs}
@@ -31,7 +26,7 @@ adb shell 'for c in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do ec
 vals=()
 for i in $(seq 1 "$N"); do
   f="$LOG_DIR/${TAG}-run${i}.log"
-  adb shell "cd $DEV_DIR && LD_LIBRARY_PATH=lib VOXCPM_DIT_QC=$DIT_QC VOXCPM_PREFILL_QC=$PREFILL_QC$QC_EXTRA OMP_NUM_THREADS=3 taskset e0 \
+  adb shell "cd $DEV_DIR && LD_LIBRARY_PATH=lib $QC_ENV OMP_NUM_THREADS=3 taskset e0 \
     ./bin/tts-bin --backend cpu --model model/$MODEL --tokenizer model/voxcpm-tokenizer.gguf \
     --prompt-feat zero_shot_prompt_feat.npz --prompt-text \"\$(cat zero_shot_prompt.txt)\" \
     --text '$TEXT' --seed 42 --out out/tts.wav --threads 3 --timesteps 10 \

@@ -32,20 +32,23 @@ namespace voxcpm {
  * - decoder_rates: Upsampling factors for each decoder block (reverse order)
  */
 struct AudioVAEConfig {
+    // 以下默认值为 VoxCPM1.5 的配置，仅用于默认构造；统一模型 GGUF 会用
+    // voxcpm_audio_vae_config_* 覆盖（VoxCPM-0.5B：encoder_dim 128、decoder_dim 1536、
+    // sample_rate 16000、encoder_rates {2,5,8,8}、decoder_rates {8,8,5,2}）。
     // Dimensions
-    int encoder_dim = 128;   // Upstream torch default encoder channel dimension
+    int encoder_dim = 64;    // encoder channel dimension
     int latent_dim = 64;     // Latent space dimension
-    int decoder_dim = 1536;  // Upstream torch default decoder channel dimension
+    int decoder_dim = 2048;  // decoder channel dimension
 
     // Sampling
-    int sample_rate = 16000;  // Upstream torch default sample rate (Hz)
+    int sample_rate = 44100;  // sample rate (Hz)
     int out_sample_rate = 0;  // Optional decode/output sample rate (Hz)
     std::vector<int> sr_bin_boundaries = {20000, 30000, 40000};
 
     // Encoder/Decoder rates (downsampling/upsampling factors)
     // Supports variable number of blocks via std::vector
-    std::vector<int> encoder_rates = {2, 5, 8, 8};
-    std::vector<int> decoder_rates = {8, 8, 5, 2};
+    std::vector<int> encoder_rates = {2, 3, 6, 7, 7};
+    std::vector<int> decoder_rates = {7, 7, 6, 3, 2};
 
     // Convolution settings
     bool depthwise = true;  // Use depthwise convolution

@@ -2,7 +2,7 @@
 
 用 `tts-bin` 克隆参考音色并合成 44.1 kHz PCM16 WAV。**本文所有命令都从 Linux 主机的 `inference/` 目录用 Bash 执行**，设备命令已包含 SSH 或 ADB。
 
-> 1.5 蒸馏候选的主机 L2 和开环回放已适配新夹具。[主机 L2 未通过](../docs/precision-voxcpm15-20261220.md#5-原量化版超差复验)，合成、L4 和设备部署示例待[迁移完成](../docs/migration-voxcpm1.5.md#33-inference)后执行。
+> 合成链路已按 VoxCPM1.5 迁移（2026-12-20）。主机 ctest 10 项通过；L4 结果：FP16 frame0 mu cos 0.999750、`dit_fsq_lm10` 候选 0.999373 通过，默认 `q4_0` 0.998857 未达 0.999（[量化验收快照](../quantization/README.md#验收快照)）。QCS8550 已完成 L2、L4、影子核对和 RTF 测量。默认 `q4_0` 未通过 L4，RTF 中位数 2.287 仅作性能记录，未达实时。见[复测记录](../docs/architecture.md#74-qcs8550-复测记录voxcpm15-2026-12-20)。SM6650 待做。
 
 | 目标 | 准备好输入后按顺序执行 | 主机输出（`../assets/out/`） |
 |---|---|---|
@@ -108,8 +108,11 @@ mkdir -p ../assets/out
 
 ### 影子权重开关（VOXCPM_LM_QC 等）
 
-端侧 L4、合成和测速命令均显式设置 DiT 和 prefill 开关。双 LM 单步将 MLP 转为 Q4_0，prefill 使用 Q8_0。
-VoxCPM1.5 蒸馏版须保持 44 个 F16 矩阵的精度，重排仅限第 1～7 层的 21 个 Q8_0 SwiGLU 矩阵。官方 DiT 不走蒸馏版的精度保护，`cpu_q4 + mlp` 会把全部 MLP 降为 Q4_0。该配置待定，下列命令先设 `VOXCPM_DIT_QC=off`，见[待决策](../docs/migration-voxcpm1.5.md#5-待决策)。
+端侧 L4、合成和测速命令均显式设置 DiT、prefill 和 LM 开关。双 LM 单步将 MLP 转为 Q4_0，prefill 使用 Q8_0。
+VoxCPM1.5 蒸馏版用 `VOXCPM_DIT_QC=cpu_q4 VOXCPM_DIT_QC_SCOPE=mlp`，精度保护使其只重排第 1～7 层的 21 个 Q8_0 SwiGLU 矩阵，44 个 F16 矩阵保持文件精度；设备日志须出现 `[LocDiT] … 候选=21` 与 `q8_copy=21`，且 `q4_copy`、`q8_to_q4`、`f16_to_q4`、`f16_to_q8` 均为 0（QCS8550 已核对）。**含保留 F16 分组的候选（`*-f16-q4_0`、`*-fp16`）须 `VOXCPM_DIT_QC`、`VOXCPM_PREFILL_QC`、`VOXCPM_LM_QC` 三开关全 `off`**，否则 LM 单步与 prefill 派生会把恢复的 F16 再量化；此时 DiT 无派生记录。官方 DiT 不走蒸馏版的精度保护，`cpu_q4 + mlp` 会把全部 MLP 降为 Q4_0，用 `off`。`scripts/guard_*.sh`、`bench_rtf.sh`、`run_cpu.sh` 按模型名自动选择以上配置。
+
+四个脚本共用 [qc_env.sh](scripts/qc_env.sh)。覆盖优先级从高到低为 `QC_ENV` 中的 `VOXCPM_*` 赋值、`DIT_QC` 等短变量、`VOXCPM_*` 环境变量、模型默认值。首次上板先用 `DIT_QC=off` 对照，再按下文配置复验。只有相同配置通过 L4 才能用于合成和测速。官方 DiT 和保留 F16 候选的禁用项不可强开。
+
 VoxCPM-0.5B 蒸馏版使用 `VOXCPM_DIT_QC=cpu_q4 VOXCPM_DIT_QC_SCOPE=mlp`，只重排第 1～3 层已有的 9 个 Q8_0 SwiGLU 矩阵，其余 28 个二维权重保留 F16，设备默认配置的 `[LocDiT]` 日志须出现 `q8_copy=9`，且 `q4_copy`、`q8_to_q4`、`f16_to_q4`、`f16_to_q8` 均为 0。
 
 各阶段的预期日志、开关和层号过滤见[影子权重专题](../docs/shadow-weights.md)。
@@ -130,15 +133,16 @@ mkdir -p ../assets/out
 
 ### QCS8550 同步文件与 L2
 
-`rsync -aR` 保留目录结构，同时传输 `libggml-cpu.so.0` 符号链接及其目标。板端目标目录为 `~/code/voxcpm1.5-qcom/`。
+`rsync -aR` 保留目录结构，同时传输 `libggml-cpu.so.0` 符号链接及其目标。板端目标目录为 `~/code/voxcpm1.5-qcom/`。**`assets/mock/` 须单独用 `rsync -a --delete` 同步**：不带 `--delete` 会把上一版模型的 `captures/frame_0128+` 留在板上，L4 在录制末帧之后读到 `[1,64,2]` 的旧帧并因 `patch_size` 不符退出。
 
 ```bash
 (
   cd .. &&
   b=inference/build-qcs8550 &&
   rsync -aR "$b"/examples/{tts-bin,voxcpm-prefill-forward} "$b"/ggml/src/libggml*.so* \
-    models/{voxcpm1.5-0.5b-distill-unified-q4_0,voxcpm-tokenizer}.gguf assets/mock \
-    assets/out/zero_shot_prompt_feat.npz assets/zero_shot_prompt.txt qu:code/voxcpm1.5-qcom/
+    models/{voxcpm1.5-0.5b-distill-unified-q4_0,voxcpm-tokenizer}.gguf \
+    assets/out/zero_shot_prompt_feat.npz assets/zero_shot_prompt.txt qu:code/voxcpm1.5-qcom/ &&
+  rsync -a --delete assets/mock/ qu:code/voxcpm1.5-qcom/assets/mock/
 ) &&
 ssh qu 'cd ~/code/voxcpm1.5-qcom/inference && LD_LIBRARY_PATH=$PWD/build-qcs8550/ggml/src \
   OMP_NUM_THREADS=3 taskset -c 5-7 ./build-qcs8550/examples/voxcpm-prefill-forward \
@@ -152,7 +156,7 @@ L2 通过后执行以下命令，按[对拍判据](#l2-与-l4-对拍)核对日�
 ```bash
 ssh qu 'cd ~/code/voxcpm1.5-qcom/inference && LD_LIBRARY_PATH=$PWD/build-qcs8550/ggml/src \
   VOXCPM_LM_QC=cpu_q4 VOXCPM_LM_QC_SCOPE=mlp \
-  VOXCPM_DIT_QC=off VOXCPM_PREFILL_QC=cpu_q8 \
+  VOXCPM_DIT_QC=cpu_q4 VOXCPM_DIT_QC_SCOPE=mlp VOXCPM_PREFILL_QC=cpu_q8 \
   OMP_NUM_THREADS=3 taskset -c 5-7 ./build-qcs8550/examples/tts-bin --backend cpu --threads 3 \
   --model ../models/voxcpm1.5-0.5b-distill-unified-q4_0.gguf \
   --prompt-feat ../assets/mock/prefill.npz --manifest ../assets/mock/manifest.json \
@@ -173,7 +177,7 @@ ssh qu bash -se -- "$run" >"../assets/out/$run.log" 2>&1 <<'BOARD' &&
 cd ~/code/voxcpm1.5-qcom/inference
 export LD_LIBRARY_PATH="$PWD/build-qcs8550/ggml/src"
 export VOXCPM_LM_QC=cpu_q4 VOXCPM_LM_QC_SCOPE=mlp
-export VOXCPM_DIT_QC=off VOXCPM_PREFILL_QC=cpu_q8
+export VOXCPM_DIT_QC=cpu_q4 VOXCPM_DIT_QC_SCOPE=mlp VOXCPM_PREFILL_QC=cpu_q8
 OMP_NUM_THREADS=3 taskset -c 5-7 ./build-qcs8550/examples/tts-bin \
   --backend cpu --threads 3 --timesteps 10 --enable-time-stretch --tempo 0.85 \
   --model ../models/voxcpm1.5-0.5b-distill-unified-q4_0.gguf \
@@ -188,7 +192,7 @@ awk -f scripts/rtf.awk "../assets/out/$run.log"
 
 ## SM6650 部署与合成
 
-**自动部署会清空并重建主机 `inference/voxcpm-mp/` 和设备 `/data/local/tmp/voxcpm-mp/`。** 设备需支持 `adb root`。准备好输入后执行 `bash scripts/e2e.sh`，可通过 `MODEL` 指定其他 GGUF 文件名。[脚本](scripts/e2e.sh)负责编译、推送和 L4，通过后自动合成并取回音频。自动部署会在打包前执行主机 L2。设备 L2 按下面的手动流程操作。
+**自动部署会清空并重建主机 `inference/voxcpm-mp/` 和设备 `/data/local/tmp/voxcpm-mp/`。** 设备需支持 `adb root`。默认 `q4_0` 会在主机 L2 中止，且未通过 L4。另行准备通过主机 L2 和 L4 的候选后，执行 `MODEL=voxcpm1.5-0.5b-distill-unified-dit_fsq_lm10-f16-q4_0.gguf bash scripts/e2e.sh`。该候选在 SM6650 上仍须通过设备 L4，测速时也要传入同一 `MODEL`。[脚本](scripts/e2e.sh)负责编译、推送和 L4，通过后自动合成并取回音频。自动部署会在打包前执行主机 L2。设备 L2 按下面的手动流程操作。
 
 ### SM6650 手动部署与 L2
 
@@ -201,6 +205,7 @@ adb push build-android/examples/{tts-bin,voxcpm-prefill-forward} "$dev/bin/"
 adb push build-android/ggml/src/libggml{,-base,-cpu}.so \
   "$HOME/android-ndk-r27d/toolchains/llvm/prebuilt/linux-x86_64/lib/clang/18/lib/linux/aarch64/libomp.so" "$dev/lib/"
 adb push ../models/{voxcpm1.5-0.5b-distill-unified-q4_0,voxcpm-tokenizer}.gguf "$dev/model/"
+adb shell "rm -rf $dev/mock" &&
 adb push ../assets/mock ../assets/out/zero_shot_prompt_feat.npz ../assets/zero_shot_prompt.txt "$dev/"
 adb shell "chmod +x $dev/bin/tts-bin $dev/bin/voxcpm-prefill-forward"
 adb shell "cd $dev && LD_LIBRARY_PATH=lib OMP_NUM_THREADS=3 taskset e0 \
@@ -215,7 +220,7 @@ L2 通过后定义共用启动函数并跑 L4。Android 的 `taskset e0` 对应 
 run_sm6650_tts() {
   adb shell "cd $dev && LD_LIBRARY_PATH=lib OMP_NUM_THREADS=3 \
     VOXCPM_LM_QC=cpu_q4 VOXCPM_LM_QC_SCOPE=mlp \
-    VOXCPM_DIT_QC=off VOXCPM_PREFILL_QC=cpu_q8 \
+    VOXCPM_DIT_QC=cpu_q4 VOXCPM_DIT_QC_SCOPE=mlp VOXCPM_PREFILL_QC=cpu_q8 \
     taskset e0 ./bin/tts-bin --backend cpu --threads 3 --timesteps 10 \
     --model model/voxcpm1.5-0.5b-distill-unified-q4_0.gguf --tokenizer model/voxcpm-tokenizer.gguf $1"
 }
@@ -238,7 +243,7 @@ awk -f scripts/rtf.awk ../assets/out/sm6650.log
 
 固定克隆音色、文本、seed 和 `--timesteps 10 --enable-time-stretch --tempo 0.85`。**RTF = (prefill 耗时 + decode 耗时) / 变速后音频时长**，使用相同时间单位，排除加载、建图和预热。
 
-- **QCS8550** 每轮重复执行完整的[合成命令块](#qcs8550-合成)，由 `run` 自动为音频和日志添加同一时间戳。VoxCPM-0.5B 蒸馏版的示例短句在按核加权之前的三核 performance 模式下 [RTF 中位数为 0.826](../docs/quantization-qa.md#44-dit-五列矩阵乘法)，VoxCPM1.5 适配后重测。板子持续负载后比冷启慢约 4.6%，空闲 10 分钟才恢复。比较两个配置时要交错运行，只报单轮时连同板温一起报告。
+- **QCS8550** 每轮重复执行完整的[合成命令块](#qcs8550-合成)，由 `run` 自动为音频和日志添加同一时间戳。VoxCPM1.5 蒸馏版在役影子配置下示例短句的 [RTF 中位数为 2.287](../docs/architecture.md#74-qcs8550-复测记录voxcpm15-2026-12-20)（默认 `q4_0` 未通过 L4，仅作性能记录。DiT 332 ms/帧，九列回退 ggml），**未达实时**；VoxCPM-0.5B 蒸馏版同板为 0.826。板子持续负载后比冷启慢约 4.6%，空闲 10 分钟才恢复。比较两个配置时要交错运行，只报单轮时连同板温一起报告。
 - **SM6650** 通过同配置 L4 后运行 `bash scripts/bench_rtf.sh 3`。脚本使用 `adb root`，切换到 performance，退出时恢复 walt。逐轮日志和音频保存在 `autoresearch/logs/`。另行记录温度，约 45 °C 以上可能降频。
 
 `scripts/rtf.awk` 从单轮串行日志读取两段耗时和 `[audio]` 的 `output_s`。日志中的 `prefill+decoder` 使用原始音频时长，`RTF_output` 包含建图、预热和背压，均需与上述口径区分。并行 VAE 的 decoder 计时不可用。
@@ -247,7 +252,7 @@ awk -f scripts/rtf.awk ../assets/out/sm6650.log
 
 ## DiT 五列矩阵乘法
 
-本节只适用于 VoxCPM-0.5B 蒸馏版。VoxCPM1.5 每分支序列为 9 列，蒸馏版单分支，官方版双分支，五列内核不会命中，当前回退 ggml，是否扩展见[待决策](../docs/migration-voxcpm1.5.md#5-待决策)。以下为实现说明和旧模型的复验要求。
+本节只适用于 VoxCPM-0.5B 蒸馏版。VoxCPM1.5 每分支序列为 9 列，蒸馏版单分支，官方版双分支，五列内核不会命中，当前回退 ggml。以下为实现说明和旧模型的复验要求。
 
 支持 FP16FML 的 ARM64 Linux 和 Android 设备默认启用。仅对连续 F16 权重、连续 F32 输入、单请求 5 列且内积长度为 1024 或 4096 的 DiT 注意力和 MLP 使用。权重文件和启动参数无需更改。设置 `VOXCPM_DIT_FMLAL=off` 可单独回退到 ggml 矩阵乘法，影子精度保持不变。
 
@@ -270,7 +275,7 @@ Android 默认 `off`，SM6650 完成独立复验后再改默认值。要在 QCS8
 
 ### QCS8550 专项检查
 
-以下两节的专项检查、同源回放和 `dit_distill.npz` 均针对 VoxCPM-0.5B 蒸馏 DiT。
+`dit_distill.npz` 为 VoxCPM1.5 学生检查点的 128 帧开环参考（`[N,64,4]`），同源回放须用 1.5 蒸馏 GGUF。`dit-matmul-test` 只覆盖五列内核，仅对 VoxCPM-0.5B 有意义，1.5 的九列输入回退 ggml，该测试在 1.5 构建上通过不代表加速路径被覆盖。
 
 QCS8550 的[同源开环回放命令](../docs/quantization-qa.md#41-蒸馏-dit-开环对拍)从仓库根目录执行。以下测试从主机 `inference/` 目录执行。
 
@@ -293,7 +298,7 @@ adb push ../assets/mock/dit_distill.npz "$dev/mock/" &&
 adb shell "cd $dev && export LD_LIBRARY_PATH=lib OMP_NUM_THREADS=3 &&
   taskset e0 ./bin/dit-qc-test && taskset e0 ./bin/dit-row-split-test && taskset e0 ./bin/dit-matmul-test &&
   VOXCPM_DIT_QC=cpu_q4 VOXCPM_DIT_QC_SCOPE=mlp VOXCPM_PREFILL_QC=cpu_q8 \
-  taskset e0 ./bin/voxcpm-dit-replay model/voxcpm1-0.5b-distill-unified-q4_0.gguf mock/dit_distill.npz \
+  taskset e0 ./bin/voxcpm-dit-replay model/voxcpm1.5-0.5b-distill-unified-q4_0.gguf mock/dit_distill.npz \
   > out/dit-sm6650.csv" &&
 adb pull "$dev/out/dit-sm6650.csv" ../assets/out/
 ```

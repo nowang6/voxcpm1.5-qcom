@@ -73,7 +73,7 @@ class TtsEngine {
     void decode_window(const float* z_ct, std::vector<float>& chunk);
 
     // ---- 增量流式 VAE（conv 状态缓存；默认 CPU 单图路径）----
-    /** 按 patches_ 拼装 z：[6 帧历史前缀 + 2N 新区]（L2 [C,T] 列主序，预置全零）。
+    /** 按 patches_ 拼装 z：[6 帧历史前缀 + P·N 新区]（P=patch_size，L2 [C,T] 列主序，预置全零）。
      *  新帧恒取 patches_ 尾部 n_real 个 patch：pad_zeros_after=false（正常）
      *  贴新区尾部；=true（flush）贴新区头部。 */
     void compose_vae_z(int n_real_patches, bool pad_zeros_after, std::vector<float>& z) const;
@@ -84,7 +84,7 @@ class TtsEngine {
     voxcpm::VoxCPMBackend& vae_backend() {
         return vae_backend_ ? *vae_backend_ : *backend_;
     }
-    /** prompt 尾 2 patch 预热：专用 T_new=4 小图一次性消费 p₋₂,p₋₁
+    /** prompt 尾 2 patch 预热：专用 T_new=2·patch_size 小图一次性消费 p₋₂,p₋₁
      *  （无零填充帧经过 pw——bias 使显式零帧 ≠ 隐式零 pad），音频丢弃，
      *  状态与离线整序列解码严格一致（N=1↔N=3 全序列逐位相同的前提） */
     void vae_warmup();
@@ -107,10 +107,10 @@ class TtsEngine {
     std::vector<double> sonic_ms_per_80_, sonic_call_ms_, vae_audio_ms_;
     size_t output_samples_ = 0;
 
-    // §1 manifest / 文本
+    // §1 manifest / 文本（sample_rate_/patch_len_ 以 GGUF 为准，manifest 只做交叉校验，§2 赋值）
     vio::JsonValue manifest_;
-    int sample_rate_ = 16000;
-    int patch_len_ = 1280;
+    int sample_rate_ = 0;
+    int patch_len_ = 0;
     std::string text_, prompt_text_;
 
     // §2 后端 / 画像 / 模型
@@ -132,7 +132,7 @@ class TtsEngine {
     std::unique_ptr<voxcpm::PrefillModel> prefill_;
     int hidden_size_ = 0;
     int channel_size_ = 0;  // 64
-    int patch_size_ = 0;    // 2
+    int patch_size_ = 0;    // GGUF voxcpm_dit_config_patch_size（VoxCPM-0.5B=2，VoxCPM1.5=4）
     int in_dim_ = 0;
 
     // §3 分词
@@ -160,8 +160,18 @@ class TtsEngine {
     int effective_max_ = 0;
 
     // §8 VAE 解码图
-    static constexpr int kVAELatentFramesPerChunk = 6;
-    static constexpr int kVAELatentHistory = 6;  // = voxcpm::AudioVAE::kStreamLatentHistory
+    // 历史前缀帧数是模型结构常量：decoder model.0 深度卷积 k7、pad 3 ⇒ 6 帧因果左邻域。
+    // 与 patch_size 无关，VoxCPM-0.5B→1.5 迁移时**不得**改动。
+    static constexpr int kVAELatentHistory = static_cast<int>(voxcpm::AudioVAE::kStreamLatentHistory);
+    /** --vae-window 滚动窗帧数 = 3 个 patch（旧 A/B 基线）；patch_size=4 时为 12 */
+    int vae_window_frames() const {
+        return 3 * patch_size_;
+    }
+    /** 增量稳态图每次调用解的新 latent 帧数 = N × patch_size（N=3、VoxCPM1.5 时为 12）。
+     *  图形状（build_vae_decoder）与 z 拼装（compose_vae_z）必须用同一表达式。 */
+    int vae_steady_frames() const {
+        return patch_size_ * options_.vae_decode_every;
+    }
     std::unique_ptr<voxcpm::VoxCPMContext> vae_ctx_;
     ggml_tensor* vae_latent_ = nullptr;
     ggml_tensor* vae_audio_ = nullptr;
@@ -170,8 +180,8 @@ class TtsEngine {
     bool vae_incremental_ = false;
     int vae_pending_ = 0;                  // 已生成、未解码的 AR 帧数
     int vae_warmup_calls_ = 0;             // 预热调用数（统计口径，恒 =1）
-    voxcpm::AudioVAEStreamBank vae_bank_;  // 17 站点 host 影子（~453KB）
-    // 预热专用小图（T_new=2·patch_size_=4，恰好装 p₋₂,p₋₁；与稳态图共存于 vae_ctx_）
+    voxcpm::AudioVAEStreamBank vae_bank_;  // 站点数 4·blocks+1（0.5B 17 / 1.5 21），host 影子 ~636KB
+    // 预热专用小图（T_new=2·patch_size，恰好装 p₋₂,p₋₁；与稳态图共存于 vae_ctx_）
     ggml_tensor* vae_latent_warmup_ = nullptr;
     ggml_tensor* vae_audio_warmup_ = nullptr;
     ggml_cgraph* vae_graph_warmup_ = nullptr;

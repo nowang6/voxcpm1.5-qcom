@@ -192,7 +192,7 @@ EXT_CASES = [(2, 33, 15), (3, 9, 0)]   # --extend：长序列统计误差随 T �
 # 门槛严格一致（逐项占用不变），仅消除未来夹具幅值平移的耦合。
 # 依据与换算表：docs/quantization-qa.md §6.1。
 #
-# VoxCPM1.5 沿用原相对门槛。两项已知超差与复现记录见 docs/precision-voxcpm15-20261220.md#5-原量化版超差复验。
+# VoxCPM1.5 沿用原相对门槛。两项已知超差见 quantization/README.md 的验收快照。
 REAL_GATES = {
     "feat_embed": (4.9e-3, 0.9999),        # 1.0e-2 ÷ 2.042
     "combined_embed": (4.9e-3, 0.9999),

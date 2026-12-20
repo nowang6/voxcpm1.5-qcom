@@ -1,6 +1,6 @@
 # model-export —— VoxCPM1.5 统一模型导出
 
-> 代码已按 VoxCPM1.5 迁移（2026-12-20）：六腿对拍 `1e-6` 通过，`assets/mock/` 已重录（T=141，128 帧）。改动清单见[迁移说明](../docs/migration-voxcpm1.5.md#31-model-export)。
+> 代码已按 VoxCPM1.5 迁移（2026-12-20）：六腿对拍 `1e-6` 通过，`assets/mock/` 已重录（T=141，128 帧）。模型布局与张量数见[产物契约](../docs/architecture.md#2-产物契约)。
 
 ## 目录结构
 

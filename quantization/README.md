@@ -2,7 +2,7 @@
 
 从同源 FP16 GGUF 生成混合精度 GGUF，按[量化验收标准](../docs/quantization-qa.md)验证文件和模型精度。以下命令在 `quantization/` 目录执行，默认验收 [VoxCPM1.5 CFG 蒸馏版](../README.md#1-导出模型和分词器)。
 
-> L0 通过，L1 有 13/15 项通过，`lm_hidden` 和 `seam_fsq` 超差。主机 L2 已能运行，按原门槛未通过。见 [L1 超差分析](../docs/precision-voxcpm15-20261220.md#5-原量化版超差复验)。合成链路和设备验收待完成。
+> L0 通过，L1 有 13/15 项通过，`lm_hidden` 和 `seam_fsq` 超差。主机 L2 已能运行，按原门槛未通过。默认量化版也未通过 L4，见[验收快照](#验收快照)。
 
 | 版本 | GGUF 张量数 | Q4_0 / Q8_0 / F16 | FP16 → 量化后大小 |
 |---|---:|---:|---:|
@@ -12,7 +12,7 @@
 | VoxCPM-0.5B 官方版 | 468 | 13 / 258 / 197 | 1295.46 → 711.73 MiB |
 
 
-另有两份[FP16 分组实验候选](../docs/precision-voxcpm15-20261220.md)已通过 L0、L1 和主机 L2，原默认产物保持不变。优先验证 DiT、FSQ 与 10 个 Base LM 层保留 F16 的版本，大小 1,103.76 MiB。
+另有两份 FP16 分组实验候选已通过 L0、L1 和主机 L2，原默认产物保持不变。其中 `dit_fsq_lm10` 保留 DiT、FSQ 与 10 个 Base LM 层的 F16 权重，大小 1,103.76 MiB，已通过主机和 [QCS8550 的 L4](../docs/architecture.md#74-qcs8550-复测记录voxcpm15-2026-12-20)。
 
 ## 目录结构
 
@@ -120,7 +120,7 @@ SKIP_L2=1 ./run_qa.sh       # 仅检查量化时显式跳过 L2（日志标明"L
 `voxcpm1.5-0.5b-distill-unified-fp16.gguf`，学生检查点 `k12_single_v1/final`（sha256 `0b5c9f2e…`）。
 环境：torch 2.15.0+cu132 / transformers 5.27.1，`prefill.npz` T=141（text 119 / audio 22，sha256 `e0ccb978…`），
 两次同机重录逐位一致；`lm_steps.npz` 与 `captures/` 为 128 帧（CUDA 生成侧非确定性，帧数在 116～128 间浮动）。
-复现命令与逐项结果见 [L1 超差分析](../docs/precision-voxcpm15-20261220.md#5-原量化版超差复验)。
+复现命令见[主机回归](../docs/quantization-qa.md#1-主机回归)。
 
 | 环节 | 实测 |
 |---|---|
@@ -132,7 +132,7 @@ SKIP_L2=1 ./run_qa.sh       # 仅检查量化时显式跳过 L2（日志标明"L
 | ③ Base LM 单步 | raw 1.437e-1 / r=0.99994；fsq 5.334e-2（信息参考线 1/27≈3.7e-2，**超出**，同属 FSQ 格点翻转）、stop 2.093e-1、kv 3.710e-2 |
 | ④ Residual LM 单步 | res 2.099e-2 / r=0.99999；mu 2.094e-2 / r=0.99998；kv 2.339e-2 |
 | ⑤ Feat Encoder | mock curr_embed 7.240e-3 / r=0.99996；真实开环 128 步 curr_embed min cos 0.99993（≥0.999）、feat_out min cos 0.99998 |
-| L2 / L4 | 主机 L2 候选的 `lm_hidden` 和 `residual_hidden` 超差，同源 FP16 的 `feat_encoder_out` 超差。L4 未运行。 |
+| L2 / L4 | 主机 L2 默认量化版的 `lm_hidden` 和 `residual_hidden` 超差，同源 FP16 的 `feat_encoder_out` 超差。默认量化版 L4 首帧 mu cos 在主机为 0.998857，在 QCS8550 为 0.998910，均低于 0.999。 |
 
 ### VoxCPM-0.5B 蒸馏产物（2026-12-10，旧在役，L0–L2 + 主机 L4 通过；钉定夹具 FIXTURE_SEED=20260920）
 

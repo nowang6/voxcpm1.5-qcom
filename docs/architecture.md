@@ -1,10 +1,10 @@
 # VoxCPM1.5-QNN 架构与设计决策
 
 VoxCPM1.5 在 Linux x86_64 主机上导出、量化和验证，在高通 ARM64 设备上用三个 CPU 核合成语音。
-VoxCPM1.5 官方 DiT 通过有条件、无条件两路计算 CFG。[蒸馏](../cfg-distill/README.md)学生 `k12_single_v1` 只算一路，已导出并量化，L0 通过，L1 与主机 L2 未通过，详见[实测记录](precision-voxcpm15-20261220.md#5-原量化版超差复验)。
+VoxCPM1.5 官方 DiT 通过有条件、无条件两路计算 CFG。[蒸馏](../cfg-distill/README.md)学生 `k12_single_v1` 只算一路，已导出并量化，L0 通过，L1 与主机 L2 未通过，详见[量化验收快照](../quantization/README.md#验收快照)。
 唯一合成入口 `tts-bin` 接收目标文本、参考音色特征和转写，输出 44.1 kHz PCM16 WAV。
 
-**合成和评测仍待迁移。** 本文的层数、张量数和生成流程按 VoxCPM1.5 的配置与权重描述；标注"VoxCPM-0.5B"的表格、门槛和实测记录是旧模型的校准依据，替换前继续有效。两版差异和改动清单见[迁移说明](migration-voxcpm1.5.md)。
+**合成链路已按 VoxCPM1.5 迁移（2026-12-20），评测仍待迁移。** 主机 ctest 10 项通过；FP16 与 `dit_fsq_lm10` 候选通过主机和 QCS8550 的 L4，默认 `q4_0` 的 frame0 mu cos 为 0.9989 未达 0.999；QCS8550 三核在役影子下 RTF 中位数 2.287（默认 `q4_0` 未通过 L4，仅作性能记录），**未达实时**，见[1.5 复测记录](#74-qcs8550-复测记录voxcpm15-2026-12-20)。本文的层数、张量数和生成流程按 VoxCPM1.5 的配置与权重描述；标注"VoxCPM-0.5B"的表格、门槛和实测记录是旧模型的校准依据，替换前继续有效。
 
 - 修改模型或量化策略时，先核对[产物契约](#2-产物契约)和[验收范围](#5-验证与误差归因)。
 - 修改推理代码时，先看[生成流程](#3-一次合成如何执行)和[运行时约束](#6-推理运行时)。
@@ -120,7 +120,7 @@ mu、cond、噪声 x0 → DiT → 当前 patch → 流式 AudioVAE → 变速 �
 ggml 沿行宽分块，直接使用卷积核宽度常常无法对齐。量化器把三维卷积核折叠成二维，保持扁平元素顺序不变。
 运行时再按计算布局重排转置卷积权重。实验类型与完整优先级见[量化说明](../quantization/README.md)。
 
-表中的依据来自 VoxCPM-0.5B 的实验。VoxCPM1.5 的 DiT 和解码器层数、卷积核宽度都已变化。2026-12-20 已用同一规则量化 1.5 蒸馏候选（DiT 第 1～7 层 21 个 SwiGLU 矩阵 Q8_0，解码器 16 Q4_0 / 5 Q8_0），L0 通过；L0/L1 不覆盖 DiT 与 VAE 的数值，D4 在 1.5 上的结论须待 inference 迁移后用 L4 和蒸馏开环回放重新校准，不能直接沿用旧结论。
+表中的依据来自 VoxCPM-0.5B 的实验。VoxCPM1.5 的 DiT 和解码器层数、卷积核宽度都已变化。2026-12-20 已用同一规则量化 1.5 蒸馏候选（DiT 第 1～7 层 21 个 SwiGLU 矩阵 Q8_0，解码器 16 Q4_0 / 5 Q8_0），L0 通过；L0/L1 不覆盖 DiT 与 VAE 的数值。合成链路迁移后的首句 L4 已跑通（FP16 mu cos 0.999750），但 D4 在 1.5 上的离线量化范围仍须用多语句 L4 和蒸馏开环回放重新校准，不能直接沿用旧结论。
 
 ## 5. 验证与误差归因
 
@@ -188,8 +188,8 @@ GQA 由 `flash_attn_ext` 直接处理不同的查询头和 KV 头数量，禁止
 | Prefill | `VOXCPM_PREFILL_QC=cpu_q8` | 序列前向使用 Q8_0 副本，L2 工具默认关闭此项 |
 | LM 单步 | `VOXCPM_LM_QC=cpu_q4`，范围 `mlp` | 双 LM 的 MLP 使用 Q4_0 副本，与 prefill 分开选择 |
 | DiT（VoxCPM-0.5B 蒸馏版） | `VOXCPM_DIT_QC=cpu_q4`，范围 `mlp` | 兼容旧参数，保留 GGUF 精度，仅重排第 1～3 层已有的 9 个 Q8_0 SwiGLU 矩阵 |
-| DiT（VoxCPM1.5 蒸馏候选） | 先设 `off` | 保持 44 个 F16 矩阵，只允许重排第 1～7 层的 21 个 Q8_0 SwiGLU 矩阵，须独立复验 |
-| DiT（VoxCPM1.5 官方版） | 待定，适配后先 `off` | 精度保护只对蒸馏模型生效，`cpu_q4 + mlp` 会把 8 层的 24 个 MLP 矩阵降为 Q4_0，见[待决策](migration-voxcpm1.5.md#5-待决策) |
+| DiT（VoxCPM1.5 蒸馏版） | `VOXCPM_DIT_QC=cpu_q4`，范围 `mlp` | 保持 44 个 F16 矩阵，只重排第 1～7 层的 21 个 Q8_0 SwiGLU 矩阵。QCS8550 已核对 `q8_copy=21`、转精度计数全 0。DiT 全 F16 的候选（`*-f16-q4_0`）无 Q8_0 可重排，关闭影子后无 DiT 派生日志，此时三个 QC 开关须全 `off` |
+| DiT（VoxCPM1.5 官方版） | `off` | 精度保护只对蒸馏模型生效，`cpu_q4 + mlp` 会把 8 层的 24 个 MLP 矩阵降为 Q4_0，因此官方版关闭 DiT 影子 |
 
 [DiT](../inference/src/unified-cfm.cpp)预计算时间条件表和 F32 常量。VoxCPM-0.5B 蒸馏版单请求每步的序列由 1 个条件向量、2 个前缀位置和 2 个带噪位置组成，共 5 列。
 支持 FP16FML 的 ARM64 CPU 对这 5 列使用[五列矩阵乘法](../inference/src/dit-matmul.cpp)。VoxCPM1.5 的序列为 1 + 4 + 4 = 9 列，且官方 DiT 走双分支，内核不会命中，当前回退 ggml。
@@ -199,11 +199,12 @@ GQA 由 `flash_attn_ext` 直接处理不同的查询头和 KV 头数量，禁止
 ### 6.4 流式 AudioVAE
 
 [AudioVAE](../inference/src/audio-vae.cpp)使用通道连续的 `[C,T,1]` 布局，将转置卷积权重重排为 `W_cat [Cin,K·Cout]`。
-因果卷积无需未来帧，解码器按站点保存状态，跨调用复用历史信息（D11）。VoxCPM-0.5B 解码器有 17 处站点；VoxCPM1.5 改为 5 级上采样、`decoder_dim` 2048，站点数和缓冲须在适配后按 `[stream-state]` 日志重新核对。
+因果卷积无需未来帧，解码器按站点保存状态，跨调用复用历史信息（D11）。站点数为 `4 × 块数 + 1`：VoxCPM-0.5B 4 块 17 处，VoxCPM1.5 5 块 21 处（QCS8550 实测 host 影子 622 KB）。
 
 - **预热**用参考音频末尾两个 patch，专用图只消费这两个 patch 的 latent 帧（VoxCPM1.5 为 8 帧，VoxCPM-0.5B 为 4 帧），避免前置补零经过卷积偏置后污染状态。
-- **稳态**默认每积累 3 个 patch 解码一次。每次只处理新增的 12 个 latent 帧（VoxCPM-0.5B 为 6 帧），停止时输出剩余有效音频。
-- **回归对照**可用 `--vae-window` 恢复滚动 3 个 patch、逐轮重解码的旧路径。
+- **稳态**默认每积累 3 个 patch 解码一次。每次只处理新增的 12 个 latent 帧（VoxCPM-0.5B 为 6 帧），停止时输出剩余有效音频。z 布局为 `[6 帧历史 | 12 帧新区]`；历史前缀 6 帧来自 model.0 深度卷积 k7 的因果左邻域，是模型结构常量，引擎用 `static_assert` 将其绑定到 `AudioVAE::kStreamLatentHistory`。
+- **回归对照**可用 `--vae-window` 恢复滚动 3 个 patch、逐轮重解码的旧路径。VoxCPM1.5 两条路径前 6 帧输出的 Pearson 为 0.999850。
+- **采样率与 patch 长度**以 GGUF 为准（`voxcpm_audio_vae_config_sample_rate`、`encoder_rates` 乘积 × `patch_size`），`--manifest` 的值只做交叉校验，不一致即退出。
 
 ## 7. 部署与基准
 
@@ -224,12 +225,12 @@ GQA 由 `flash_attn_ext` 直接处理不同的查询头和 KV 头数量，禁止
 
 按[QCS8550 部署步骤](../inference/README.md#qcs8550-部署与合成)同步并通过 L4 后，在板端仓库的 `inference/` 目录运行。
 Android 使用 [SM6650 部署命令](../inference/README.md#sm6650-部署与合成)和 `taskset e0`。
-VoxCPM1.5 的影子配置待设备验证，示例先关闭 DiT 影子。VoxCPM-0.5B 蒸馏版改用 `VOXCPM_DIT_QC=cpu_q4 VOXCPM_DIT_QC_SCOPE=mlp`。
+VoxCPM1.5 蒸馏版的在役影子配置已在 QCS8550 核对（2026-12-20）：LM `cpu_q4 + mlp`、prefill `cpu_q8`、DiT `cpu_q4 + mlp`（只重排 21 个 Q8_0）。keep-f16 候选（`*-f16-q4_0`、`*-fp16`）三个开关须全 `off`，否则恢复的 F16 会被再量化。VoxCPM-0.5B 蒸馏版用 `VOXCPM_DIT_QC=cpu_q4 VOXCPM_DIT_QC_SCOPE=mlp VOXCPM_PREFILL_QC=cpu_q8`。
 
 ```bash
 mkdir -p ../assets/out
 VOXCPM_LM_QC="${VOXCPM_LM_QC:-cpu_q4}" VOXCPM_LM_QC_SCOPE="${VOXCPM_LM_QC_SCOPE:-mlp}" \
-VOXCPM_DIT_QC="${VOXCPM_DIT_QC:-off}" VOXCPM_PREFILL_QC=cpu_q8 \
+VOXCPM_DIT_QC="${VOXCPM_DIT_QC:-cpu_q4}" VOXCPM_DIT_QC_SCOPE="${VOXCPM_DIT_QC_SCOPE:-mlp}" VOXCPM_PREFILL_QC=cpu_q8 \
 OMP_NUM_THREADS=3 LD_LIBRARY_PATH="$PWD/build-qcs8550/ggml/src" \
   taskset -c 5-7 ./build-qcs8550/examples/tts-bin --backend cpu --threads 3 \
   --model ../models/voxcpm1.5-0.5b-distill-unified-q4_0.gguf \
@@ -263,6 +264,17 @@ L2 全部通过。L4 的 cond0 最大绝对误差为 0，首帧 mu 余弦相似�
 
 两句分别生成 35 和 57 帧，平均每帧解码约 53 ms。较短一句的 prefill 占总计算时间的 16%，较长一句占 11%。
 比较不同构建的 RTF 时应固定目标文本、音色、seed 和变速参数。
+
+### 7.4 QCS8550 复测记录（VoxCPM1.5，2026-12-20）
+
+蒸馏模型，CPU5～7 performance，3 线程，AR 与 VAE 串行，九列 DiT 回退 ggml。两句各自三轮，克隆音色、seed 42、10 步、0.85 倍速，三轮 WAV 逐字节一致，板温 47～50 °C。
+
+| 配置 | 模型 | 帧数 | Prefill | Decode | 合计 | 变速后时长 | RTF 中位数 |
+|---|---|---:|---:|---:|---:|---:|---:|
+| 在役影子：LM `cpu_q4+mlp`，prefill `cpu_q8`，DiT `cpu_q4+mlp`（重排 21 个 Q8_0） | 默认 `q4_0` | 28 | 422 ms | 11611 ms | 12033 ms | 5.260794 s | 2.287 |
+| 三开关全 `off` | `dit_fsq_lm10` 候选 | 30 | 1768 ms | 32733 ms | 34501 ms | 5.649932 s | 6.106 |
+
+目标文本"你好，欢迎体验 VoxCPM 语音合成模型。"。每帧 418 ms 中 DiT 332、VAE 56、LM 15、FeatEncoder 15。对比同板 0.5B 在役配置的 0.826，**1.5 未达实时**：DiT 层数翻倍、序列由 5 列变 9 列，且五列 FMLAL 内核不命中而回退通用 ggml F16 矩阵乘（0.5B 上该内核曾把 DiT 从 115.7 降至 39.4 ms/帧）。默认 `q4_0` 的 L4 frame0 mu cos 为 0.998910 未达 0.999，按规则该行 RTF 仅作性能记录；`dit_fsq_lm10` 通过 L4 但三开关全关，无 I8MM 加速。
 
 ## 8. 设计决策记录
 

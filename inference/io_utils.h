@@ -251,11 +251,14 @@ inline NpyArray read_npz_array(const std::string& path, const std::string& membe
 
 // PyTorch [1, C, T] 行主序 → ggml ne=[C, T] 列主序（data[c + t*C]）。
 // DiT 输入（mu 之外的 cond/x0/latent）与 VAE 无关的特征类张量用这个。
-inline std::vector<float> npy_to_2d_ct(const NpyArray& a, int expected_c) {
+inline std::vector<float> npy_to_2d_ct(const NpyArray& a, int expected_c, int expected_t) {
     if (a.shape.size() != 3 || a.dim(0) != 1) die("expected [1, C, T], got dim=" + std::to_string(a.shape.size()));
     const int64_t C = a.dim(1);
     const int64_t T = a.dim(2);
     if (C != expected_c) die("channel mismatch: npz=" + std::to_string(C) + " vs model=" + std::to_string(expected_c));
+    if (T != expected_t)
+        die("patch_size 不符，疑为旧模型夹具残留，请完整替换 mock 目录: npz=" + std::to_string(T) +
+            " vs model=" + std::to_string(expected_t));
     std::vector<float> out(static_cast<size_t>(C) * static_cast<size_t>(T));
     for (int64_t c = 0; c < C; ++c) {
         for (int64_t t = 0; t < T; ++t) {

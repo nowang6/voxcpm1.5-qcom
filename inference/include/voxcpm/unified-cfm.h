@@ -36,15 +36,15 @@ struct UnifiedCFMConfig {
     int intermediate_size = 4096;
     int n_heads = 16;
     int n_kv_heads = 2;
-    int n_layer = 4;
+    int n_layer = 8;  // GGUF 覆盖（VoxCPM-0.5B=4，VoxCPM1.5=8）
     int head_dim = 64;
     int in_channels = 64;  // = feat_dim（与 dit.in_proj.weight->ne[0] 一致）
-    int patch_size = 2;
+    int patch_size = 4;    // GGUF 覆盖（0.5B=2，1.5=4）；每步序列 = 1 + patch(cond) + patch(x)
     int out_channels = 64;
-    int max_length = 64;  // RoPE 表维度（DiT 实际 seq=5）
+    int max_length = 64;  // RoPE 表维度（DiT 实际 seq = 1 + 2·patch_size：0.5B 5、1.5 9）
     float rms_norm_eps = 1e-5f;
     float rope_freq_base = 10000.0f;
-    int rope_original_max = 64;            // ≤ 此长度用 short_factor；> 此长度才用 long_factor
+    int rope_original_max = 64;            // ≤ 此长度用 short_factor；> 此长度才用 long_factor（键未导出，沿用默认）
     std::vector<float> rope_short_factor;  // 32 floats（head_dim/2）
     std::vector<float> rope_long_factor;   // 32 floats（备用；DiT 不会用到）
 
@@ -131,7 +131,8 @@ class LocDiTModel {
     LocDiTModel& operator=(const LocDiTModel&) = delete;
 
     /**
-     * @brief 从共享 VoxCPMWeightStore 加载 dit.* 权重（51 个张量 + 配置）
+     * @brief 从共享 VoxCPMWeightStore 加载 dit.* 权重（VoxCPM-0.5B 官方 51 / 蒸馏 55 个张量，VoxCPM1.5 官方 87 / 蒸馏
+     * 91 个 + 配置）
      */
     bool load_from_store(const std::shared_ptr<VoxCPMWeightStore>& store);
 

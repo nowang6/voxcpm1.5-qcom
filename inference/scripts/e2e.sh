@@ -32,8 +32,11 @@ step "1. 编译"
   && cmake -S . -B build-host -DCMAKE_BUILD_TYPE=Release \
   && cmake --build build-host -j"$(nproc)" )
 
-# 发布前先用本次构建和同一 GGUF 验证 L2，失败时不清理设备目录。
-( cd "$BASE" && ./build-host/examples/voxcpm-prefill-forward --threads 3 --model "../models/$MODEL" )
+# 发布前先用本次构建和同一 GGUF 验证 L2（L2 工具不读取影子开关），失败时不清理设备目录。
+# 注意：默认 q4_0 在现行 L2 门槛下未通过（见 quantization/README.md 的验收快照），
+# 需要 L2 通过的候选时用 MODEL=voxcpm1.5-0.5b-distill-unified-dit_fsq_lm10-f16-q4_0.gguf。
+( cd "$BASE" && \
+  ./build-host/examples/voxcpm-prefill-forward --threads 3 --model "../models/$MODEL" )
 
 # -Wno-deprecated: NDK toolchain 声明 cmake_minimum_required(VERSION 3.6)，
 # CMake 4.x 在 project() 初始化阶段必报 deprecated 警告，仅能命令行压制

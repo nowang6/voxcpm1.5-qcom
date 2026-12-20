@@ -24,9 +24,9 @@
 #include "../io_utils.h"
 
 struct Options {
-    std::string model_path = "../models/voxcpm1-0.5b-distill-unified-q4_0.gguf";
+    std::string model_path = "../models/voxcpm1.5-0.5b-distill-unified-q4_0.gguf";
     std::string tokenizer_path = "../models/voxcpm-tokenizer.gguf";
-    std::string prompt_feat_path;  // 必填：含 prompt_feat [T_a,2,64] 的 npz
+    std::string prompt_feat_path;  // 必填：含 prompt_feat [T_a,patch_size,64] 的 npz（VoxCPM1.5 为 [T_a,4,64]）
     std::string manifest_path;     // 可选：text/prompt_text/z* 等默认值来源
     std::string captures_dir;      // 对拍模式：录制噪声目录（可选）
     std::string reference_wav;     // 参考 wav（参考级指标，不设硬阈值）
@@ -42,10 +42,10 @@ struct Options {
     int max_frames = 0;  // 0 = effective_max（冒烟/截断用）
     bool use_cfg_zero_star = true;
     std::string backend_name = "cpu";  // 仅支持 cpu
-    int vae_decode_every = 3;          // --vae-decode-every N：增量模式每次 VAE 调用聚合的 AR 帧数（T=2N latent 帧）
-    bool vae_window = false;           // --vae-window：回退旧滚动 3-patch 窗逐帧重解码（A/B 基线）
-    bool parallel_vae = false;         // 显式启用独立 VAE 工作线程
-    bool serial_vae = false;           // --serial-vae：显式回退原串行路径
+    int vae_decode_every = 3;   // --vae-decode-every N：增量模式每次 VAE 调用聚合的 AR 帧数（T=patch_size·N latent 帧）
+    bool vae_window = false;    // --vae-window：回退旧滚动 3-patch 窗逐帧重解码（A/B 基线）
+    bool parallel_vae = false;  // 显式启用独立 VAE 工作线程
+    bool serial_vae = false;    // --serial-vae：显式回退原串行路径
     // 设备默认配置由 tts.cpp 设置；校准入口可显式指定以下参数。
     bool separate_vae = false;
     int ar_threads = 0;  // 0 = threads；Prefill 始终使用 threads
@@ -85,12 +85,13 @@ inline void print_usage(const char* argv0) {
         "  --tempo F  0.75～1.00，默认 0.85；未开启时忽略，1.00 完全旁路\n"
         "  --raw-out  另存后处理之前的音频，不改变 --reference 对拍语义\n"
         "  --play     Android OpenSL ES 分块播放（最多缓存 3×320ms，可能背压）\n"
-        "  --prompt-feat  参考音色 latent（npz 内含 prompt_feat [T_a,2,64]；端侧无\n"
+        "  --prompt-feat  参考音色 latent（npz 内含 prompt_feat [T_a,4,64]，VoxCPM-0.5B 为 [T_a,2,64]；端侧无\n"
         "                 VAE encoder，音色资产必须预录，如 assets/out/zero_shot_prompt_feat.npz）\n"
         "  --manifest     可选：text/prompt_text/use_cfg_zero_star 等默认值来源；\n"
         "                 不给则 --text/--prompt-text 必填\n"
         "  --vae-decode-every N  增量流式解码节奏（默认 3）：每 N 个 AR 帧一次 VAE 调用\n"
-        "             （T=2N latent 帧/调用，与 N=1 逐位一致；N=1 为零延迟档）\n"
+        "             （T=patch_size·N latent 帧/调用，VoxCPM1.5 为 4N；仅旧 0.5B 验证过与 N=1 逐位一致；N=1 "
+        "为零延迟档）\n"
         "  --vae-window  回退旧滚动 3-patch 窗逐帧重解码（A/B 基线；窗口模式下 N 不生效）\n"
         "  --x0-dir   对拍模式：逐帧取录制 x0（缺失帧回退现采）\n"
         "  文本需已归一化（数字读法等），本工具不做 TN（与 tools.tts 同口径）\n",

@@ -20,7 +20,7 @@
  *   - max 帧 = min(target_text_length*6+10, --max-len, KV容量-T)。
  *
  * 循环体每帧顺序（tts.py:194-248）：
- *   mu(④proj) → ②DiT ODE(cond 更新) → ①流式 VAE 取尾 1280 → stop 判定
+ *   mu(④proj) → ②DiT ODE(cond 更新) → ①流式 VAE 取尾 patch_len_ → stop 判定
  *   （用上一帧 ③ 的 stop_logits，stop 帧本身仍被解码）→ ⑤FeatEncoder →
  *   ③base_lm 单步 → ④residual_lm 单步。
  *
@@ -275,6 +275,7 @@ void TtsEngine::append_audio(const float* pcm, size_t samples) {
     const double elapsed = ms_since(t0) - (sink_write_ms_ - sink_before);
     sonic_process_ms_ += elapsed;
     sonic_call_ms_.push_back(elapsed);
+    // 固定 80 ms 参考窗归一化（与 patch 长度无关、跨模型可比；VoxCPM1.5 每 patch 为 160 ms）
     sonic_ms_per_80_.push_back(elapsed * (0.080 * sample_rate_) / samples);
 }
 
@@ -453,8 +454,9 @@ void TtsEngine::resolve_texts() {
         return v ? v->string : std::string(def);
     };
 
-    sample_rate_ = json_int("sample_rate", 16000);
-    patch_len_ = json_int("patch_len_samples", 1280);
+    // 仅记录 manifest 的声明值供 §2 与 GGUF 交叉校验；未给 --manifest 时为 0，跳过校验。
+    sample_rate_ = json_int("sample_rate", 0);
+    patch_len_ = json_int("patch_len_samples", 0);
 
     text_ = options_.text.empty() ? json_str("text", "") : options_.text;
     prompt_text_ = options_.prompt_text.empty() ? json_str("prompt_text", "") : options_.prompt_text;
@@ -643,7 +645,7 @@ void TtsEngine::load_models() {
 
     hidden_size_ = base_lm_.config().hidden_size;
     channel_size_ = dcfg.in_channels;  // 64
-    patch_size_ = dcfg.patch_size;     // 2
+    patch_size_ = dcfg.patch_size;     // GGUF voxcpm_dit_config_patch_size（0.5B=2，1.5=4）
 
     // 检查模型配置一致性
     if (res_lm_.config().hidden_size != hidden_size_ || dit_.config().hidden_size != hidden_size_)
@@ -651,6 +653,29 @@ void TtsEngine::load_models() {
     if (res_lm_.config().max_length != base_lm_.config().max_length) die("base/residual KV 容量不一致");
     if (dcfg.in_channels != feat_encoder_.config().in_dim)
         die("DiT in_channels 与 feat in_dim 不一致（prompt_feat 切片口径依赖二者相等）");
+
+    // 采样率与 patch 采样点数以 GGUF 为准，manifest 只做交叉校验。二者决定
+    // decode_vae_input 的切片长度（keep = n_real·patch_len_）与 WAV 头，不再使用
+    // 0.5B 时代的 16000/1280 兜底。
+    {
+        const int hop = vae_.config().hop_length();
+        if (hop != vae_.config().decode_hop_length())
+            die("encoder_rates 乘积 " + std::to_string(hop) + " ≠ decoder_rates 乘积 " +
+                std::to_string(vae_.config().decode_hop_length()) +
+                "（decode_vae_input 按 patch_len 切片的假设不成立）");
+        const int gguf_sr = vae_.config().output_sample_rate();
+        const int gguf_patch_len = hop * patch_size_;
+        if (manifest_.find("sample_rate") != nullptr && sample_rate_ != gguf_sr)
+            die("manifest sample_rate=" + std::to_string(sample_rate_) + " ≠ GGUF " + std::to_string(gguf_sr) +
+                "（夹具与模型不匹配，请重录 assets/mock）");
+        if (manifest_.find("patch_len_samples") != nullptr && patch_len_ != gguf_patch_len)
+            die("manifest patch_len_samples=" + std::to_string(patch_len_) + " ≠ GGUF hop×patch_size " +
+                std::to_string(gguf_patch_len) + "（夹具与模型不匹配，请重录 assets/mock）");
+        sample_rate_ = gguf_sr;
+        patch_len_ = gguf_patch_len;
+        std::fprintf(stderr, "[models] vae sr=%d hop=%d patch_size=%d → patch_len=%d 采样（%.0f ms/AR 帧）\n",
+                     sample_rate_, hop, patch_size_, patch_len_, 1000.0 * patch_len_ / sample_rate_);
+    }
     load_ms_ = ms_since(t_load_);
     std::fprintf(stderr,
                  "[models] load = %.1f ms | dit(ts=%d cfg=%g sway=%g temp=%g z*=%d distill=%d) base(L=%d) res(L=%d) "
@@ -686,7 +711,9 @@ void TtsEngine::build_prefill_inputs() {
     const vio::NpyArray pf_a = vio::read_npz_array(pf_path, "prompt_feat");
     if (pf_a.empty() || pf_a.shape.size() != 3 || pf_a.dim(1) != patch_size_ ||
         pf_a.dim(2) != feat_encoder_.config().in_dim)
-        die("prompt_feat 形状不是 [T_a,2,64]（音色 latent npz，如 record_mock 的 prefill.npz）: " + pf_path);
+        die("prompt_feat 形状不是 [T_a," + std::to_string(patch_size_) + "," +
+            std::to_string(feat_encoder_.config().in_dim) +
+            "]（音色 latent npz，如 record_mock 的 prefill.npz）: " + pf_path);
     prompt_feat_len_ = static_cast<int>(pf_a.dim(0));
     if (prompt_feat_len_ < 2) die("prompt_feat 不足 2 patch（流式前垫需要），暂不支持");
 
@@ -759,7 +786,7 @@ void TtsEngine::run_prefill() {
     lm_hidden_.assign(static_cast<size_t>(hidden_size_), 0.0f);
     residual_hidden_.assign(static_cast<size_t>(hidden_size_), 0.0f);
     {
-        VoxCPMContext graph_ctx(ContextType::Graph, 2048, 8192);
+        VoxCPMContext graph_ctx(ContextType::Graph, 4096, 8192);  // 与 tools/prefill_forward.cpp 对齐
         ggml_tensor* tok_t = graph_ctx.new_tensor_1d(GGML_TYPE_I32, prefill_len_);
         ggml_tensor* tm_t = graph_ctx.new_tensor_1d(GGML_TYPE_F32, prefill_len_);
         ggml_tensor* fm_t = graph_ctx.new_tensor_1d(GGML_TYPE_F32, prefill_len_);
@@ -823,7 +850,7 @@ void TtsEngine::slice_first_frame_cond() {
         const vio::NpyArray cond0 =
             std::filesystem::exists(cond0_path) ? vio::read_npz_array(cond0_path, "cond") : vio::NpyArray{};
         if (!cond0.empty()) {
-            const std::vector<float> cond_ref = vio::npy_to_2d_ct(cond0, channel_size_);
+            const std::vector<float> cond_ref = vio::npy_to_2d_ct(cond0, channel_size_, patch_size_);
             float dmax = 0.0f;
             for (size_t i = 0; i < cond_ref.size(); ++i)
                 dmax = std::max(dmax, std::fabs(cond_ref[i] - prefix_cond_[i]));
@@ -844,13 +871,15 @@ void TtsEngine::slice_first_frame_cond() {
 void TtsEngine::build_vae_decoder() {
     auto& decoder = vae_backend();
     using namespace voxcpm;
-    vae_ctx_ = std::make_unique<VoxCPMContext>(ContextType::Graph, 32768, 262144);
     vae_incremental_ = !options_.vae_window;
-    // 增量模式：z 含 kVAELatentHistory=6 帧历史前缀 + 2N 帧新区；
+    // 上下文默认只计一张图，增量模式还要容纳预热图。
+    constexpr int nodes = 4096;
+    const size_t extra = vae_incremental_ ? ggml_graph_overhead_custom(nodes, false) : 0;
+    vae_ctx_ = std::make_unique<VoxCPMContext>(ContextType::Graph, vae_incremental_ ? 8192 : 4096, nodes, extra);
+    // 增量模式：z 含 kVAELatentHistory=6 帧历史前缀 + patch_size·N 帧新区；
     // 窗口模式（--vae-window）：旧滚动 3-patch 窗（A/B 基线）
-    const int64_t t_new =
-        vae_incremental_ ? static_cast<int64_t>(2) * options_.vae_decode_every : kVAELatentFramesPerChunk;
-    const int64_t z_frames = vae_incremental_ ? kVAELatentHistory + t_new : kVAELatentFramesPerChunk;
+    const int64_t t_new = vae_incremental_ ? vae_steady_frames() : vae_window_frames();
+    const int64_t z_frames = vae_incremental_ ? kVAELatentHistory + t_new : vae_window_frames();
     vae_latent_ = vae_ctx_->new_tensor_2d(GGML_TYPE_F32, z_frames, channel_size_);
     ggml_set_input(vae_latent_);
     vae_audio_ =
@@ -867,9 +896,8 @@ void TtsEngine::build_vae_decoder() {
         std::fprintf(stderr, "[vae] 增量流式模式：N=%d（T=%lld latent 帧/调用，状态 %zu 站点 %.0f KB host 影子）\n",
                      options_.vae_decode_every, (long long)t_new, vae_bank_.sites.size(), state_floats * 4.0 / 1024.0);
         // 预热专用小图：T_new=2·patch_size 恰好装下 2 个 prompt patch。
-        // pw conv 有 bias ⇒ 显式零帧经 pw 输出 bias ≠ 隐式零 pad，稳态图
-        // （T=2N>4）预热必消费前导零帧、污染下游 conv 状态；小图一次调用
-        // 恰好消费 [p₋₂,p₋₁]，预热后状态 ≡ 离线整序列解码（N 任意）。
+        // 稳态图 N=1 装不下两个 patch，N=2 同形，N>2 需补零。
+        // 显式零帧经过带 bias 的逐点卷积会污染状态，因此统一用无填充的预热图。
         const int64_t t_warm = 2 * patch_size_;
         vae_latent_warmup_ = vae_ctx_->new_tensor_2d(GGML_TYPE_F32, kVAELatentHistory + t_warm, channel_size_);
         ggml_set_input(vae_latent_warmup_);
@@ -881,8 +909,8 @@ void TtsEngine::build_vae_decoder() {
         for (ggml_tensor* so : vae_warmup_wiring_.state_out) vae_ctx_->build_forward(vae_graph_warmup_, so);
         // 关键纪律：两张图共享 backend gallocr——必须先 reserve 完所有图
         // （取 max、buffer 一次到位）再逐个 alloc；reserve 触发扩容时 buffer
-        // realloc 搬家，已 alloc 图的全部张量 data 悬垂（N=1：稳态 T=2 <
-        // 预热 T=4 曾因此 SIGSEGV）。两图张量区域可互相覆写，靠既有
+        // realloc 搬家，已 alloc 图的全部张量 data 悬垂（N=1：稳态 T=patch_size <
+        // 预热 T=2·patch_size 曾因此 SIGSEGV）。两图张量区域可互相覆写，靠既有
         // "compute 前最后一刻 set input / compute 后即刻 get" 纪律保证正确。
         decoder.reserve_compute_memory(vae_graph_, "tts-bin.vae.decode");
         decoder.reserve_compute_memory(vae_graph_warmup_, "tts-bin.vae.warmup");
@@ -896,8 +924,7 @@ void TtsEngine::build_vae_decoder() {
 
 void TtsEngine::decode_window(const float* z_ct, std::vector<float>& chunk) {
     auto& decoder = vae_backend();
-    decoder.tensor_set(vae_latent_, z_ct, 0,
-                       static_cast<size_t>(kVAELatentFramesPerChunk) * channel_size_ * sizeof(float));
+    decoder.tensor_set(vae_latent_, z_ct, 0, static_cast<size_t>(vae_window_frames()) * channel_size_ * sizeof(float));
     vae_.prepare_decode_inputs(decoder);
     if (profile_ops_) profiler_.begin_call("vae_window");
     if (decoder.compute(vae_graph_) != GGML_STATUS_SUCCESS) die("VAE decode failed");
@@ -908,28 +935,29 @@ void TtsEngine::decode_window(const float* z_ct, std::vector<float>& chunk) {
 // =============================================================================
 // 增量流式 VAE（conv 状态缓存）
 //
-// 每次调用解 2N 个新 latent 帧（N=vae_decode_every），z 布局 [6 历史 + 2N 新区]
+// 每次调用解 patch_size·N 个新 latent 帧（N=vae_decode_every），z 布局 [6 历史 + P·N 新区]
 // （L2 [C,T] 列主序）。补零规则（因果性保证两侧补零均精确）：
 //   正常：真实帧贴新区尾部 → state_out 尾段恰终止于真实末帧；
 //   flush：真实帧贴新区头部 + 尾部补零 → 补零列不扰动前面输出，取头部采样精确。
-// 预热不走稳态图（T=2N>4 必消费前导零帧、pw bias 污染状态），见 vae_warmup。
+// 预热固定消费两个提示 patch，见 build_vae_decoder。
 // 禁止把已解码帧当新帧重喂：状态边界会错位（state 已终止于 f_{k−1}）。
 // =============================================================================
 
-// z 布局 [6 历史前缀 + 2N 新区]（L2 [C,T] 列主序，预置全零）。
+// z 布局 [6 历史前缀 + P·N 新区]（L2 [C,T] 列主序，预置全零）。
 // 新帧恒取 patches_ 尾部 n_real 个 patch，其前的 kVAELatentHistory 帧填历史
 // 前缀（model.0 dw 无图内状态，历史全靠 z 前缀提供 taps [u−6, u]）。
 // 流首前置零 / flush 尾部补零均由预置全零覆盖。
 void TtsEngine::compose_vae_z(int n_real_patches, bool pad_zeros_after, std::vector<float>& z) const {
-    const int t_new = 2 * options_.vae_decode_every;
+    const int t_new = vae_steady_frames();
     const int t_tot = kVAELatentHistory + t_new;
     z.assign(static_cast<size_t>(channel_size_) * t_tot, 0.0f);
     // patches_ = [p₋₂, p₋₁, f₀, f₁, …]（ct 布局 [C,P] per patch）
     const int total_frames = static_cast<int>(patches_.size()) * patch_size_;
-    const int new_vf_begin = total_frames - 2 * n_real_patches;
-    for (int tau = 0; tau < 2 * n_real_patches; ++tau) {
-        // 新区列：flush 时贴头（col = 6+tau），否则贴尾（col = Ttot−2n+tau）
-        const int col = pad_zeros_after ? kVAELatentHistory + tau : t_tot - 2 * n_real_patches + tau;
+    const int new_frames = patch_size_ * n_real_patches;
+    const int new_vf_begin = total_frames - new_frames;
+    for (int tau = 0; tau < new_frames; ++tau) {
+        // 新区列：flush 时贴头（col = 6+tau），否则贴尾（col = Ttot−P·n+tau）
+        const int col = pad_zeros_after ? kVAELatentHistory + tau : t_tot - new_frames + tau;
         const int vf = new_vf_begin + tau;
         if (vf < 0 || vf >= total_frames) continue;  // 流首前置零 / 越界（保持零）
         const std::vector<float>& src = patches_[static_cast<size_t>(vf / patch_size_)];
@@ -986,16 +1014,14 @@ void TtsEngine::decode_vae_input(const std::vector<float>& z, int n_real_patches
     // （与 tts_engine.cpp ⑦ 的"最后一刻写入"纪律同一原因）
     vae_.collect_stream_state(decoder, vae_bank_);
     const size_t keep = static_cast<size_t>(n_real_patches) * static_cast<size_t>(patch_len_);
+    if (keep > chunk.size()) throw std::runtime_error("VAE 输出短于 n_real·patch_len（配置不匹配）");
     audio_new.assign(chunk.begin(), chunk.begin() + static_cast<std::ptrdiff_t>(keep));
 }
 
 void TtsEngine::vae_warmup() {
     ScopedCpuAffinity affinity(options_.vae_warmup_ar_team ? options_.ar_cpu_mask : options_.vae_cpu_mask);
     auto& decoder = vae_backend();
-    // 专用小图 T_new=4：z = [6 零历史 | p₋₂ | p₋₁]，一次调用恰好消费 2 个
-    // prompt patch。pw conv 的 bias 使"显式零帧"经 pw 输出 bias ≠ "隐式零
-    // pad"，故稳态图（T=2N>4）预热无法避免前导零帧污染；小图无任何填充帧，
-    // 预热后状态 ≡ 离线整序列解码，N=1 与 N=3 全序列逐位一致。
+    // z = [6 零历史 | p₋₂ | p₋₁]，新区恰好包含两个提示 patch。
     const auto t0 = Clock::now();
     const int t_new = 2 * patch_size_;
     const int t_tot = kVAELatentHistory + t_new;
@@ -1261,9 +1287,9 @@ void TtsEngine::run_ar_loop() {
             const vio::NpyArray fr =
                 std::filesystem::exists(fpath) ? vio::read_npz_array(fpath, "x0") : vio::NpyArray{};
             if (!fr.empty()) {
-                x0 = vio::npy_to_2d_ct(fr, channel_size_);
+                x0 = vio::npy_to_2d_ct(fr, channel_size_, patch_size_);
                 mu_ref = vio::npy_to_1d(vio::read_npz_array(fpath, "mu"), hidden_size_);
-                lat_ref = vio::npy_to_2d_ct(vio::read_npz_array(fpath, "latent_ref"), channel_size_);
+                lat_ref = vio::npy_to_2d_ct(vio::read_npz_array(fpath, "latent_ref"), channel_size_, patch_size_);
             } else {
                 if (!x0_fallback_logged) {
                     std::fprintf(stderr, "  [ar] 录制噪声 @frame %d 缺失，其后回退现采\n", i);
@@ -1306,7 +1332,7 @@ void TtsEngine::run_ar_loop() {
         }
 
         // ---- ④ 流式 VAE：增量模式每 N 帧一次调用（conv 状态缓存）；
-        //      窗口模式（--vae-window）：滚动 3-patch 窗取尾 1280 ----
+        //      窗口模式（--vae-window）：滚动 3-patch 窗取尾 patch_len_ ----
         patches_.push_back(latent_host);  // ggml [C,P] ≡ torch latent.transpose(1,2)
         if (vae_incremental_) {
             ++vae_pending_;
@@ -1319,14 +1345,15 @@ void TtsEngine::run_ar_loop() {
             }
         } else {
             const auto t0 = Clock::now();
-            std::vector<float> z_win(static_cast<size_t>(channel_size_) * kVAELatentFramesPerChunk);
+            const int window_frames = vae_window_frames();
+            std::vector<float> z_win(static_cast<size_t>(channel_size_) * window_frames);
             const std::vector<float>& w0 = patches_[patches_.size() - 3];
             const std::vector<float>& w1 = patches_[patches_.size() - 2];
             const std::vector<float>& w2 = patches_[patches_.size() - 1];
             for (int c = 0; c < channel_size_; ++c)
-                for (int tau = 0; tau < kVAELatentFramesPerChunk; ++tau) {
+                for (int tau = 0; tau < window_frames; ++tau) {
                     const std::vector<float>& src = tau / patch_size_ == 0 ? w0 : (tau / patch_size_ == 1 ? w1 : w2);
-                    z_win[static_cast<size_t>(c) * kVAELatentFramesPerChunk + tau] =
+                    z_win[static_cast<size_t>(c) * window_frames + tau] =
                         src[static_cast<size_t>(c) + static_cast<size_t>(tau % patch_size_) * channel_size_];
                 }
             std::vector<float> chunk;
