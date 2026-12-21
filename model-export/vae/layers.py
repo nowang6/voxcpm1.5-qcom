@@ -7,10 +7,10 @@
     CausalResidualUnit    L74-98    （kernel 形参未参与 pad 计算，pad 固定按 7 计算——
                                      原实现如此，保持一致以保证 bit 级对齐）
 
-未搬入原文件中 encoder/decoder 路径未使用的层：
+未搬入原文件中 decoder 路径未使用的层：
     WNConv1d / WNConvTranspose1d（非 causal 版本）、NoiseBlock
     （checkpoint 中 use_noise_block=False，decoder 不构建该层）。
-权重键名与原 checkpoint（audiovae.pth 中 strip encoder./decoder. 前缀后）完全兼容。
+权重键名与原 checkpoint（audiovae.pth 中 strip decoder. 前缀后）完全兼容。
 """
 
 import torch

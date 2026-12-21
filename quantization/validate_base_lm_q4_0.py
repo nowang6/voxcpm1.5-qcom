@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""阶段③ Base LM 量化产物 模型级数值验证。
+"""Base LM 量化产物 模型级数值验证。
 
 读取 quantization 产出的 unified GGUF（q4_0 策略产物：base_lm 全 Q8_0 +
 AudioVAE 与 DiT 离线混合精度），反量化 base_lm.*/fsq_layer.*/stop_*
@@ -8,12 +8,6 @@ AudioVAE 与 DiT 离线混合精度），反量化 base_lm.*/fsq_layer.*/stop_*
 past_kv），与原仓库 fp32 参考（MiniCPMModel.forward_step + fsq_layer +
 stop 头）对照，报告 raw_hidden / fsq_hidden / stop_logits / kv_cache 的
 max|Δ| 与 Pearson。
-
-VoxCPM-0.5B 历史产物（base_lm 全 Q8_0）实测汇总（8 组对拍最大值）：
-  raw  max|Δ|=1.05e-01  min Pearson=0.99983
-  fsq  max|Δ|=3.46e-02（< 1/3 FSQ 网格步长 1/9）  min Pearson=0.99795
-  stop max|Δ|=1.08e-01  min Pearson=1.00000
-  kv   max|Δ|=6.33e-02
 
 用法（在 model-export 的 .venv 下）:
     python ../quantization/validate_base_lm_q4_0.py \
@@ -45,7 +39,7 @@ LM_PREFIXES = ("base_lm.", "fsq_layer.", "stop_proj.", "stop_head.")
 def load_lm_state_dict(reader: GGUFReader) -> tuple[dict[str, torch.Tensor], dict[str, int]]:
     """从 GGUF 反量化 Base LM 子树，返回 (prefixed state_dict, 类型统计)。
 
-    embed_tokens（阶段⑤' 随 GGUF 导出，量化侧 Q8_0）不参与单步前向，过滤掉
+    embed_tokens（随 GGUF 导出，量化侧 Q8_0）不参与单步前向，过滤掉
     （本脚本用 vocab_size=0 构造 BaseLMStep，避免 287 MiB 冗余加载）。
     """
     sd: dict[str, torch.Tensor] = {}

@@ -3,10 +3,13 @@
 #include "ggml.h"
 
 namespace voxcpm {
-// 五列内核在本进程是否启用：已编译、CPU 支持 FP16FML 且未被 VOXCPM_DIT_FMLAL=off 关闭。
-// 只说明建图会选用 custom op，不保证具体形状命中。未启用时行分配不会生效，
-// tts.cpp 也不为它改变线程池。
-bool dit_fmlal_enabled();
-// 非连续布局、其他形状或不支持 FP16FML 的 CPU 使用 ggml_mul_mat。
-ggml_tensor* dit_mul_mat(ggml_context* ctx, ggml_tensor* w, ggml_tensor* x);
+// 九列仅用于单分支学生。Q8 还要求模型已经派生了 CPU_REPACK 权重。
+const char* dit9_mode();
+bool dit9_f16_enabled();
+bool dit9_q8_enabled();
+enum class Dit9Kernel { kGgml, kF16, kQ8 };
+// protected_q8 仅由蒸馏精度保护下的同精度重排路径设置。
+Dit9Kernel dit9_kernel(const ggml_tensor* w, bool protected_q8);
+// 仅为九列蒸馏图尝试专用内核。非连续布局、其他形状与不支持的 CPU 回退 ggml。
+ggml_tensor* dit_mul_mat(ggml_context* ctx, ggml_tensor* w, ggml_tensor* x, bool student9, bool protected_q8 = false);
 }  // namespace voxcpm

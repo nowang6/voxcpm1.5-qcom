@@ -3,17 +3,12 @@
 
 对全文件 579 个张量（VoxCPM1.5；蒸馏版 583）逐一校验，把量化误差约束在格式理论上界内：
 
-* 结构断言：类型直方图精确匹配（复用 validate_prefill_q4_0 的
-  expected_histograms，自动识别在役 q4_0 策略 / 阶段⑥ q?k_mlp 实验族 /
-  阶段⑩ embed-q4-k 实验产物）；名称-类型匹配（K 量化只允许出现在
-  LM stack MLP）；两文件张量名称集合一致。
+* 按默认策略和声明的 F16 分组检查类型直方图，核对两个文件的张量名称集合。
 * Q8_0：逐元素 max|Δ| ≤ amax·(1/254 + 2^-11)（分块半步上界 block_amax/254
   对全局 amax 保守成立；块 scale 以 fp16 存储，舍入叠加 2^-11 项），
   另加 1% 数值余量防 fp32 反量化舍入伪影。
 * Q4_0：逐元素 max|Δ| ≤ amax·(1/8 + 2^-11)（负 scale 编码 d=amax/-8 的
   固有上界 12.5%，正极端点不可表示；同样叠加 fp16 scale 舍入）。
-* Q4_K/Q5_K/Q6_K（实验族，不出在役产物）：max|Δ| ≤ amax/4 纯结构健全性
-  门槛（排除整行损坏/格式错误），操作面验收以 L1 主验收轨为准。
 * F16/F32 保留组：与 fp16 输入逐字节一致（量化工具对保留张量为纯拷贝，
   任何差异即静默损坏）。
 * 逐行 cos + 幅值分层统计（近零行 <1e-3 单列，贡献可忽略）为信息级输出。
@@ -40,17 +35,14 @@ import torch
 from gguf import GGUFReader
 from gguf.quants import dequantize
 
-# 复用主验收脚本的结构断言口径（直方图分档 / K 量化名称模式），防止两处漂移
+# 与主验收脚本共用直方图规则。
 from validate_prefill_q4_0 import (
     EXPECT_TOTAL as EXPECTED_TOTAL,
 )
 from validate_prefill_q4_0 import (
-    Q4K_MLP_K_TYPES,
-    Q4K_MLP_NAME_PATTERN,
     checked_f16_groups,
     count_distill_extra,
     expected_histograms,
-    mlp_k_type_in,
 )
 
 # 逐类型理论上界（相对张量全局 amax；分块上界对全局 amax 保守成立）+ 1% 余量。
@@ -64,10 +56,6 @@ REL_GATES = {
     "Q8_0": (1.0 / 254.0 + FP16_SCALE_ERR) * MARGIN,
     # 负 scale 编码 d=amax/-8 的固有上界 12.5%（正极端点不可表示）+ fp16 scale 舍入
     "Q4_0": (1.0 / 8.0 + FP16_SCALE_ERR) * MARGIN,
-    # 实验族：纯结构健全性（见 docstring），操作面验收以 L1 主验收轨为准
-    "Q4_K": 1.0 / 4.0,
-    "Q5_K": 1.0 / 4.0,
-    "Q6_K": 1.0 / 4.0,
 }
 NEAR_ZERO_ROW_AMAX = 1e-3  # 近零行阈值（与 embed_tokens 块级专项同口径）
 
@@ -95,6 +83,98 @@ def row_cos_stats(q: torch.Tensor, ref: torch.Tensor) -> tuple[float, float, int
     return float(cos.min()), float(cos.mean()), int(main.sum()), int((~main).sum())
 
 
+def check_name_sets(quant: dict, ref: dict) -> None:
+    """两文件张量名称集合必须一致（结构硬断言，--report-only 亦不豁免）。"""
+    assert set(quant) == set(ref), (
+        f"张量名称集合不一致：仅产物有 {sorted(set(quant) - set(ref))[:5]}，"
+        f"仅基准有 {sorted(set(ref) - set(quant))[:5]}"
+    )
+
+
+def preserved_bytes_identical(q_type: str, r_type: str, q_data: np.ndarray, r_data: np.ndarray) -> bool:
+    """保留组逐字节一致：类型、元素数、字节数与字节全部相同。形状元数据允许尾部单例维差异
+    （ggml 重写 GGUF 时折叠 trailing 1-dims，如 feat_encoder.special_token [1,1,1,1024] → [1024]，数据不变）。"""
+    return q_type == r_type and q_data.size == r_data.size and \
+        q_data.nbytes == r_data.nbytes and q_data.tobytes() == r_data.tobytes()
+
+
+def align_folded_shapes(q: torch.Tensor, r: torch.Tensor, name: str) -> tuple[torch.Tensor, torch.Tensor]:
+    """量化允许布局折叠（audio_vae 卷积核 3D→2D）：形状不同时展平，逐元素序由折叠契约保证
+    （quantize.cpp choose_output_layout）；元素数不一致为结构硬断言。"""
+    if q.shape != r.shape:
+        assert q.numel() == r.numel(), f"{name}: 元素数不一致 {q.shape} vs {r.shape}"
+        q, r = q.reshape(-1), r.reshape(-1)
+    return q, r
+
+
+def quantized_group_check(q: torch.Tensor, r: torch.Tensor, q_type: str) -> tuple[float, float, float, bool]:
+    """量化组门槛 → (max|Δ|, amax, rel, ok)：rel = max|Δ| / max(amax, 1e-30)，amax 取自 fp16 参考；
+    ok = rel ≤ REL_GATES[q_type]（闭区间）。"""
+    diff = (q - r).abs()
+    amax = float(r.abs().max())
+    max_d = float(diff.max()) if diff.numel() else 0.0
+    rel = max_d / max(amax, 1e-30)
+    return max_d, amax, rel, rel <= REL_GATES[q_type]
+
+
+def finalize_report(failures: list[str], report_only: bool) -> None:
+    """有超差时默认抛 AssertionError；--report-only 只打印画像，不作为验收结论。"""
+    if not failures:
+        print("\n[L0] 全部门槛通过 ✔")
+        return
+    print(f"\n[L0] {len(failures)} 项超差:")
+    for f in failures[:20]:
+        print(f"[L0]   {f}")
+    if not report_only:
+        raise AssertionError(f"L0 块级校验失败：{len(failures)} 项超差（--report-only 可看全画像）")
+    print("[L0] [report-only] 画像输出完毕（不作为验收结论）")
+
+
+def check_tensors(quant: dict, ref: dict, verbose: bool = False) -> tuple[list[str], dict[str, list], int]:
+    """逐张量校验（按名称排序）→ (超差列表, 每类型汇总 {类型: [计数, 最差 rel, 最差张量]}, 保留组数)。
+    单个张量超差只记录并打印 FAIL，继续诊断其余张量；fp16 基准非 F16、元素数不一致为结构硬断言。"""
+    failures: list[str] = []
+    summary: dict[str, list] = {}
+    n_preserved = 0
+    for name in sorted(quant):
+        q_data, q_type = quant[name]
+        r_data, r_type = ref[name]
+        assert r_type == "F16", f"fp16 基准出现非 F16 张量 {name}: {r_type}"
+
+        if q_type not in REL_GATES:
+            # 保留组：数据逐字节一致（preserved_bytes_identical）
+            ok = preserved_bytes_identical(q_type, r_type, q_data, r_data)
+            n_preserved += 1
+            if not ok:
+                failures.append(f"{name}: 保留组 {q_type} 与 fp16 输入非逐字节一致")
+                print(f"[L0]   FAIL {name}: 保留组 {q_type} 数据与 fp16 输入不一致")
+            continue
+
+        q = dequant_fp32(q_data, q_type)
+        r = dequant_fp32(r_data, r_type)
+        q, r = align_folded_shapes(q, r, name)
+        max_d, amax, rel, ok = quantized_group_check(q, r, q_type)
+        gate = REL_GATES[q_type]
+
+        q2 = q.reshape(-1, q.shape[-1]) if q.ndim > 1 else q.reshape(1, -1)
+        r2 = r.reshape(-1, r.shape[-1]) if r.ndim > 1 else r.reshape(1, -1)
+        cos_min, cos_mean, n_main, n_near0 = row_cos_stats(q2, r2)
+        entry = summary.setdefault(q_type, [0, 0.0, ""])
+        entry[0] += 1
+        if rel > entry[1]:
+            entry[1], entry[2] = rel, name
+
+        flag = "OK" if ok else "FAIL"
+        if verbose or not ok:
+            print(f"[L0]   {flag} {name} ({q_type} {tuple(q_data.shape)}): "
+                  f"max|Δ|={max_d:.3e} amax={amax:.3e} rel={rel:.3e} (≤{gate:.3e}) "
+                  f"row_cos[主幅值 {n_main} 行] min={cos_min:.6f} mean={cos_mean:.6f} "
+                  f"近零行 {n_near0}")
+        if not ok:
+            failures.append(f"{name}: {q_type} rel={rel:.3e} 超上界 {gate:.3e}")
+    return failures, summary, n_preserved
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--gguf", required=True, help="量化产物 GGUF 路径（或 fp16 基线自对照）")
@@ -115,10 +195,7 @@ def main() -> None:
     ref = load_tensors(GGUFReader(args.fp16))
 
     # ---- 结构断言：名称集合 + 类型直方图 ----
-    assert set(quant) == set(ref), (
-        f"张量名称集合不一致：仅产物有 {sorted(set(quant) - set(ref))[:5]}，"
-        f"仅基准有 {sorted(set(ref) - set(quant))[:5]}"
-    )
+    check_name_sets(quant, ref)
     # 蒸馏 cfg_mlp 一致性由上面的名称集合断言保证（产物/基准必须成对出现）
     distill_extra = count_distill_extra(quant)
     assert len(quant) == EXPECTED_TOTAL + distill_extra, (
@@ -131,71 +208,16 @@ def main() -> None:
         full_stats[type_name] = full_stats.get(type_name, 0) + 1
     print(f"[L0] 全文件 {len(quant)} 张量: {dict(sorted(full_stats.items()))}")
 
-    quantized = any(t in full_stats for t in ("Q4_0", "Q8_0") + Q4K_MLP_K_TYPES)
+    quantized = any(t in full_stats for t in ("Q4_0", "Q8_0"))
     if quantized:
-        expect_full, _ = expected_histograms(full_stats, distill_extra, checked_f16_groups(reader))
+        expect_full, _ = expected_histograms(distill_extra, checked_f16_groups(reader))
         assert full_stats == expect_full, f"全文件类型直方图 {full_stats} ≠ 预期 {expect_full}"
-        k_type = mlp_k_type_in(full_stats)
-        if k_type is not None:
-            bad = [n for n, (_, t) in quant.items()
-                   if t == k_type and not Q4K_MLP_NAME_PATTERN.match(n)]
-            assert not bad, f"{k_type} 出现在非 MLP 张量: {bad[:5]}"
     else:
         assert full_stats == {"F16": EXPECTED_TOTAL + distill_extra}, f"fp16 基线直方图异常: {full_stats}"
         print("[L0] 未检出量化张量，按 fp16 自对照口径运行（全部应逐字节一致）")
 
     # ---- 逐张量校验 ----
-    failures: list[str] = []
-    # 每类型汇总：count / 最差 max|Δ|/amax / 最差张量
-    summary: dict[str, list] = {}
-    n_preserved = 0
-    for name in sorted(quant):
-        q_data, q_type = quant[name]
-        r_data, r_type = ref[name]
-        assert r_type == "F16", f"fp16 基准出现非 F16 张量 {name}: {r_type}"
-
-        if q_type not in REL_GATES:
-            # 保留组：数据逐字节一致。形状元数据允许尾部单例维差异（ggml 重写
-            # GGUF 时折叠 trailing 1-dims，如 feat_encoder.special_token
-            # [1,1,1,1024] → [1024]，数据不变）。
-            ok = q_type == r_type and q_data.size == r_data.size and \
-                q_data.nbytes == r_data.nbytes and q_data.tobytes() == r_data.tobytes()
-            n_preserved += 1
-            if not ok:
-                failures.append(f"{name}: 保留组 {q_type} 与 fp16 输入非逐字节一致")
-                print(f"[L0]   FAIL {name}: 保留组 {q_type} 数据与 fp16 输入不一致")
-            continue
-
-        q = dequant_fp32(q_data, q_type)
-        r = dequant_fp32(r_data, r_type)
-        if q.shape != r.shape:
-            # 量化允许布局折叠（audio_vae 卷积核 3D→2D）：元素数一致即可，
-            # 逐元素序由折叠契约保证（quantize.cpp choose_output_layout）
-            assert q.numel() == r.numel(), f"{name}: 元素数不一致 {q.shape} vs {r.shape}"
-            q, r = q.reshape(-1), r.reshape(-1)
-        diff = (q - r).abs()
-        amax = float(r.abs().max())
-        max_d = float(diff.max()) if diff.numel() else 0.0
-        rel = max_d / max(amax, 1e-30)
-        gate = REL_GATES[q_type]
-        ok = rel <= gate
-
-        q2 = q.reshape(-1, q.shape[-1]) if q.ndim > 1 else q.reshape(1, -1)
-        r2 = r.reshape(-1, r.shape[-1]) if r.ndim > 1 else r.reshape(1, -1)
-        cos_min, cos_mean, n_main, n_near0 = row_cos_stats(q2, r2)
-        entry = summary.setdefault(q_type, [0, 0.0, ""])
-        entry[0] += 1
-        if rel > entry[1]:
-            entry[1], entry[2] = rel, name
-
-        flag = "OK" if ok else "FAIL"
-        if args.verbose or not ok:
-            print(f"[L0]   {flag} {name} ({q_type} {tuple(q_data.shape)}): "
-                  f"max|Δ|={max_d:.3e} amax={amax:.3e} rel={rel:.3e} (≤{gate:.3e}) "
-                  f"row_cos[主幅值 {n_main} 行] min={cos_min:.6f} mean={cos_mean:.6f} "
-                  f"近零行 {n_near0}")
-        if not ok:
-            failures.append(f"{name}: {q_type} rel={rel:.3e} 超上界 {gate:.3e}")
+    failures, summary, n_preserved = check_tensors(quant, ref, verbose=args.verbose)
 
     # ---- 汇总 ----
     print(
@@ -207,15 +229,7 @@ def main() -> None:
               f"(上界 {REL_GATES[type_name]:.3e}) @ {worst_name}")
     print(f"[L0]   保留组（F16 逐字节一致）: {n_preserved} 张量")
 
-    if failures:
-        print(f"\n[L0] {len(failures)} 项超差:")
-        for f in failures[:20]:
-            print(f"[L0]   {f}")
-        if not args.report_only:
-            raise AssertionError(f"L0 块级校验失败：{len(failures)} 项超差（--report-only 可看全画像）")
-        print("[L0] [report-only] 画像输出完毕（不作为验收结论）")
-    else:
-        print("\n[L0] 全部门槛通过 ✔")
+    finalize_report(failures, args.report_only)
 
 
 if __name__ == "__main__":

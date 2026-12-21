@@ -303,7 +303,7 @@ inline std::vector<float> npy_channels_to_latent(const NpyArray& a, int expected
 
 // PyTorch [N, D]（或 [1, N, D]）行主序 → ggml ne=[D, N]，内存布局逐元素
 // 一致（行主序 (n,d) 偏移 n*D+d == 列主序 (d,n) 偏移 d+n*D）。FE 的
-// pred_feat [P=2, D=64] → ne=[64, 2] 用这个。
+// pred_feat [P=4, D=64] → ne=[64, 4] 用这个。
 inline std::vector<float> npy_rowmajor_as_ct(const NpyArray& a, int64_t expect_rows, int64_t expect_cols) {
     if (a.numel() != static_cast<size_t>(expect_rows * expect_cols))
         die("rowmajor shape mismatch: numel=" + std::to_string(a.numel()));

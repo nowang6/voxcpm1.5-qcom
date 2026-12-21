@@ -1,16 +1,17 @@
 #include "dit-matmul.h"
 
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+
 #include "dit-matmul-split.h"
 #include "dit-matmul-trace.h"
+#include "ggml-cpu.h"
 
 #if defined(__aarch64__) && defined(__linux__) && defined(__ARM_FEATURE_FP16_FML)
 #include <arm_neon.h>
 #include <asm/hwcap.h>
 #include <sys/auxv.h>
-
-#include <cstdio>
-#include <cstdlib>
-#include <cstring>
 #if defined(VOXCPM_DIT_THREAD_TRACE)
 #include <deque>
 #include <string>
@@ -44,9 +45,34 @@ inline float16x8_t load_half(const ggml_fp16_t* p) {
     return vreinterpretq_f16_u16(vld1q_u16(p));
 }
 
-// 每个线程写互不重叠的输出行。每 16 个权重同时用于 5 个位置，
+// 分成 5+4 列，每组最多 20 个累加器，避免 36 个向量同时活跃。
+template <int Cols>
+inline void tile(const ggml_fp16_t* weights, const ggml_fp16_t* input, float* out, int64_t row, int k, int64_t n) {
+    float32x4_t sum[Cols][4] = {};
+    const auto* w = weights + row * k;
+    for (int j = 0; j < k; j += 16) {
+        const auto a = load_half(w + j);
+        const auto b = load_half(w + j + 8);
+#pragma GCC unroll 5
+        for (int t = 0; t < Cols; ++t) {
+            const auto u = load_half(input + t * k + j);
+            const auto v = load_half(input + t * k + j + 8);
+            sum[t][0] = vfmlalq_low_f16(sum[t][0], a, u);
+            sum[t][1] = vfmlalq_high_f16(sum[t][1], a, u);
+            sum[t][2] = vfmlalq_low_f16(sum[t][2], b, v);
+            sum[t][3] = vfmlalq_high_f16(sum[t][3], b, v);
+        }
+    }
+#pragma GCC unroll 5
+    for (int t = 0; t < Cols; ++t) {
+        auto lo = vaddq_f32(sum[t][0], sum[t][2]);
+        auto hi = vaddq_f32(sum[t][1], sum[t][3]);
+        out[t * n + row] = vaddvq_f32(vaddq_f32(lo, hi));
+    }
+}
+// 每个线程写互不重叠的输出行。
 // FMLAL/FMLAL2 直接用半精度输入做单精度累加，沿用 ggml 的四组归约顺序。
-void mul_f16_5(ggml_tensor* dst, int ith, int nth, void* userdata) {
+void mul_f16(ggml_tensor* dst, int ith, int nth, void* userdata) {
 #if defined(VOXCPM_DIT_THREAD_TRACE)
     DitThreadTraceSample* trace = dit_thread_trace_begin_task(ith, nth, dst, userdata);
 #else
@@ -61,27 +87,8 @@ void mul_f16_5(ggml_tensor* dst, int ith, int nth, void* userdata) {
     const DitRowSplitLease lease = dit_row_split_acquire(k, n, ith, nth);
     const int64_t end = lease.end;
     for (int64_t row = lease.begin; row < end; ++row) {
-        float32x4_t sum[5][4] = {};
-        const auto* w = weights + row * k;
-        for (int j = 0; j < k; j += 16) {
-            const auto a = load_half(w + j);
-            const auto b = load_half(w + j + 8);
-#pragma GCC unroll 5
-            for (int t = 0; t < 5; ++t) {
-                const auto u = load_half(input + t * k + j);
-                const auto v = load_half(input + t * k + j + 8);
-                sum[t][0] = vfmlalq_low_f16(sum[t][0], a, u);
-                sum[t][1] = vfmlalq_high_f16(sum[t][1], a, u);
-                sum[t][2] = vfmlalq_low_f16(sum[t][2], b, v);
-                sum[t][3] = vfmlalq_high_f16(sum[t][3], b, v);
-            }
-        }
-#pragma GCC unroll 5
-        for (int t = 0; t < 5; ++t) {
-            auto lo = vaddq_f32(sum[t][0], sum[t][2]);
-            auto hi = vaddq_f32(sum[t][1], sum[t][3]);
-            out[t * n + row] = vaddvq_f32(vaddq_f32(lo, hi));
-        }
+        tile<5>(weights, input, out, row, k, n);
+        tile<4>(weights, input + 5 * k, out + 5 * n, row, k, n);
     }
     dit_row_split_release(lease);
 #if defined(VOXCPM_DIT_THREAD_TRACE)
@@ -91,7 +98,7 @@ void mul_f16_5(ggml_tensor* dst, int ith, int nth, void* userdata) {
 }  // namespace
 #endif
 
-bool dit_fmlal_enabled() {
+static bool dit_fmlal_enabled() {
 #if defined(__aarch64__) && defined(__linux__) && defined(__ARM_FEATURE_FP16_FML)
     static const bool supported = (getauxval(AT_HWCAP) & HWCAP_ASIMDFHM) != 0;
     if (!supported) return false;
@@ -102,13 +109,65 @@ bool dit_fmlal_enabled() {
 #endif
 }
 
-ggml_tensor* dit_mul_mat(ggml_context* ctx, ggml_tensor* w, ggml_tensor* x) {
+const char* dit9_mode() {
+    if (const char* mode = std::getenv("VOXCPM_DIT_MATMUL9"); mode && *mode) return mode;
+#if defined(__aarch64__) && defined(__linux__) && !defined(__ANDROID__)
+    // 默认只对已经逐位验收的 QCS8550 板型启用。sysfs 不可读时保持通用路径。
+    static const bool validated = [] {
+        auto* fp = std::fopen("/sys/devices/soc0/machine", "r");
+        if (!fp) return false;
+        char name[64] = {};
+        const bool match = std::fscanf(fp, "%63s", name) == 1 && !std::strcmp(name, "QCS_KALAMAP");
+        std::fclose(fp);
+        return match;
+    }();
+    if (validated) return "all";
+#endif
+    return "off";
+}
+
+namespace {
+bool requested(const char* path) {
+    const char* mode = dit9_mode();
+    return !std::strcmp(mode, "all") || !std::strcmp(mode, path);
+}
+}  // namespace
+bool dit9_f16_enabled() {
+    return requested("f16") && dit_fmlal_enabled();
+}
+bool dit9_q8_enabled() {
+#if defined(__aarch64__) && defined(__linux__) && defined(HWCAP2_I8MM)
+    return requested("q8") && ggml_cpu_has_matmul_int8() && (getauxval(AT_HWCAP2) & HWCAP2_I8MM) &&
+           (getauxval(AT_HWCAP) & HWCAP_ASIMDDP);
+#else
+    return false;
+#endif
+}
+
+Dit9Kernel dit9_kernel(const ggml_tensor* w, bool protected_q8) {
+    if (!w || !ggml_is_matrix(w) || !ggml_is_contiguous(w)) return Dit9Kernel::kGgml;
+    const auto k = w->ne[0], m = w->ne[1];
+    const bool mlp = (k == 1024 && m == 4096) || (k == 4096 && m == 1024);
+    if (w->type == GGML_TYPE_F16 && (mlp || (k == 1024 && (m == 128 || m == 1024))) && dit9_f16_enabled())
+        return Dit9Kernel::kF16;
+    // 与当前 ggml_repack_get_optimal_repack_type 的 ARM Q8_0 4x8 选择条件一致。
+    if (protected_q8 && mlp && w->type == GGML_TYPE_Q8_0 && dit9_q8_enabled() && w->buffer && w->extra &&
+        !std::strcmp(ggml_backend_buffer_name(w->buffer), "CPU_REPACK"))
+        return Dit9Kernel::kQ8;
+    return Dit9Kernel::kGgml;
+}
+
+ggml_tensor* dit9_q8_graph(ggml_context* ctx, ggml_tensor* w, ggml_tensor* x);
+
+ggml_tensor* dit_mul_mat(ggml_context* ctx, ggml_tensor* w, ggml_tensor* x, bool student9, bool protected_q8) {
 #if defined(__aarch64__) && defined(__linux__) && defined(__ARM_FEATURE_FP16_FML)
-    if (dit_fmlal_enabled() && w->type == GGML_TYPE_F16 && x->type == GGML_TYPE_F32 && ggml_is_matrix(w) &&
-        ggml_is_matrix(x) && x->ne[1] == 5 && w->ne[0] == x->ne[0] && (w->ne[0] == 1024 || w->ne[0] == 4096) &&
-        ggml_is_contiguous(w) && ggml_is_contiguous(x)) {
-        // 仅在首次实际选中时记录，板端 L4 可据此区分加速与通用回退。
-        [[maybe_unused]] static const int logged = std::fprintf(stderr, "[LocDiT] FMLAL=1 F16x5 -> F32\n");
+    const auto k = w->ne[0];
+    const bool dense = x->type == GGML_TYPE_F32 && ggml_is_matrix(w) && ggml_is_matrix(x) && k == x->ne[0] &&
+                       ggml_is_contiguous(w) && ggml_is_contiguous(x);
+    const auto nine = student9 && dense && x->ne[1] == 9 ? dit9_kernel(w, protected_q8) : Dit9Kernel::kGgml;
+    if (nine == Dit9Kernel::kQ8) return dit9_q8_graph(ctx, w, x);
+    if (nine == Dit9Kernel::kF16) {
+        [[maybe_unused]] static const int logged = std::fprintf(stderr, "[LocDiT] FMLAL=1 F16x9 -> F32\n");
         dit_row_split_register(static_cast<int>(w->ne[0]), static_cast<int>(w->ne[1]));
         ggml_tensor* args[] = {w, ggml_cast(ctx, x, GGML_TYPE_F16)};
 #if defined(VOXCPM_DIT_THREAD_TRACE)
@@ -119,16 +178,19 @@ ggml_tensor* dit_mul_mat(ggml_context* ctx, ggml_tensor* w, ggml_tensor* x) {
         node.info.k = static_cast<int32_t>(w->ne[0]);
         node.info.m = static_cast<int32_t>(w->ne[1]);
         node.weight_name = w->name;
-        ggml_tensor* out =
-            ggml_custom_4d(ctx, GGML_TYPE_F32, w->ne[1], 5, 1, 1, args, 2, mul_f16_5, GGML_N_TASKS_MAX, &node.info);
+        ggml_tensor* out = ggml_custom_4d(ctx, GGML_TYPE_F32, w->ne[1], x->ne[1], 1, 1, args, 2, mul_f16,
+                                          GGML_N_TASKS_MAX, &node.info);
 #else
         ggml_tensor* out =
-            ggml_custom_4d(ctx, GGML_TYPE_F32, w->ne[1], 5, 1, 1, args, 2, mul_f16_5, GGML_N_TASKS_MAX, nullptr);
+            ggml_custom_4d(ctx, GGML_TYPE_F32, w->ne[1], x->ne[1], 1, 1, args, 2, mul_f16, GGML_N_TASKS_MAX, nullptr);
 #endif
         // 显式实现标识：OpProfiler 据此区分 FMLAL 与其他 CUSTOM/MUL_MAT 节点。
-        ggml_set_name(out, "dit_fmlal_f16x5");
+        ggml_set_name(out, "dit_fmlal_f16x9");
         return out;
     }
+#else
+    (void)student9;
+    (void)protected_q8;
 #endif
     return ggml_mul_mat(ctx, w, x);
 }

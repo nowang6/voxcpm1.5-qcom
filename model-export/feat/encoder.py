@@ -2,7 +2,7 @@
 
 逻辑对齐 VoxCPM1.5 voxcpm/modules/locenc/local_encoder.py 与 AR 循环调用口径：
     curr_embed = enc_to_lm_proj(feat_encoder(pred_feat.unsqueeze(1)))  # [B,1,1024]
-    curr_embed_step = curr_embed[:, 0, :]                              # ③④ 的单步输入
+    curr_embed_step = curr_embed[:, 0, :]                              # 双 LM 的单步输入
 
 feat_encoder 内部（原 local_encoder.py forward 逐行对齐）：
     in_proj(64→1024, bias) → 每个 patch 内序列最前拼 special_token（P→P+1）
@@ -24,14 +24,14 @@ from pathlib import Path
 import torch
 from dit.config import DitConfig
 from dit.minicpm import MiniCPMModel
-from safetensors.torch import load_file
 from torch import nn
+from weights import read_weights
 
 from .config import EncConfig
 
 
 class VoxCPMLocEnc(nn.Module):
-    """阶段⑤导出单元之 feat_encoder：patch → patch 级特征 [B, T, 1024]。"""
+    """导出单元之 feat_encoder：patch → patch 级特征 [B, T, 1024]。"""
 
     def __init__(self, config: EncConfig | None = None):
         if config is None:
@@ -63,7 +63,7 @@ class VoxCPMLocEnc(nn.Module):
 
 
 class FeatureEncoderStep(nn.Module):
-    """阶段⑤导出单元：feat_encoder + enc_to_lm_proj，产出 LM 单步输入。"""
+    """导出单元：feat_encoder + enc_to_lm_proj，产出 LM 单步输入。"""
 
     def __init__(self, config: EncConfig | None = None):
         if config is None:
@@ -79,10 +79,7 @@ class FeatureEncoderStep(nn.Module):
     WEIGHT_PREFIXES = ("feat_encoder.", "enc_to_lm_proj.")
 
     def load_weights(self, path: str | Path) -> None:
-        """从统一权重文件（unified.safetensors）加载，fp32。"""
-        full = load_file(str(path), device="cpu")
-        sd = {k: v for k, v in full.items() if k.startswith(self.WEIGHT_PREFIXES)}
-        assert sd, f"{path} 中无 feat_encoder.*/enc_to_lm_proj.* 键"
+        sd = read_weights(path, self.WEIGHT_PREFIXES)
         self.load_state_dict(sd, strict=True)
 
     @classmethod
@@ -107,7 +104,7 @@ class FeatureEncoderStep(nn.Module):
                    与 DiT 输出 latent [B,64,P] 差一次 transpose）
         返回: curr_embed [B, 1024]（= enc_to_lm_proj(feat_encoder(...))[:,0,:]）
 
-        端上胶水（不导出）：pred_feat 来自② 当帧采样结果的 transpose，
+        端上胶水（不导出）：pred_feat 来自 DiT 当帧采样结果的 transpose，
         Prefill 时 T>1（参考音频全部 patch），取 [:,0,:] 的口径不变。
         """
         curr_embed = self.enc_to_lm_proj(self.feat_encoder(pred_feat.unsqueeze(1)))

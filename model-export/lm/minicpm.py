@@ -4,41 +4,30 @@
 与 dit/minicpm.py（非因果全序列路径）的差异：
 - 增加 forward_step 单步路径：q/k/v proj → RoPE → in-place scatter 写入
   静态 cache → 全槽位 bool mask SDPA（enable_gqa）→ o_proj；
-- 增加 forward 全序列路径（阶段⑤' Prefill）：position_ids=arange(T) →
+- 增加 forward 全序列路径（Prefill）：position_ids=arange(T) →
   SDPA(is_causal=True, enable_gqa) → 返回 (hidden, 每层 (k,v) 列表，k/v
   已含 RoPE) 供 StaticKVCache.fill_caches 灌装（逐行对齐 model.py
   L144-183 / L264-300 / L370-404，仅支持 use_mup=False）；
 - LongRoPE 保留完整 longrope 规则（short/long factor 选择 +
   scaling_factor），本配置 max_position_embeddings=32768 ≤ original
   走 short_factor 且 scaling_factor=1.0，与原实现逐位一致；
-- 预计算 cos/sin 缓存截到 max_length（4096）：每个位置的 cos/sin 只依赖
+- 预计算 cos/sin 缓存截到 max_length（8192）：每个位置的 cos/sin 只依赖
   位置本身，截短不影响索引值（Prefill T ≤ max_length 断言保证）；
 - embed_tokens 随 vocab_size>0 构建（base_lm 用，Prefill 文本嵌入），
   vocab_size=0 时为 Identity（residual_lm 口径，无该权重）；
 - MiniCPMRMSNorm 无 debug print（原 model.py L38-40 已略）。
 
-数值关键函数（rms_layernorm / rotate_half / apply_rotary_pos_emb）直接
-复用 dit/minicpm.py 中已对拍验证（max|Δ|=0）的实现，保持单一来源。
+RMSNorm、旋转位置编码算子和 MLP 复用 minicpm.layers。
 """
 
 import math
 
 import torch
-from dit.minicpm import apply_rotary_pos_emb, rms_layernorm
+from minicpm.layers import MiniCPMMLP, MiniCPMRMSNorm, apply_rotary_pos_emb
 from torch import nn
 
 from .cache import StaticKVCache
 from .config import LmConfig
-
-
-class MiniCPMRMSNorm(nn.Module):
-    def __init__(self, hidden_size: int, eps: float = 1e-6):
-        super().__init__()
-        self.weight = nn.Parameter(torch.ones(hidden_size))
-        self.variance_epsilon = eps
-
-    def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
-        return rms_layernorm(hidden_states, self.weight, self.variance_epsilon)
 
 
 class MiniCPMLongRoPE(nn.Module):
@@ -190,25 +179,13 @@ class MiniCPMAttention(nn.Module):
         return attn_output, past_key_value
 
 
-class MiniCPMMLP(nn.Module):
-    def __init__(self, config: LmConfig):
-        super().__init__()
-        self.gate_proj = nn.Linear(config.hidden_size, config.intermediate_size, bias=False)
-        self.up_proj = nn.Linear(config.hidden_size, config.intermediate_size, bias=False)
-        self.down_proj = nn.Linear(config.intermediate_size, config.hidden_size, bias=False)
-        self.act_fn = nn.SiLU()
-
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        return self.down_proj(self.act_fn(self.gate_proj(x)) * self.up_proj(x))
-
-
 class MiniCPMDecoderLayer(nn.Module):
     """use_mup=False → 残差直连（无 scale_depth/sqrt(L) 缩放）。"""
 
     def __init__(self, config: LmConfig):
         super().__init__()
         self.self_attn = MiniCPMAttention(config)
-        self.mlp = MiniCPMMLP(config)
+        self.mlp = MiniCPMMLP(config.hidden_size, config.intermediate_size)
         self.input_layernorm = MiniCPMRMSNorm(config.hidden_size, eps=config.rms_norm_eps)
         self.post_attention_layernorm = MiniCPMRMSNorm(config.hidden_size, eps=config.rms_norm_eps)
 

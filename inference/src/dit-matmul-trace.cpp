@@ -1,6 +1,6 @@
 /**
  * @file dit-matmul-trace.cpp
- * @brief DiT 五列内核逐线程采样实现
+ * @brief DiT 九列内核逐线程采样实现
  *
  * 热路径约束：begin_task/end_task 不加锁、不打印、不分配内存；每个 ith 独占
  * 一个 64 字节对齐的 ThreadBuffer 与预分配采样数组。所有线程使用同一

@@ -7,7 +7,7 @@ UnifiedCFM(DiT) + AudioVAE Decoder 统一推理。
 1. sanity 门槛（隔离 VAE）：原仓录制的流式解码窗口 window_*.npz 直接送本仓
    AudioVAE 解码，尾部拼接，与 reference.wav 对拍（阈值 1e-2）。此步不含
    DiT，用于在 loader/权重变动后单独拦截 VAE 侧错误，FAIL 则提前退出。
-2. 全链路（②DiT→①VAE）：每帧用捕获的 mu/cond/x0 跑本仓 sample_patch 采样出
+2. 全链路（DiT→VAE）：每帧用捕获的 mu/cond/x0 跑本仓 sample_patch 采样出
    latent patch（euler + CFG 双分支 + CFG-Zero*），重建 P×3 帧流式窗口（P=patch_size；
    初始 2P 帧上下文取自 window_0000 前缀 = 2 个 prompt 尾 patch），再送本仓
    AudioVAE 解码拼接成完整音频 → assets/out/unified_replay.wav。
@@ -122,7 +122,7 @@ def main() -> None:
     n = min(len(ref_wav), len(wav_out))
     wav_diff = float(np.abs(ref_wav[:n] - wav_out[:n]).max())
     corr = float(np.corrcoef(ref_wav[:n], wav_out[:n])[0, 1])
-    print(f"[chain] ②+① 全链路: latent cos 最小值 = {cos_min:.6f}, latent max|Δ| = {diff_max:.3e}")
+    print(f"[chain] DiT + VAE 全链路: latent cos 最小值 = {cos_min:.6f}, latent max|Δ| = {diff_max:.3e}")
     print(f"[chain] 波形 max|Δ| vs reference.wav = {wav_diff:.3e}, Pearson 相关 = {corr:.6f}（bf16 漂移，不设硬阈值）")
     print(f"产物: {OUT_WAV}（{len(wav_out) / sr:.2f} s）")
 

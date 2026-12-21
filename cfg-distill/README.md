@@ -10,7 +10,7 @@
 | 配置环境、跑通流程 | [配置环境](#配置环境)后按[复现流程](#复现流程)执行 |
 | 用 K12 教材 TTS 数据训练 | [K12 TTS 数据](#k12-tts-数据)→[预计算](#2-预计算-dit-条件)→[训练](#3-训练学生模型) |
 | 已有 LMDB，准备训练或续训 | 直接[训练学生模型](#3-训练学生模型) |
-| 从五库原始语料开始（全量或子集） | [整理语料](#1-整理语料)→[预计算](#2-预计算-dit-条件)→[训练](#3-训练学生模型) |
+| 从五库原始语料开始（全量或子集） | [整理语料](#1-整理语料五库原始语料)→[预计算](#2-预计算-dit-条件)→[训练](#3-训练学生模型) |
 | 检查训练是否正常 | [首步 loss 基准](#首步-loss-基准)与[排查训练异常](#排查训练异常) |
 | 了解 `cfg_mlp` 的实际行为 | [cfg_mlp 的实际行为](#cfg_mlp-的实际行为) |
 
@@ -181,7 +181,7 @@ PYTHONPATH=. python scripts/train_voxcpm_distill.py \
 
 训练产物只包含学生 DiT 的 estimator 权重，91 个张量，键名不带 `feat_decoder.estimator.` 前缀，包含 `cfg_mlp`。其余模块继续使用官方权重。
 
-- **导出和量化已适配**。用 `--dit-weights`、`tools.verify_distill` 和 `tools.record_distill_dit` 处理 1.5 学生。FP32 共 621 个张量，GGUF 共 583 个。主机回放支持 128 帧 `[64,4]` 输入，候选的数值问题见 [量化验收快照](../quantization/README.md#验收快照)。
+- **导出和量化已适配**。用 `--dit-weights`、`tools.verify_distill` 和 `tools.record_distill_dit` 处理 1.5 学生。FP32 共 621 个张量，GGUF 共 583 个。主机回放使用[同批参考](../model-export/README.md#蒸馏-dit-开环参考)的全部 N 帧，每帧 `cond` 和 `x0` 均为 `[64,4]`，候选的数值问题见 [量化验收快照](../quantization/README.md#验收快照)。
 - **本机推理对比**用 `PYTHONPATH=. python scripts/test_distill_inference.py --prompt_wav ../assets/zero_shot_prompt.wav --prompt_text "$(cat ../assets/zero_shot_prompt.txt)"`。脚本只报告生成耗时和音频统计。基线走教师 + CFG 双前向，再加载学生切到 `distill_solver`。`--dit_weights ""` 不加载学生，只切换求解器（零初始化学生 == 教师条件分支），用于训练前核对接线。推理须保持 `distill_use_dt=False`（学生恒以 dt=0 训练），并传 `cfg_value=2.0`。
 - **评测**用 `scripts/gen_cv3_audio.py` 生成 CV3-Eval 音频，再按[评测流程](../eval/README.md)用 `eval_all.sh` 计算 CER/WER、SIM、DNSMOS。输出为 44.1 kHz，评分模型的输入为 16 kHz，核对各脚本是否自行重采样。
 

@@ -1,6 +1,6 @@
 /**
  * @file dit-matmul-split.cpp
- * @brief DiT 五列内核的输出行分配实现（接口与并发约定见头文件）
+ * @brief DiT 九列内核的输出行分配实现（接口与并发约定见头文件）
  */
 
 #include "dit-matmul-split.h"
@@ -50,8 +50,7 @@ struct alignas(64) ThreadSlot {
 };
 static_assert(sizeof(ThreadSlot) == 576, "ThreadSlot 应占整数个缓存行");
 
-// 测试注入的时钟、CPU 采样与 lease 观测；生产环境保持全零，只在测量路径和 acquire
-// 末尾各判断一次空指针。
+// 测试注入的时钟和 CPU 采样，仅在测量路径读取。
 DitRowSplitProbe g_probe{};
 
 }  // namespace
@@ -485,10 +484,7 @@ bool dit_row_split_bounds(int64_t n, const double* ns_per_row, int nth, int64_t*
 }
 
 DitRowSplitLease dit_row_split_acquire(int k, int64_t n, int ith, int nth) {
-    const DitRowSplitLease lease = acquire_impl(k, n, ith, nth);
-    if (g_probe.lease != nullptr)
-        g_probe.lease(g_probe.ctx, ith, nth, lease.begin, lease.end, lease.entry != nullptr ? 1 : 0);
-    return lease;
+    return acquire_impl(k, n, ith, nth);
 }
 
 void dit_row_split_release(const DitRowSplitLease& lease) {

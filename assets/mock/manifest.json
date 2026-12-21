@@ -1,5 +1,5 @@
 {
-  "created": "2026-12-20T08:06:00",
+  "created": "2026-12-21T14:04:08",
   "torch_version": "2.15.0+cu132",
   "source": "/home/niwang/code/voxcpm1.5-qcom/model-export/main.py 字面执行（runpy，voxcpm 实现取自原仓）+ from_pretrained 录制钩子",
   "seed": 20260920,
@@ -14,9 +14,9 @@
   "sway_sampling_coef": 1.0,
   "temperature": 1.0,
   "min_len": 2,
-  "num_frames": 128,
-  "num_windows": 128,
-  "reference_samples": 903168,
+  "num_frames": 142,
+  "num_windows": 142,
+  "reference_samples": 1001952,
   "lm_init": "lm_init.npz",
   "lm_steps": "lm_steps.npz",
   "prefill": {
@@ -4254,6 +4254,468 @@
         0.1884765625,
         0.0
       ]
+    },
+    {
+      "index": 128,
+      "file": "captures/frame_0128.npz",
+      "mu_shape": [
+        1,
+        1024
+      ],
+      "cond_shape": [
+        1,
+        64,
+        4
+      ],
+      "x0_shape": [
+        1,
+        64,
+        4
+      ],
+      "cfg_value": 2.0,
+      "use_cfg_zero_star": true,
+      "t_span": [
+        1.0,
+        0.953125,
+        0.91015625,
+        0.8515625,
+        0.7890625,
+        0.70703125,
+        0.609375,
+        0.4921875,
+        0.349609375,
+        0.1884765625,
+        0.0
+      ]
+    },
+    {
+      "index": 129,
+      "file": "captures/frame_0129.npz",
+      "mu_shape": [
+        1,
+        1024
+      ],
+      "cond_shape": [
+        1,
+        64,
+        4
+      ],
+      "x0_shape": [
+        1,
+        64,
+        4
+      ],
+      "cfg_value": 2.0,
+      "use_cfg_zero_star": true,
+      "t_span": [
+        1.0,
+        0.953125,
+        0.91015625,
+        0.8515625,
+        0.7890625,
+        0.70703125,
+        0.609375,
+        0.4921875,
+        0.349609375,
+        0.1884765625,
+        0.0
+      ]
+    },
+    {
+      "index": 130,
+      "file": "captures/frame_0130.npz",
+      "mu_shape": [
+        1,
+        1024
+      ],
+      "cond_shape": [
+        1,
+        64,
+        4
+      ],
+      "x0_shape": [
+        1,
+        64,
+        4
+      ],
+      "cfg_value": 2.0,
+      "use_cfg_zero_star": true,
+      "t_span": [
+        1.0,
+        0.953125,
+        0.91015625,
+        0.8515625,
+        0.7890625,
+        0.70703125,
+        0.609375,
+        0.4921875,
+        0.349609375,
+        0.1884765625,
+        0.0
+      ]
+    },
+    {
+      "index": 131,
+      "file": "captures/frame_0131.npz",
+      "mu_shape": [
+        1,
+        1024
+      ],
+      "cond_shape": [
+        1,
+        64,
+        4
+      ],
+      "x0_shape": [
+        1,
+        64,
+        4
+      ],
+      "cfg_value": 2.0,
+      "use_cfg_zero_star": true,
+      "t_span": [
+        1.0,
+        0.953125,
+        0.91015625,
+        0.8515625,
+        0.7890625,
+        0.70703125,
+        0.609375,
+        0.4921875,
+        0.349609375,
+        0.1884765625,
+        0.0
+      ]
+    },
+    {
+      "index": 132,
+      "file": "captures/frame_0132.npz",
+      "mu_shape": [
+        1,
+        1024
+      ],
+      "cond_shape": [
+        1,
+        64,
+        4
+      ],
+      "x0_shape": [
+        1,
+        64,
+        4
+      ],
+      "cfg_value": 2.0,
+      "use_cfg_zero_star": true,
+      "t_span": [
+        1.0,
+        0.953125,
+        0.91015625,
+        0.8515625,
+        0.7890625,
+        0.70703125,
+        0.609375,
+        0.4921875,
+        0.349609375,
+        0.1884765625,
+        0.0
+      ]
+    },
+    {
+      "index": 133,
+      "file": "captures/frame_0133.npz",
+      "mu_shape": [
+        1,
+        1024
+      ],
+      "cond_shape": [
+        1,
+        64,
+        4
+      ],
+      "x0_shape": [
+        1,
+        64,
+        4
+      ],
+      "cfg_value": 2.0,
+      "use_cfg_zero_star": true,
+      "t_span": [
+        1.0,
+        0.953125,
+        0.91015625,
+        0.8515625,
+        0.7890625,
+        0.70703125,
+        0.609375,
+        0.4921875,
+        0.349609375,
+        0.1884765625,
+        0.0
+      ]
+    },
+    {
+      "index": 134,
+      "file": "captures/frame_0134.npz",
+      "mu_shape": [
+        1,
+        1024
+      ],
+      "cond_shape": [
+        1,
+        64,
+        4
+      ],
+      "x0_shape": [
+        1,
+        64,
+        4
+      ],
+      "cfg_value": 2.0,
+      "use_cfg_zero_star": true,
+      "t_span": [
+        1.0,
+        0.953125,
+        0.91015625,
+        0.8515625,
+        0.7890625,
+        0.70703125,
+        0.609375,
+        0.4921875,
+        0.349609375,
+        0.1884765625,
+        0.0
+      ]
+    },
+    {
+      "index": 135,
+      "file": "captures/frame_0135.npz",
+      "mu_shape": [
+        1,
+        1024
+      ],
+      "cond_shape": [
+        1,
+        64,
+        4
+      ],
+      "x0_shape": [
+        1,
+        64,
+        4
+      ],
+      "cfg_value": 2.0,
+      "use_cfg_zero_star": true,
+      "t_span": [
+        1.0,
+        0.953125,
+        0.91015625,
+        0.8515625,
+        0.7890625,
+        0.70703125,
+        0.609375,
+        0.4921875,
+        0.349609375,
+        0.1884765625,
+        0.0
+      ]
+    },
+    {
+      "index": 136,
+      "file": "captures/frame_0136.npz",
+      "mu_shape": [
+        1,
+        1024
+      ],
+      "cond_shape": [
+        1,
+        64,
+        4
+      ],
+      "x0_shape": [
+        1,
+        64,
+        4
+      ],
+      "cfg_value": 2.0,
+      "use_cfg_zero_star": true,
+      "t_span": [
+        1.0,
+        0.953125,
+        0.91015625,
+        0.8515625,
+        0.7890625,
+        0.70703125,
+        0.609375,
+        0.4921875,
+        0.349609375,
+        0.1884765625,
+        0.0
+      ]
+    },
+    {
+      "index": 137,
+      "file": "captures/frame_0137.npz",
+      "mu_shape": [
+        1,
+        1024
+      ],
+      "cond_shape": [
+        1,
+        64,
+        4
+      ],
+      "x0_shape": [
+        1,
+        64,
+        4
+      ],
+      "cfg_value": 2.0,
+      "use_cfg_zero_star": true,
+      "t_span": [
+        1.0,
+        0.953125,
+        0.91015625,
+        0.8515625,
+        0.7890625,
+        0.70703125,
+        0.609375,
+        0.4921875,
+        0.349609375,
+        0.1884765625,
+        0.0
+      ]
+    },
+    {
+      "index": 138,
+      "file": "captures/frame_0138.npz",
+      "mu_shape": [
+        1,
+        1024
+      ],
+      "cond_shape": [
+        1,
+        64,
+        4
+      ],
+      "x0_shape": [
+        1,
+        64,
+        4
+      ],
+      "cfg_value": 2.0,
+      "use_cfg_zero_star": true,
+      "t_span": [
+        1.0,
+        0.953125,
+        0.91015625,
+        0.8515625,
+        0.7890625,
+        0.70703125,
+        0.609375,
+        0.4921875,
+        0.349609375,
+        0.1884765625,
+        0.0
+      ]
+    },
+    {
+      "index": 139,
+      "file": "captures/frame_0139.npz",
+      "mu_shape": [
+        1,
+        1024
+      ],
+      "cond_shape": [
+        1,
+        64,
+        4
+      ],
+      "x0_shape": [
+        1,
+        64,
+        4
+      ],
+      "cfg_value": 2.0,
+      "use_cfg_zero_star": true,
+      "t_span": [
+        1.0,
+        0.953125,
+        0.91015625,
+        0.8515625,
+        0.7890625,
+        0.70703125,
+        0.609375,
+        0.4921875,
+        0.349609375,
+        0.1884765625,
+        0.0
+      ]
+    },
+    {
+      "index": 140,
+      "file": "captures/frame_0140.npz",
+      "mu_shape": [
+        1,
+        1024
+      ],
+      "cond_shape": [
+        1,
+        64,
+        4
+      ],
+      "x0_shape": [
+        1,
+        64,
+        4
+      ],
+      "cfg_value": 2.0,
+      "use_cfg_zero_star": true,
+      "t_span": [
+        1.0,
+        0.953125,
+        0.91015625,
+        0.8515625,
+        0.7890625,
+        0.70703125,
+        0.609375,
+        0.4921875,
+        0.349609375,
+        0.1884765625,
+        0.0
+      ]
+    },
+    {
+      "index": 141,
+      "file": "captures/frame_0141.npz",
+      "mu_shape": [
+        1,
+        1024
+      ],
+      "cond_shape": [
+        1,
+        64,
+        4
+      ],
+      "x0_shape": [
+        1,
+        64,
+        4
+      ],
+      "cfg_value": 2.0,
+      "use_cfg_zero_star": true,
+      "t_span": [
+        1.0,
+        0.953125,
+        0.91015625,
+        0.8515625,
+        0.7890625,
+        0.70703125,
+        0.609375,
+        0.4921875,
+        0.349609375,
+        0.1884765625,
+        0.0
+      ]
     }
   ],
   "windows": [
@@ -5408,16 +5870,132 @@
         64,
         12
       ]
+    },
+    {
+      "index": 128,
+      "file": "captures/window_0128.npz",
+      "z_shape": [
+        1,
+        64,
+        12
+      ]
+    },
+    {
+      "index": 129,
+      "file": "captures/window_0129.npz",
+      "z_shape": [
+        1,
+        64,
+        12
+      ]
+    },
+    {
+      "index": 130,
+      "file": "captures/window_0130.npz",
+      "z_shape": [
+        1,
+        64,
+        12
+      ]
+    },
+    {
+      "index": 131,
+      "file": "captures/window_0131.npz",
+      "z_shape": [
+        1,
+        64,
+        12
+      ]
+    },
+    {
+      "index": 132,
+      "file": "captures/window_0132.npz",
+      "z_shape": [
+        1,
+        64,
+        12
+      ]
+    },
+    {
+      "index": 133,
+      "file": "captures/window_0133.npz",
+      "z_shape": [
+        1,
+        64,
+        12
+      ]
+    },
+    {
+      "index": 134,
+      "file": "captures/window_0134.npz",
+      "z_shape": [
+        1,
+        64,
+        12
+      ]
+    },
+    {
+      "index": 135,
+      "file": "captures/window_0135.npz",
+      "z_shape": [
+        1,
+        64,
+        12
+      ]
+    },
+    {
+      "index": 136,
+      "file": "captures/window_0136.npz",
+      "z_shape": [
+        1,
+        64,
+        12
+      ]
+    },
+    {
+      "index": 137,
+      "file": "captures/window_0137.npz",
+      "z_shape": [
+        1,
+        64,
+        12
+      ]
+    },
+    {
+      "index": 138,
+      "file": "captures/window_0138.npz",
+      "z_shape": [
+        1,
+        64,
+        12
+      ]
+    },
+    {
+      "index": 139,
+      "file": "captures/window_0139.npz",
+      "z_shape": [
+        1,
+        64,
+        12
+      ]
+    },
+    {
+      "index": 140,
+      "file": "captures/window_0140.npz",
+      "z_shape": [
+        1,
+        64,
+        12
+      ]
+    },
+    {
+      "index": 141,
+      "file": "captures/window_0141.npz",
+      "z_shape": [
+        1,
+        64,
+        12
+      ]
     }
-  ],
-  "replay": {
-    "sanity_max_diff": 0.0006664339452981949,
-    "sanity_threshold": 0.01,
-    "sanity_status": "PASS",
-    "chain_latent_cos_min": 0.8843112587928772,
-    "chain_latent_max_diff": 2.907729148864746,
-    "chain_wav_max_diff": 0.5762515664100647,
-    "chain_wav_pearson": 0.9880764692110323,
-    "output": "assets/out/unified_replay.wav"
-  }
+  ]
 }

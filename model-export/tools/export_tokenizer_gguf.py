@@ -16,8 +16,6 @@ from pathlib import Path
 
 import gguf
 import numpy as np
-
-# 复用 tts.py 的环境约定
 from lm.tokenizer import DEFAULT_MODEL_DIR, build_text_tokenizer
 
 from tools.common import MOCK_DIR, read_manifest

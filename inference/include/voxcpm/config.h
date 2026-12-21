@@ -33,8 +33,7 @@ namespace voxcpm {
  */
 struct AudioVAEConfig {
     // 以下默认值为 VoxCPM1.5 的配置，仅用于默认构造；统一模型 GGUF 会用
-    // voxcpm_audio_vae_config_* 覆盖（VoxCPM-0.5B：encoder_dim 128、decoder_dim 1536、
-    // sample_rate 16000、encoder_rates {2,5,8,8}、decoder_rates {8,8,5,2}）。
+    // voxcpm_audio_vae_config_* 覆盖。
     // Dimensions
     int encoder_dim = 64;    // encoder channel dimension
     int latent_dim = 64;     // Latent space dimension

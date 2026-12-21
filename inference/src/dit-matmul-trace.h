@@ -2,7 +2,7 @@
 
 /**
  * @file dit-matmul-trace.h
- * @brief DiT 五列内核的逐线程诊断采样
+ * @brief DiT 九列内核的逐线程诊断采样
  *
  * 仅在诊断构建（VOXCPM_DIT_THREAD_TRACE=1）中启用。每个线程写独占、按缓存行
  * 对齐的预分配记录；采样热路径内不加锁、不打印、不分配内存。所有时间戳使用

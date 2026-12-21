@@ -13,12 +13,17 @@
 学生权重 = weights-distill/unified.safetensors 的 dit.*（由 export_weights --dit-weights
 从同一文件导出，fp32）——两侧权重同源，差异只剩实现。
 
-用法: cd model-export && python -m tools.verify_distill
+实验检查点（如 dit-qat 产物）用 --dit-weights 与 --weights-dir 显式指定同一来源的两份权重；
+默认路径强制 SHA，其他路径只做结构校验。
+
+用法: cd model-export && python -m tools.verify_distill [--dit-weights PATH] [--weights-dir DIR]
 """
 
 from __future__ import annotations
 
+import argparse
 import sys
+from pathlib import Path
 
 import torch
 from dit import DitConfig, VoxCPMLocDiT
@@ -41,8 +46,11 @@ CONFIG = DitConfig()
 B, C, T, T_COND, H = 1, CONFIG.in_channels, CONFIG.patch_size, CONFIG.patch_size, CONFIG.hidden_size
 
 
-def build_teacher() -> torch.nn.Module:
-    """cfg-distill 参考 VoxCPMLocDiT（含 cfg_mlp），加载蒸馏 safetensors（fp32）。"""
+def build_teacher(ckpt: Path = DISTILL_DIT_SAFETENSORS) -> torch.nn.Module:
+    """cfg-distill 参考 VoxCPMLocDiT（含 cfg_mlp），加载蒸馏 safetensors（fp32）。
+
+    默认检查点强制 SHA；显式指定的实验权重（如 dit-qat 产物）只做结构校验。
+    """
     mod = load_distill_locdit_module()
     cfg = __import__("json").loads(ORIG_CONFIG_JSON.read_text())
     decoder_config = sys.modules["distx.minicpm4.config"].MiniCPM4Config(**cfg["lm_config"])
@@ -55,7 +63,7 @@ def build_teacher() -> torch.nn.Module:
     decoder_config.kv_channels = dit_cfg.get("kv_channels")
     decoder_config.vocab_size = 0
     teacher = mod.VoxCPMLocDiT(decoder_config, in_channels=cfg["feat_dim"])
-    sd = {k: v.to(torch.float32) for k, v in load_distill_state_dict(DISTILL_DIT_SAFETENSORS).items()}
+    sd = {k: v.to(torch.float32) for k, v in load_distill_state_dict(Path(ckpt)).items()}
     missing, unexpected = teacher.load_state_dict(sd, strict=False)
     assert not unexpected, f"教师权重多余键: {unexpected}"
     assert not missing, f"教师权重缺失键: {missing}"
@@ -63,10 +71,10 @@ def build_teacher() -> torch.nn.Module:
     return teacher
 
 
-def build_student() -> VoxCPMLocDiT:
-    """本仓蒸馏学生，从 weights-distill 加载（fp32）。"""
+def build_student(weights_dir: Path = WEIGHTS_DISTILL_DIR) -> VoxCPMLocDiT:
+    """本仓蒸馏学生，从统一权重目录加载（fp32；默认 weights-distill）。"""
     return VoxCPMLocDiT.from_weights(
-        WEIGHTS_DISTILL_DIR, config=DitConfig(use_distill=True), device="cpu")
+        Path(weights_dir), config=DitConfig(use_distill=True), device="cpu")
 
 
 def max_abs_diff(a: torch.Tensor, b: torch.Tensor) -> float:
@@ -97,13 +105,13 @@ def distill_solver_reference(estimator, mu, cond, patch_size, x0) -> torch.Tenso
     return x
 
 
-def main() -> None:
+def verify(ckpt: Path, weights_dir: Path) -> None:
     torch.manual_seed(SEED)
-    print(f"[verify-distill] 教师权重: {DISTILL_DIT_SAFETENSORS}")
-    print(f"[verify-distill] 学生权重: {WEIGHTS_DISTILL_DIR / 'unified.safetensors'}")
+    print(f"[verify-distill] 教师权重: {ckpt}")
+    print(f"[verify-distill] 学生权重: {Path(weights_dir) / 'unified.safetensors'}")
 
-    teacher = build_teacher()
-    student = build_student()
+    teacher = build_teacher(ckpt)
+    student = build_student(weights_dir)
     # 权重同源自检：同名参数应逐位一致（否则对拍对象错了）
     t_sd = teacher.state_dict()
     s_sd = student.state_dict()
@@ -148,6 +156,20 @@ def main() -> None:
     print(f"腿 3  时间网格与 base 采样一致（{N_TIMESTEPS}+1 点，sway={SWAY}）")
 
     print(f"[verify-distill] PASS（阈值 {PASS_THRESHOLD}）")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument(
+        "--dit-weights", type=Path, default=DISTILL_DIT_SAFETENSORS,
+        help=f"蒸馏 DiT safetensors（91 键裸名）；默认 {DISTILL_DIT_SAFETENSORS}，实验检查点显式给出",
+    )
+    parser.add_argument(
+        "--weights-dir", type=Path, default=WEIGHTS_DISTILL_DIR,
+        help=f"统一权重目录（含 dit.*）；默认 {WEIGHTS_DISTILL_DIR}",
+    )
+    args = parser.parse_args()
+    verify(args.dit_weights, args.weights_dir)
 
 
 if __name__ == "__main__":

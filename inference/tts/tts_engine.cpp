@@ -11,7 +11,7 @@
  *   - lm_hidden/residual_hidden 取 prefill 末位输出（替代 fsq(enc_last)/
  *     res_last）；
  *   - prefix_cond 与流式 VAE 前垫 patch 从 prompt_feat（--prompt-feat 指定
- *     的 npz 中 prompt_feat [T_a,2,64] 音色 latent 资产，端侧无 VAE
+ *     的 npz 中 prompt_feat [T_a,4,64] 音色 latent 资产，端侧无 VAE
  *     encoder，必须预录）尾部 host 侧切片（替代 frame_0000.npz cond /
  *     window_0000.npz）；
  *   - curr_embed 恒走 ⑤ 真实闭环（无录制 golden input_embed）；
@@ -47,10 +47,14 @@
 #include <string>
 #include <utility>
 
+#include "ar_control.h"
 #include "ggml-backend.h"
+#include "model_config.h"
+#include "prompt_layout.h"
 #include "src/dit-matmul-split.h"
 #include "src/dit-matmul-trace.h"
 #include "src/dit-matmul.h"
+#include "vae_stream_layout.h"
 #include "voxcpm/context.h"
 #include "voxcpm/tokenizer.h"
 #ifdef __linux__
@@ -64,6 +68,9 @@ extern "C" void kmp_set_blocktime(int) __attribute__((weak));
 #endif
 
 using vio::die;
+
+// 提取到 vae_stream_layout.h 的历史前缀帧数须与模型结构常量一致。
+static_assert(voxcpm::AudioVAE::kStreamLatentHistory == voxcpm::vae_stream_layout::kLatentHistory);
 
 namespace {
 // 只在首块交接期使用。LLVM 的 blocktime 是调用线程的设置；恢复后稳态沿用原值。
@@ -484,10 +491,10 @@ void TtsEngine::resolve_texts() {
 
 namespace {
 
-// P0-2：五列内核按核加权分块要求线程号与物理核一一对应。串行 CPU 路径上尚未
+// P0-2：DiT 内核按核加权分块要求线程号与物理核一一对应。串行 CPU 路径上尚未
 // 绑核时，若进程可用 CPU 恰好等于线程数（如 taskset -c 5-7 --threads 3），
 // 按进程掩码建立 strict_cpu 线程池；否则保持原样，内核均分。
-// 线程池作用于整张图，只在五列内核实际启用时才改变：显式绑核（ar_cpu_mask）
+// 线程池作用于整张图，只在 DiT 内核实际启用时才改变：显式绑核（ar_cpu_mask）
 // 和 Android 默认绑核保持不变，内核未启用时保留既有调度。
 void pin_threadpool_for_row_split(Options& opt) {
 #if defined(__linux__) || defined(__ANDROID__)
@@ -495,14 +502,8 @@ void pin_threadpool_for_row_split(Options& opt) {
         opt.serial_vae)
         return;
     if (voxcpm::dit_row_split_env() == voxcpm::DitRowSplitMode::kOff) return;
-    if (!voxcpm::dit_fmlal_enabled()) {
-        // 显式请求了行分配、但五列内核未启用（无 FP16FML 或 VOXCPM_DIT_FMLAL=off）时说明原因。
-        if (const char* requested = std::getenv("VOXCPM_DIT_ROW_SPLIT"); requested != nullptr && *requested != '\0')
-            std::fprintf(stderr, "[dit-split] 五列内核未启用（无 FP16FML 或 VOXCPM_DIT_FMLAL=off），不改变线程池\n");
-        return;
-    }
     if (opt.threads < 2 || opt.threads > voxcpm::kDitRowSplitMaxThreads) {
-        std::fprintf(stderr, "[dit-split] threads=%d 超出行分配范围，不绑核，五列内核均分\n", opt.threads);
+        std::fprintf(stderr, "[dit-split] threads=%d 超出行分配范围，不绑核，DiT 内核均分\n", opt.threads);
         return;
     }
     cpu_set_t allowed;
@@ -512,7 +513,7 @@ void pin_threadpool_for_row_split(Options& opt) {
     for (int i = 0; i < 64 && i < CPU_SETSIZE; ++i)
         if (CPU_ISSET(i, &allowed)) mask |= uint64_t{1} << i;
     if (CPU_COUNT(&allowed) != opt.threads || CPU_ISSET(63, &allowed) || __builtin_popcountll(mask) != opt.threads) {
-        std::fprintf(stderr, "[dit-split] 进程可用 CPU 数与线程数 %d 不一致，不绑核，五列内核均分\n", opt.threads);
+        std::fprintf(stderr, "[dit-split] 进程可用 CPU 数与线程数 %d 不一致，不绑核，DiT 内核均分\n", opt.threads);
         return;
     }
     opt.cpu_threadpool = true;
@@ -569,9 +570,29 @@ void TtsEngine::load_models() {
     // 统一 CFM 配置
     UnifiedCFMConfig dcfg;
     dcfg.load_from_store(*store_);
-    // 官方双分支及 VoxCPM1.5 的九列输入都不使用五列内核。
-    const bool five_columns = dcfg.use_distill && dcfg.patch_size == 2;
-    if (five_columns) pin_threadpool_for_row_split(options_);
+    if (dcfg.n_layer != 8) die("VoxCPM1.5 需要 8 层 DiT");
+    if (!dit_.load_from_store(store_)) die("加载 dit.* 权重失败");
+    if (!dit_.ensure_derived_weights(*backend_)) die("DiT 派生张量构建失败");
+
+    bool native = false;
+    if (dcfg.use_distill) {
+        int nf = 0, nq = 0;
+        for (const auto& l : dit_.weights().layers) {
+            for (auto* w : {l.q_proj, l.k_proj, l.v_proj, l.o_proj, l.gate_proj, l.up_proj, l.down_proj}) {
+                const auto kernel = dit9_kernel(w, dit_.protected_q8());
+                nf += kernel == Dit9Kernel::kF16;
+                nq += kernel == Dit9Kernel::kQ8;
+            }
+        }
+        native = nf || nq;
+        std::fprintf(stderr, "[LocDiT] matmul9=%s candidates F16=%d Q8_0=%d fmlal=%d i8mm=%d protected_q8=%d\n",
+                     dit9_mode(), nf, nq, dit9_f16_enabled(), dit9_q8_enabled(), dit_.protected_q8());
+    }
+    if (native) {
+        pin_threadpool_for_row_split(options_);
+    } else if (std::getenv("VOXCPM_DIT_ROW_SPLIT")) {
+        std::fprintf(stderr, "[dit-split] 无可用的 DiT 专用内核，不改变线程池\n");
+    }
     if (options_.cpu_threadpool || options_.ar_cpu_mask) {
         auto params = ggml_threadpool_params_default(std::max(options_.threads, options_.ar_threads));
         if (options_.ar_cpu_mask) {
@@ -584,7 +605,7 @@ void TtsEngine::load_models() {
         std::fprintf(stderr, "[affinity] ar_mask=0x%llx pool_threads=%d strict=%d\n",
                      static_cast<unsigned long long>(options_.ar_cpu_mask), params.n_threads, params.strict_cpu);
     }
-    // P0-2：线程号与物理核一一对应（strict_cpu 线程池）后，五列内核才能按核加权
+    // P0-2：线程号与物理核一一对应（strict_cpu 线程池）后，DiT 内核才能按核加权
     // 分块。pin_requested 只表示已请求绑核，不代表操作系统已绑核成功；线程→CPU
     // 的实际映射只来自测量窗内每次内核入口处的采样，见收尾报告的 cpu= 字段。
     // 未请求绑核时 auto 保持均分。各形状的分配结果在收尾时打印。
@@ -594,16 +615,13 @@ void TtsEngine::load_models() {
             std::fprintf(stderr, "[dit-split] 无法识别 VOXCPM_DIT_ROW_SPLIT，按 off 处理\n");
         const bool pin_requested = options_.ar_cpu_mask != 0;
         dit_row_split_configure(split, pin_requested);
-        if (five_columns && dit_fmlal_enabled())
+        if (native)
             std::fprintf(stderr, "[dit-split] row split: mode=%s pin_requested=%d\n", dit_row_split_mode_name(split),
                          pin_requested ? 1 : 0);
     }
 
     if (!vae_.load_from_store(store_, /*require_encoder=*/false)) die("加载 audio_vae.* 权重失败");
     if (!vae_.ensure_derived_weights(vae_backend())) die("VAE 派生权重构建失败");
-
-    if (!dit_.load_from_store(store_)) die("加载 dit.* 权重失败");
-    if (!dit_.ensure_derived_weights(*backend_)) die("DiT 派生张量构建失败");
 
     run_cfg_.n_timesteps = options_.timesteps > 0 ? options_.timesteps : dcfg.n_timesteps;
     run_cfg_.cfg_value = options_.cfg > 0.0f ? options_.cfg : dcfg.cfg_value;
@@ -645,36 +663,37 @@ void TtsEngine::load_models() {
 
     hidden_size_ = base_lm_.config().hidden_size;
     channel_size_ = dcfg.in_channels;  // 64
-    patch_size_ = dcfg.patch_size;     // GGUF voxcpm_dit_config_patch_size（0.5B=2，1.5=4）
+    patch_size_ = dcfg.patch_size;     // GGUF voxcpm_dit_config_patch_size
 
-    // 检查模型配置一致性
-    if (res_lm_.config().hidden_size != hidden_size_ || dit_.config().hidden_size != hidden_size_)
-        die("base/residual/dit hidden_size 不一致");
-    if (res_lm_.config().max_length != base_lm_.config().max_length) die("base/residual KV 容量不一致");
-    if (dcfg.in_channels != feat_encoder_.config().in_dim)
-        die("DiT in_channels 与 feat in_dim 不一致（prompt_feat 切片口径依赖二者相等）");
+    // 检查模型配置一致性（判定逻辑见 model_config.h）
+    namespace model_config = voxcpm::model_config;
+    if (const std::string err =
+            model_config::check_hidden_sizes(hidden_size_, res_lm_.config().hidden_size, dit_.config().hidden_size);
+        !err.empty())
+        die(err);
+    if (const std::string err =
+            model_config::check_kv_capacity(base_lm_.config().max_length, res_lm_.config().max_length);
+        !err.empty())
+        die(err);
+    if (const std::string err = model_config::check_in_channels(dcfg.in_channels, feat_encoder_.config().in_dim);
+        !err.empty())
+        die(err);
 
     // 采样率与 patch 采样点数以 GGUF 为准，manifest 只做交叉校验。二者决定
-    // decode_vae_input 的切片长度（keep = n_real·patch_len_）与 WAV 头，不再使用
-    // 0.5B 时代的 16000/1280 兜底。
+    // decode_vae_input 的切片长度（keep = n_real·patch_len_）与 WAV 头。
     {
-        const int hop = vae_.config().hop_length();
-        if (hop != vae_.config().decode_hop_length())
-            die("encoder_rates 乘积 " + std::to_string(hop) + " ≠ decoder_rates 乘积 " +
-                std::to_string(vae_.config().decode_hop_length()) +
-                "（decode_vae_input 按 patch_len 切片的假设不成立）");
-        const int gguf_sr = vae_.config().output_sample_rate();
-        const int gguf_patch_len = hop * patch_size_;
-        if (manifest_.find("sample_rate") != nullptr && sample_rate_ != gguf_sr)
-            die("manifest sample_rate=" + std::to_string(sample_rate_) + " ≠ GGUF " + std::to_string(gguf_sr) +
-                "（夹具与模型不匹配，请重录 assets/mock）");
-        if (manifest_.find("patch_len_samples") != nullptr && patch_len_ != gguf_patch_len)
-            die("manifest patch_len_samples=" + std::to_string(patch_len_) + " ≠ GGUF hop×patch_size " +
-                std::to_string(gguf_patch_len) + "（夹具与模型不匹配，请重录 assets/mock）");
-        sample_rate_ = gguf_sr;
-        patch_len_ = gguf_patch_len;
+        if (const std::string err = model_config::check_vae_rates(vae_.config()); !err.empty()) die(err);
+        const model_config::Derived derived = model_config::derive(vae_.config(), patch_size_);
+        model_config::ManifestDecl manifest;
+        manifest.has_sample_rate = manifest_.find("sample_rate") != nullptr;
+        manifest.has_patch_len = manifest_.find("patch_len_samples") != nullptr;
+        manifest.sample_rate = sample_rate_;
+        manifest.patch_len_samples = patch_len_;
+        if (const std::string err = model_config::check_manifest(manifest, derived); !err.empty()) die(err);
+        sample_rate_ = derived.sample_rate;
+        patch_len_ = derived.patch_len;
         std::fprintf(stderr, "[models] vae sr=%d hop=%d patch_size=%d → patch_len=%d 采样（%.0f ms/AR 帧）\n",
-                     sample_rate_, hop, patch_size_, patch_len_, 1000.0 * patch_len_ / sample_rate_);
+                     sample_rate_, derived.hop, patch_size_, patch_len_, 1000.0 * patch_len_ / sample_rate_);
     }
     load_ms_ = ms_since(t_load_);
     std::fprintf(stderr,
@@ -707,53 +726,34 @@ void TtsEngine::tokenize() {
 // =============================================================================
 
 void TtsEngine::build_prefill_inputs() {
+    namespace prompt_layout = voxcpm::prompt_layout;
     const std::string& pf_path = options_.prompt_feat_path;  // parse_args 已校验存在
     const vio::NpyArray pf_a = vio::read_npz_array(pf_path, "prompt_feat");
-    if (pf_a.empty() || pf_a.shape.size() != 3 || pf_a.dim(1) != patch_size_ ||
-        pf_a.dim(2) != feat_encoder_.config().in_dim)
-        die("prompt_feat 形状不是 [T_a," + std::to_string(patch_size_) + "," +
-            std::to_string(feat_encoder_.config().in_dim) +
-            "]（音色 latent npz，如 record_mock 的 prefill.npz）: " + pf_path);
+    in_dim_ = feat_encoder_.config().in_dim;
+    if (const std::string err = prompt_layout::check_shape(pf_a, patch_size_, in_dim_, pf_path); !err.empty()) die(err);
     prompt_feat_len_ = static_cast<int>(pf_a.dim(0));
-    if (prompt_feat_len_ < 2) die("prompt_feat 不足 2 patch（流式前垫需要），暂不支持");
-
-    // 把 prompt_feat 张量逐元素拷贝成一个确定的行主序（C order）布局，
-    // 同时兼容输入文件可能是列主序（Fortran order）存储的情况
-    pf_rm_.resize(static_cast<size_t>(prompt_feat_len_) * patch_size_ * feat_encoder_.config().in_dim);
-    for (int j = 0; j < prompt_feat_len_; ++j)
-        for (int p = 0; p < patch_size_; ++p)
-            for (int c = 0; c < feat_encoder_.config().in_dim; ++c) {
-                const size_t src = pf_a.fortran_order
-                                       ? static_cast<size_t>(j) + static_cast<size_t>(prompt_feat_len_) * p +
-                                             static_cast<size_t>(prompt_feat_len_) * patch_size_ * c
-                                       : (static_cast<size_t>(j) * patch_size_ + p) * feat_encoder_.config().in_dim + c;
-                pf_rm_[(static_cast<size_t>(j) * patch_size_ + p) * feat_encoder_.config().in_dim + c] = pf_a.data[src];
-            }
+    if (const std::string err = prompt_layout::check_min_patches(prompt_feat_len_); !err.empty()) die(err);
+    // 逐元素归一化到确定的行主序（兼容 F 序输入），布局见 prompt_layout.h
+    pf_rm_ = prompt_layout::to_rowmajor(pf_a, patch_size_, in_dim_);
 
     // build_prefill_inputs（lm/prefill.py:42-88）：text = ids++[audio_start]，
     // feat = zeros(L 行) ⊕ prompt_feat，T = L + T_a
-    text_length_ = static_cast<int>(full_text_ids_.size()) + 1;
-    prefill_len_ = text_length_ + prompt_feat_len_;
-    if (prefill_len_ > voxcpm::prefill_max_len)
-        die("prefill 序列长 " + std::to_string(prefill_len_) + " > kPrefillMaxSeq(" +
-            std::to_string(voxcpm::prefill_max_len) + ")，分块 prefill 未实现");
-    if (prefill_len_ > base_lm_.config().max_length) die("prefill 序列长超过 KV 容量");
+    const prompt_layout::Layout layout = prompt_layout::layout(full_text_ids_.size(), prompt_feat_len_);
+    text_length_ = layout.text_length;
+    prefill_len_ = layout.prefill_len;
+    if (const std::string err =
+            prompt_layout::check_prefill_len(layout, voxcpm::prefill_max_len, base_lm_.config().max_length);
+        !err.empty())
+        die(err);
     full_text_ids_.push_back(static_cast<int32_t>(prefill_->config().audio_start_token));  // L = ids.size()
 
     // 把"文本 token 段"和"音频特征段"拼接成一条长度为 prefill_len = text_length + prompt_feat_len 的混合序列，
     //  一次性喂给 base_lm + residual_lm 灌装 KV cache
-    in_dim_ = feat_encoder_.config().in_dim;
-    tok_text_.assign(static_cast<size_t>(prefill_len_), 0);
-    text_mask_.assign(static_cast<size_t>(prefill_len_), 0.0f);
-    feat_mask_.assign(static_cast<size_t>(prefill_len_), 1.0f);
-    feat_in_.assign(static_cast<size_t>(prefill_len_) * patch_size_ * in_dim_, 0.0f);
-    for (int i = 0; i < text_length_; ++i) {
-        tok_text_[static_cast<size_t>(i)] = full_text_ids_[static_cast<size_t>(i)];
-        text_mask_[static_cast<size_t>(i)] = 1.0f;
-        feat_mask_[static_cast<size_t>(i)] = 0.0f;
-    }
-    std::memcpy(feat_in_.data() + static_cast<size_t>(text_length_) * patch_size_ * in_dim_, pf_rm_.data(),
-                static_cast<size_t>(prompt_feat_len_) * patch_size_ * in_dim_ * sizeof(float));
+    prompt_layout::PrefillInputs in = prompt_layout::compose(full_text_ids_, layout, patch_size_, in_dim_, pf_rm_);
+    tok_text_ = std::move(in.tok_text);
+    text_mask_ = std::move(in.text_mask);
+    feat_mask_ = std::move(in.feat_mask);
+    feat_in_ = std::move(in.feat_in);
     std::fprintf(stderr, "[prefill-in] T=%d（text %d + audio %d）audio_start=%d\n", prefill_len_, text_length_,
                  prompt_feat_len_, prefill_->config().audio_start_token);
 
@@ -832,17 +832,11 @@ void TtsEngine::run_prefill() {
 // =============================================================================
 
 void TtsEngine::slice_first_frame_cond() {
-    // ct 布局：patch j → ggml ne=[C,P]，flat[c + p*C] = pf_rm[(j*P + p)*in_dim + c]
-    auto patch_ct = [&](int j) {
-        std::vector<float> v(static_cast<size_t>(channel_size_) * patch_size_);
-        for (int c = 0; c < channel_size_; ++c)
-            for (int p = 0; p < patch_size_; ++p)
-                v[static_cast<size_t>(c) + static_cast<size_t>(p) * channel_size_] =
-                    pf_rm_[(static_cast<size_t>(j) * patch_size_ + p) * in_dim_ + c];
-        return v;
-    };
-    prefix_cond_ = patch_ct(prompt_feat_len_ - 1);                                // DiT 首帧 cond
-    patches_ = {patch_ct(prompt_feat_len_ - 2), patch_ct(prompt_feat_len_ - 1)};  // 流式前垫
+    // ct 布局（prompt_layout::patch_ct）：patch j → ggml ne=[C,P]，flat[c + p*C] = pf_rm[(j*P + p)*in_dim + c]
+    const voxcpm::prompt_layout::FirstFrame first =
+        voxcpm::prompt_layout::slice_first_frame(pf_rm_, prompt_feat_len_, patch_size_, in_dim_, channel_size_);
+    prefix_cond_ = first.prefix_cond;               // DiT 首帧 cond = 最后一个 patch
+    patches_ = {first.warmup[0], first.warmup[1]};  // 流式前垫 = p₋₂, p₋₁（时间顺序）
     if (comparison_mode_) {
         // 免费自检：prefix_cond 应与录制 frame_0000 cond 逐位一致（同源于
         // prompt_feat 尾 patch），任一布局/切片错误在此直接暴露
@@ -943,52 +937,13 @@ void TtsEngine::decode_window(const float* z_ct, std::vector<float>& chunk) {
 // 禁止把已解码帧当新帧重喂：状态边界会错位（state 已终止于 f_{k−1}）。
 // =============================================================================
 
-// z 布局 [6 历史前缀 + P·N 新区]（L2 [C,T] 列主序，预置全零）。
+// z 布局 [6 历史前缀 + P·N 新区]（L2 [C,T] 列主序，预置全零），拼装见 vae_stream_layout.h。
 // 新帧恒取 patches_ 尾部 n_real 个 patch，其前的 kVAELatentHistory 帧填历史
 // 前缀（model.0 dw 无图内状态，历史全靠 z 前缀提供 taps [u−6, u]）。
 // 流首前置零 / flush 尾部补零均由预置全零覆盖。
 void TtsEngine::compose_vae_z(int n_real_patches, bool pad_zeros_after, std::vector<float>& z) const {
-    const int t_new = vae_steady_frames();
-    const int t_tot = kVAELatentHistory + t_new;
-    z.assign(static_cast<size_t>(channel_size_) * t_tot, 0.0f);
-    // patches_ = [p₋₂, p₋₁, f₀, f₁, …]（ct 布局 [C,P] per patch）
-    const int total_frames = static_cast<int>(patches_.size()) * patch_size_;
-    const int new_frames = patch_size_ * n_real_patches;
-    const int new_vf_begin = total_frames - new_frames;
-    for (int tau = 0; tau < new_frames; ++tau) {
-        // 新区列：flush 时贴头（col = 6+tau），否则贴尾（col = Ttot−P·n+tau）
-        const int col = pad_zeros_after ? kVAELatentHistory + tau : t_tot - new_frames + tau;
-        const int vf = new_vf_begin + tau;
-        if (vf < 0 || vf >= total_frames) continue;  // 流首前置零 / 越界（保持零）
-        const std::vector<float>& src = patches_[static_cast<size_t>(vf / patch_size_)];
-        for (int c = 0; c < channel_size_; ++c)
-            z[static_cast<size_t>(c) * t_tot + col] =
-                src[static_cast<size_t>(c) + static_cast<size_t>(vf % patch_size_) * channel_size_];
-    }
-    // 历史前缀（列 0..5）= 新帧前 6 帧；flush（pad_after=true）时历史同样需填
-    // （新帧在新区头部，其 taps 仍覆盖前 6 帧），只有流首才留零。
-    for (int h = 0; h < kVAELatentHistory; ++h) {
-        const int vf = new_vf_begin - kVAELatentHistory + h;
-        if (vf < 0 || vf >= total_frames) continue;  // 流首前置零（保持零）
-        const std::vector<float>& src = patches_[static_cast<size_t>(vf / patch_size_)];
-        for (int c = 0; c < channel_size_; ++c)
-            z[static_cast<size_t>(c) * t_tot + h] =
-                src[static_cast<size_t>(c) + static_cast<size_t>(vf % patch_size_) * channel_size_];
-    }
-    static const bool dbg = [] {
-        const char* e = std::getenv("VOXCPM_STREAM_DEBUG");
-        return e && e[0] == '1';
-    }();
-    if (dbg) {
-        std::fprintf(stderr, "[compose_z] n_real=%d pad_after=%d t_tot=%d total=%d nz_cols:", n_real_patches,
-                     (int)pad_zeros_after, t_tot, total_frames);
-        for (int col = 0; col < t_tot; ++col) {
-            double s = 0;
-            for (int c = 0; c < channel_size_; ++c) s += std::fabs(z[static_cast<size_t>(c) * t_tot + col]);
-            if (s > 1e-9) std::fprintf(stderr, " %d", col);
-        }
-        std::fprintf(stderr, "\n");
-    }
+    voxcpm::vae_stream_layout::compose_steady(patches_, patch_size_, channel_size_, n_real_patches, pad_zeros_after,
+                                              vae_steady_frames(), z);
 }
 
 void TtsEngine::decode_incremental(int n_real_patches, bool pad_zeros_after, std::vector<float>& audio_new) {
@@ -1021,17 +976,10 @@ void TtsEngine::decode_vae_input(const std::vector<float>& z, int n_real_patches
 void TtsEngine::vae_warmup() {
     ScopedCpuAffinity affinity(options_.vae_warmup_ar_team ? options_.ar_cpu_mask : options_.vae_cpu_mask);
     auto& decoder = vae_backend();
-    // z = [6 零历史 | p₋₂ | p₋₁]，新区恰好包含两个提示 patch。
+    // z = [6 零历史 | p₋₂ | p₋₁]，新区恰好包含两个提示 patch（vae_stream_layout::compose_warmup）。
     const auto t0 = Clock::now();
-    const int t_new = 2 * patch_size_;
-    const int t_tot = kVAELatentHistory + t_new;
-    std::vector<float> z(static_cast<size_t>(channel_size_) * t_tot, 0.0f);
-    for (int vf = 0; vf < t_new; ++vf) {  // patches_[0]=p₋₂, patches_[1]=p₋₁
-        const std::vector<float>& src = patches_[static_cast<size_t>(vf / patch_size_)];
-        for (int c = 0; c < channel_size_; ++c)
-            z[static_cast<size_t>(c) * t_tot + kVAELatentHistory + vf] =
-                src[static_cast<size_t>(c) + static_cast<size_t>(vf % patch_size_) * channel_size_];
-    }
+    std::vector<float> z;
+    voxcpm::vae_stream_layout::compose_warmup(patches_, patch_size_, channel_size_, z);
     decoder.tensor_set(vae_latent_warmup_, z.data(), 0, z.size() * sizeof(float));
     if (vae_sr_cond_warmup_ != nullptr) {
         const int32_t bucket = vae_.last_decode_sr_bucket();  // 稳态图构建时已求值（同 config）
@@ -1091,13 +1039,12 @@ void TtsEngine::vae_flush() {
 void TtsEngine::compute_effective_max() {
     using namespace voxcpm;
 
-    const int frames_ub =
-        std::min(static_cast<int>(static_cast<float>(target_text_length_) * 6.0f + 10.0f), options_.max_len);
-    int frames_ub_capped = frames_ub;
-    if (options_.max_frames > 0) frames_ub_capped = std::min(frames_ub_capped, options_.max_frames);
-    base_lm_.set_kv_capacity(prefill_len_ + frames_ub_capped);
-    res_lm_.set_kv_capacity(prefill_len_ + frames_ub_capped);
-    effective_max_ = std::min(frames_ub_capped, base_lm_.config().max_length - prefill_len_);
+    // 生成上限三要素取小（见 ar_control.h）；双 LM 同一容量 = 前缀 + 允许生成的全部位置。
+    const ar_control::Capacity cap = ar_control::capacity(target_text_length_, options_.max_len, options_.max_frames,
+                                                          prefill_len_, base_lm_.config().max_length);
+    base_lm_.set_kv_capacity(cap.kv_capacity);
+    res_lm_.set_kv_capacity(cap.kv_capacity);
+    effective_max_ = cap.effective_max;
     std::fprintf(stderr, "[ar] target_text_length=%d → effective_max=%d（min_len=%d）%s\n", target_text_length_,
                  effective_max_, options_.min_len, comparison_mode_ ? "--x0-dir 对拍模式" : "live 噪声");
 
@@ -1148,6 +1095,7 @@ void TtsEngine::build_ar_graphs() {
     dit_graph_ = dit_ctx_->new_graph();
     dit_ctx_->build_forward(dit_graph_, dit_latent_);
     backend_->reserve_compute_memory(dit_graph_, "tts-bin.dit");
+    std::fprintf(stderr, "[LocDiT] arena after reserve=%zu bytes\n", backend_->compute_buffer_size());
     backend_->alloc_graph(dit_graph_, "tts-bin.dit");
 
     // ---- feat ----
@@ -1336,11 +1284,12 @@ void TtsEngine::run_ar_loop() {
         patches_.push_back(latent_host);  // ggml [C,P] ≡ torch latent.transpose(1,2)
         if (vae_incremental_) {
             ++vae_pending_;
-            if (vae_pending_ == options_.vae_decode_every) {
-                // 末帧（上限帧或 stop 已预告）触发的解码块标 tail：AR 循环即将
-                // 退出，借 AR 线程池 3 线程解码，省单线程 VAE 的 ~90ms 尾等待
-                const bool last_frame = (i + 1 == effective_max_) || (i > options_.min_len && last_stop_flag == 1);
-                submit_vae_block(vae_pending_, /*tail=*/last_frame);
+            // 末帧（上限帧或 stop 已预告）触发的解码块标 tail：AR 循环即将
+            // 退出，借 AR 线程池 3 线程解码，省单线程 VAE 的 ~90ms 尾等待
+            const voxcpm::ar_control::BlockPlan plan = voxcpm::ar_control::plan_block(
+                i, vae_pending_, options_.vae_decode_every, effective_max_, options_.min_len, last_stop_flag);
+            if (plan.submit) {
+                submit_vae_block(vae_pending_, /*tail=*/plan.tail);
                 vae_pending_ = 0;
             }
         } else {
@@ -1365,7 +1314,7 @@ void TtsEngine::run_ar_loop() {
         }
 
         // ---- ⑤ stop 判定：上一帧 ③ 的 stop 头结果（stop 帧仍被解码） ----
-        if (i > options_.min_len && last_stop_flag == 1) {
+        if (voxcpm::ar_control::should_stop(i, options_.min_len, last_stop_flag)) {
             stop_index_ = i;
             stopped_ = true;
             std::fprintf(stderr, "  [ar] frame %d: stop 触发（stop_flag=1, i > min_len=%d）\n", i, options_.min_len);
@@ -1397,6 +1346,10 @@ void TtsEngine::run_ar_loop() {
             if (event) event->base_begin = ms_since(t_pipeline_);
             std::vector<float> fsq_host(static_cast<size_t>(hidden_size_)), stop_host(2);
             const int32_t pos_i32 = pos;
+            // 越界位置在 tensor_set / compute 之前拒绝（set_rows 越界会写坏持久 cache）
+            if (const std::string err = voxcpm::ar_control::check_step_position(pos, n_kv_max_, lm_max_len_);
+                !err.empty())
+                throw std::runtime_error(err);
             kv_mask_[static_cast<size_t>(pos)] = ggml_fp32_to_fp16(0.0f);  // 本步槽位对 flash 可见
             backend_->tensor_set(base_lm_.pos_tensor(), &pos_i32, 0, sizeof(pos_i32));
             backend_->tensor_set(base_lm_.attn_mask_tensor(), kv_mask_.data(), 0,
@@ -1407,7 +1360,7 @@ void TtsEngine::run_ar_loop() {
             backend_->tensor_get(base_fsq_hidden_, fsq_host.data(), 0,
                                  static_cast<size_t>(hidden_size_) * sizeof(float));
             backend_->tensor_get(base_stop_logits_, stop_host.data(), 0, 2 * sizeof(float));
-            last_stop_flag = stop_host[1] > stop_host[0] ? 1 : 0;  // argmax == 1
+            last_stop_flag = voxcpm::ar_control::stop_flag(stop_host.data());  // argmax == 1
             lm_hidden_ = std::move(fsq_host);
             if (event) {
                 event->base_end = ms_since(t_pipeline_);
@@ -1575,7 +1528,7 @@ void TtsEngine::finalize() {
                      st.n_threads);
     }
 #endif
-    // P0-2：各形状的行分配结果与保持均分的原因。仅在本进程构建过五列节点时输出。
+    // P0-2：各形状的行分配结果与保持均分的原因。仅在本进程构建过九列节点时输出。
     if (voxcpm::dit_row_split_any_registered()) {
         const std::string report = voxcpm::dit_row_split_report();
         size_t begin = 0;

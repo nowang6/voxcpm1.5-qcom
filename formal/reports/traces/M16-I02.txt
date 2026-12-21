@@ -1,0 +1,265 @@
+Error: Invariant I02 is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ arComputing = "none"
+/\ unbindFacts = {}
+/\ cancelled = FALSE
+/\ arHandoff = FALSE
+/\ error = FALSE
+/\ audioFinalized = FALSE
+/\ outcome = "running"
+/\ stopped = FALSE
+/\ liveVersion = 0
+/\ pcV = "Idle"
+/\ i = 0
+/\ resourcesAlive = TRUE
+/\ arPoolUsers = {}
+/\ snapshotFacts = {}
+/\ maxLen = 3
+/\ vaeThreads = "vae"
+/\ kvUpdates = 0
+/\ submitted = <<>>
+/\ pending = 0
+/\ pipelineAlive = TRUE
+/\ decodedIds = <<>>
+/\ curBlock = [id |-> 0, ids |-> <<>>, tail |-> FALSE, snap |-> 0, snapshotted |-> FALSE]
+/\ borrowFacts = {}
+/\ arNoMoreCompute = FALSE
+/\ pcAR = "Init"
+/\ nextBlockId = 1
+/\ queue = <<>>
+/\ genIds = <<>>
+/\ joined = FALSE
+/\ successReported = FALSE
+/\ hit = "none"
+/\ minLen = 3
+/\ closed = FALSE
+/\ lastStopFlag = 0
+/\ workerExited = FALSE
+/\ busy = FALSE
+/\ vaeBound = FALSE
+/\ finishAudioFacts = {}
+
+State 2: <ARStart line 77, col 3 to line 85, col 10 of module InferenceProtocol>
+/\ pcAR = "Check"
+
+State 3: <ARCheck line 88, col 3 to line 96, col 10 of module InferenceProtocol>
+/\ pcAR = "DitBegin"
+
+State 4: <ARBegin("DitBegin","DitEnd","DiT") line 99, col 3 to line 109, col 10 of module InferenceProtocol>
+/\ arComputing = "DiT"
+/\ arPoolUsers = {"AR"}
+/\ pcAR = "DitEnd"
+
+State 5: <ARDitEnd line 128, col 3 to line 141, col 10 of module InferenceProtocol>
+/\ arComputing = "none"
+/\ liveVersion = 1
+/\ arPoolUsers = {}
+/\ pending = 1
+/\ pcAR = "Snapshot"
+/\ genIds = <<1>>
+
+State 6: <ARSnapshot line 144, col 3 to line 152, col 10 of module InferenceProtocol>
+/\ snapshotFacts = {[upto |-> 1, live |-> 1]}
+/\ pcAR = "Submit"
+
+State 7: <ARSubmit line 155, col 3 to line 180, col 61 of module InferenceProtocol>
+/\ pcAR = "StopCheck"
+
+State 8: <ARStopCheck line 205, col 3 to line 219, col 76 of module InferenceProtocol>
+/\ pcAR = "FeatBegin"
+
+State 9: <ARBegin("FeatBegin","FeatEnd","FeatEnc") line 99, col 3 to line 109, col 10 of module InferenceProtocol>
+/\ arComputing = "FeatEnc"
+/\ arPoolUsers = {"AR"}
+/\ pcAR = "FeatEnd"
+
+State 10: <AREndCompute("FeatEnd","BaseBegin") line 112, col 3 to line 122, col 10 of module InferenceProtocol>
+/\ arComputing = "none"
+/\ arPoolUsers = {}
+/\ pcAR = "BaseBegin"
+
+State 11: <ARBegin("BaseBegin","BaseEnd","BaseLM") line 99, col 3 to line 109, col 10 of module InferenceProtocol>
+/\ arComputing = "BaseLM"
+/\ arPoolUsers = {"AR"}
+/\ pcAR = "BaseEnd"
+
+State 12: <AREndCompute("BaseEnd","ResBegin") line 112, col 3 to line 122, col 10 of module InferenceProtocol>
+/\ arComputing = "none"
+/\ arPoolUsers = {}
+/\ pcAR = "ResBegin"
+
+State 13: <ARBegin("ResBegin","ResEnd","ResidualLM") line 99, col 3 to line 109, col 10 of module InferenceProtocol>
+/\ arComputing = "ResidualLM"
+/\ arPoolUsers = {"AR"}
+/\ pcAR = "ResEnd"
+
+State 14: <ARResEnd line 228, col 3 to line 240, col 10 of module InferenceProtocol>
+/\ arComputing = "none"
+/\ arPoolUsers = {}
+/\ kvUpdates = 1
+/\ pcAR = "Next"
+/\ lastStopFlag = 1
+
+State 15: <ARNext line 243, col 3 to line 256, col 10 of module InferenceProtocol>
+/\ i = 1
+/\ pcAR = "Check"
+
+State 16: <ARCheck line 88, col 3 to line 96, col 10 of module InferenceProtocol>
+/\ pcAR = "DitBegin"
+
+State 17: <ARBegin("DitBegin","DitEnd","DiT") line 99, col 3 to line 109, col 10 of module InferenceProtocol>
+/\ arComputing = "DiT"
+/\ arPoolUsers = {"AR"}
+/\ pcAR = "DitEnd"
+
+State 18: <ARDitEnd line 128, col 3 to line 141, col 10 of module InferenceProtocol>
+/\ arComputing = "none"
+/\ liveVersion = 2
+/\ arPoolUsers = {}
+/\ pending = 2
+/\ pcAR = "Snapshot"
+/\ genIds = <<1, 2>>
+
+State 19: <ARSnapshot line 144, col 3 to line 152, col 10 of module InferenceProtocol>
+/\ snapshotFacts = {[upto |-> 1, live |-> 1], [upto |-> 2, live |-> 2]}
+/\ pcAR = "Submit"
+
+State 20: <ARSubmit line 155, col 3 to line 180, col 61 of module InferenceProtocol>
+/\ pcAR = "StopCheck"
+
+State 21: <ARStopCheck line 205, col 3 to line 219, col 76 of module InferenceProtocol>
+/\ pcAR = "FeatBegin"
+
+State 22: <ARBegin("FeatBegin","FeatEnd","FeatEnc") line 99, col 3 to line 109, col 10 of module InferenceProtocol>
+/\ arComputing = "FeatEnc"
+/\ arPoolUsers = {"AR"}
+/\ pcAR = "FeatEnd"
+
+State 23: <AREndCompute("FeatEnd","BaseBegin") line 112, col 3 to line 122, col 10 of module InferenceProtocol>
+/\ arComputing = "none"
+/\ arPoolUsers = {}
+/\ pcAR = "BaseBegin"
+
+State 24: <ARBegin("BaseBegin","BaseEnd","BaseLM") line 99, col 3 to line 109, col 10 of module InferenceProtocol>
+/\ arComputing = "BaseLM"
+/\ arPoolUsers = {"AR"}
+/\ pcAR = "BaseEnd"
+
+State 25: <AREndCompute("BaseEnd","ResBegin") line 112, col 3 to line 122, col 10 of module InferenceProtocol>
+/\ arComputing = "none"
+/\ arPoolUsers = {}
+/\ pcAR = "ResBegin"
+
+State 26: <ARBegin("ResBegin","ResEnd","ResidualLM") line 99, col 3 to line 109, col 10 of module InferenceProtocol>
+/\ arComputing = "ResidualLM"
+/\ arPoolUsers = {"AR"}
+/\ pcAR = "ResEnd"
+
+State 27: <ARResEnd line 228, col 3 to line 240, col 10 of module InferenceProtocol>
+/\ arComputing = "none"
+/\ arPoolUsers = {}
+/\ kvUpdates = 2
+/\ pcAR = "Next"
+
+State 28: <ARNext line 243, col 3 to line 256, col 10 of module InferenceProtocol>
+/\ i = 2
+/\ pcAR = "Check"
+
+State 29: <ARCheck line 88, col 3 to line 96, col 10 of module InferenceProtocol>
+/\ pcAR = "DitBegin"
+
+State 30: <ARBegin("DitBegin","DitEnd","DiT") line 99, col 3 to line 109, col 10 of module InferenceProtocol>
+/\ arComputing = "DiT"
+/\ arPoolUsers = {"AR"}
+/\ pcAR = "DitEnd"
+
+State 31: <ARDitEnd line 128, col 3 to line 141, col 10 of module InferenceProtocol>
+/\ arComputing = "none"
+/\ liveVersion = 3
+/\ arPoolUsers = {}
+/\ pending = 3
+/\ pcAR = "Snapshot"
+/\ genIds = <<1, 2, 3>>
+
+State 32: <ARSnapshot line 144, col 3 to line 152, col 10 of module InferenceProtocol>
+/\ snapshotFacts = {[upto |-> 1, live |-> 1], [upto |-> 2, live |-> 2], [upto |-> 3, live |-> 3]}
+/\ pcAR = "Submit"
+
+State 33: <ARSubmit line 155, col 3 to line 180, col 61 of module InferenceProtocol>
+/\ snapshotFacts = { [upto |-> 1, live |-> 1],
+  [upto |-> 2, live |-> 2],
+  [upto |-> 3, live |-> 3],
+  [id |-> 1, snapshotted |-> TRUE, live |-> 3] }
+/\ submitted = << [ id |-> 1,
+     ids |-> <<1, 2, 3>>,
+     tail |-> TRUE,
+     snap |-> 3,
+     snapshotted |-> TRUE ] >>
+/\ pending = 0
+/\ pcAR = "StopCheck"
+/\ nextBlockId = 2
+/\ queue = << [ id |-> 1,
+     ids |-> <<1, 2, 3>>,
+     tail |-> TRUE,
+     snap |-> 3,
+     snapshotted |-> TRUE ] >>
+/\ hit = "MaxTail"
+
+State 34: <VIdle line 395, col 3 to line 414, col 89 of module InferenceProtocol>
+/\ pcV = "Borrow"
+/\ curBlock = [id |-> 1, ids |-> <<1, 2, 3>>, tail |-> TRUE, snap |-> 3, snapshotted |-> TRUE]
+/\ queue = <<>>
+/\ hit = "none"
+/\ busy = TRUE
+
+State 35: <VBorrow line 417, col 3 to line 442, col 93 of module InferenceProtocol>
+/\ arComputing = "none"
+/\ unbindFacts = {}
+/\ cancelled = FALSE
+/\ arHandoff = FALSE
+/\ error = FALSE
+/\ audioFinalized = FALSE
+/\ outcome = "running"
+/\ stopped = FALSE
+/\ liveVersion = 3
+/\ pcV = "Decode"
+/\ i = 2
+/\ resourcesAlive = TRUE
+/\ arPoolUsers = {"VAE"}
+/\ snapshotFacts = { [upto |-> 1, live |-> 1],
+  [upto |-> 2, live |-> 2],
+  [upto |-> 3, live |-> 3],
+  [id |-> 1, snapshotted |-> TRUE, live |-> 3] }
+/\ maxLen = 3
+/\ vaeThreads = "ar"
+/\ kvUpdates = 2
+/\ submitted = << [ id |-> 1,
+     ids |-> <<1, 2, 3>>,
+     tail |-> TRUE,
+     snap |-> 3,
+     snapshotted |-> TRUE ] >>
+/\ pending = 0
+/\ pipelineAlive = TRUE
+/\ decodedIds = <<>>
+/\ curBlock = [id |-> 1, ids |-> <<1, 2, 3>>, tail |-> TRUE, snap |-> 3, snapshotted |-> TRUE]
+/\ borrowFacts = { [ tail |-> TRUE,
+    stopped |-> FALSE,
+    arNoMoreCompute |-> FALSE,
+    arHandoff |-> FALSE,
+    arComputing |-> "none" ] }
+/\ arNoMoreCompute = FALSE
+/\ pcAR = "StopCheck"
+/\ nextBlockId = 2
+/\ queue = <<>>
+/\ genIds = <<1, 2, 3>>
+/\ joined = FALSE
+/\ successReported = FALSE
+/\ hit = "Borrow"
+/\ minLen = 3
+/\ closed = FALSE
+/\ lastStopFlag = 1
+/\ workerExited = FALSE
+/\ busy = TRUE
+/\ vaeBound = TRUE
+/\ finishAudioFacts = {}

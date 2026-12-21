@@ -25,8 +25,8 @@ int main(int argc, char** argv) {
     if (!store->load_from_file(argv[1], backend) || !dit.load_from_store(store)) vio::die("DiT 加载失败");
     const auto& cfg = dit.config();
     if (!cfg.use_distill || cfg.temperature != 1 || cfg.n_timesteps != 10 || cfg.in_channels != 64 ||
-        cfg.out_channels != 64 || (cfg.patch_size != 2 && cfg.patch_size != 4) || cfg.hidden_size != 1024)
-        vio::die("需要 10 步 VoxCPM 蒸馏模型（patch 2 或 4）");
+        cfg.out_channels != 64 || cfg.n_layer != 8 || cfg.hidden_size != 1024)
+        vio::die("需要 10 步 VoxCPM1.5 蒸馏模型（8 层，patch 4）");
     const int patch = cfg.patch_size;
     const int elements = cfg.in_channels * patch;
     auto read = [&](const char* name, std::vector<int64_t> shape) {
@@ -58,6 +58,10 @@ int main(int argc, char** argv) {
     run.sway_sampling_coef = cfg.sway_sampling_coef;
     run.n_timesteps = cfg.n_timesteps;
     UnifiedCFM cfm(dit, run);
+    // 调试：VOXCPM_DIT_STEP_DUMP=<path> 把每个 Euler 步更新后的 x 逐帧写出 [N, steps, C·T]（C 连续），
+    // 供与 PyTorch 逐步轨迹比较，定位 ggml 执行路径的首个偏离步。
+    const char* step_dump_path = std::getenv("VOXCPM_DIT_STEP_DUMP");
+    if (step_dump_path) cfm.set_trace_steps(true);
     VoxCPMContext ctx(ContextType::Graph, 4096, 65536);
     auto* x0 = ctx.new_tensor_3d(GGML_TYPE_F32, 64, patch, 1);
     auto* mu = ctx.new_tensor_2d(GGML_TYPE_F32, 1024, 1);
@@ -65,12 +69,19 @@ int main(int argc, char** argv) {
     for (auto* input : {x0, mu, cond}) ggml_set_input(input);
     auto* out = cfm.forward(ctx, x0, mu, cond);
     ggml_set_output(out);
+    std::ofstream step_dump;
+    if (step_dump_path) {
+        for (auto* s : cfm.step_states()) ggml_set_output(s);
+        step_dump.open(step_dump_path, std::ios::binary);
+        if (!step_dump) vio::die("无法创建逐步输出");
+        std::fprintf(stderr, "step_dump=%s steps=%zu\n", step_dump_path, cfm.step_states().size());
+    }
     auto* graph = ctx.new_graph();
     ctx.build_forward(graph, out);
     backend.reserve_compute_memory(graph, "dit-replay");
     backend.alloc_graph(graph, "dit-replay");
 
-    std::vector<float> got(elements), ref(elements), z(elements), prefix(elements), scores;
+    std::vector<float> got(elements), ref(elements), z(elements), prefix(elements), scores, step_buf(elements);
     double sum = 0;
     // 可选逐帧原始输出 [N, patch, C]，供同设备不同内核直接比较。
     std::ofstream dump;
@@ -92,6 +103,12 @@ int main(int argc, char** argv) {
         backend.tensor_set(cond, prefix.data(), 0, prefix.size() * sizeof(float));
         if (backend.compute(graph) != GGML_STATUS_SUCCESS) vio::die("DiT 计算失败");
         backend.tensor_get(out, got.data(), 0, got.size() * sizeof(float));
+        if (step_dump.is_open()) {
+            for (auto* s : cfm.step_states()) {
+                backend.tensor_get(s, step_buf.data(), 0, step_buf.size() * sizeof(float));
+                step_dump.write(reinterpret_cast<const char*>(step_buf.data()), step_buf.size() * sizeof(float));
+            }
+        }
         float cos = vio::cosine(got, ref);
         if (!std::isfinite(cos)) vio::die("DiT 输出非有限");
         float diff = 0;
@@ -104,6 +121,10 @@ int main(int argc, char** argv) {
     if (argc == 4) {
         dump.close();
         if (!dump) vio::die("写入开环输出失败");
+    }
+    if (step_dump.is_open()) {
+        step_dump.close();
+        if (!step_dump) vio::die("写入逐步输出失败");
     }
     auto worst = std::min_element(scores.begin(), scores.end());
     std::fprintf(stderr, "frames=%lld frame0=%.9f mean=%.9f min=%.9f worst_frame=%td\n", static_cast<long long>(frames),

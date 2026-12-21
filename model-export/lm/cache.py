@@ -1,6 +1,6 @@
 """静态定长 KV cache，逻辑逐行对齐 VoxCPM1.5 minicpm4/cache.py。
 
-buffer 形状 [2, L, B, nkv, max_len, head_dim]（base_lm: [2,24,1,2,4096,64]），
+buffer 形状 [2, L, B, nkv, max_len, head_dim]（base_lm: [2,24,1,2,8192,64]），
 单步前向 in-place scatter 到 position_id 后对全槽位做带 mask 的 SDPA；
 属性名（kv_cache / current_length）与原实现保持一致，便于对拍时
 两侧共用同一套灌入/检查逻辑。

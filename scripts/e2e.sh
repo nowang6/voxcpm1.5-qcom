@@ -44,11 +44,11 @@ source .venv/bin/activate
 if [ "$DISTILL" = 1 ]; then
   # 蒸馏：dit.*（91 张量，含 cfg_mlp）取蒸馏 safetensors，LM 栈/VAE 仍官方 checkpoint
   # → assets/weights-distill/unified.safetensors（621）→ 蒸馏 fp16 GGUF（583）
-  python -m tools.export_weights --dit-weights
+  python -m tools.export_weights
   python -m tools.verify_distill
   python -m tools.export_gguf --output "$stage/$FP16_MODEL" --weights-dir "$ROOT/assets/weights-distill"
 else
-  python -m tools.export_weights
+  python -m tools.export_weights --official
   # mock 是一次性资产，已录制则跳过
   [ -f ../assets/mock/manifest.json ] || python -m tools.record_mock
   python -m tools.verify

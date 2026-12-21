@@ -1,6 +1,5 @@
 // 无需 I8MM，直接检查蒸馏 DiT 在分配 REPACK 缓冲区之前选中的权重。
 // 层数按 VoxCPM1.5 蒸馏 DiT（8 层）：第 1～7 层 SwiGLU 共 21 个 Q8_0；
-// VoxCPM-0.5B 为 4 层 9 个，遍历逻辑相同，仅层数不同。
 #include <set>
 
 #include "../src/dit-qc.h"

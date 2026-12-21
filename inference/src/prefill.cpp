@@ -43,17 +43,14 @@ bool PrefillModel::load_from_store(const std::shared_ptr<VoxCPMWeightStore>& sto
         return false;
     }
     config_.load_from_store(*store);
-    if (config_.patch_size != 2 && config_.patch_size != 4) {
-        std::fprintf(stderr, "[Prefill] GGUF 缺少或不支持 patch_size=%d\n", config_.patch_size);
+    if (config_.patch_size != 4) {
+        std::fprintf(stderr, "[Prefill] VoxCPM1.5 要求 patch_size=4，GGUF 读取值为 %d\n", config_.patch_size);
         return false;
     }
 
-    // 旧版 467 张量 GGUF 无此张量（也无 vocab_size 等 KV），给调用方清晰报错
     embed_tokens_w_ = store->get_tensor("base_lm.embed_tokens.weight");
     if (!embed_tokens_w_) {
-        std::fprintf(stderr,
-                     "[Prefill] 缺失权重 base_lm.embed_tokens.weight —— 疑似旧版"
-                     " 467 张量 GGUF，请同步仓库根 models/ 新版（468 张量）\n");
+        std::fprintf(stderr, "[Prefill] 缺失权重 base_lm.embed_tokens.weight，请检查 VoxCPM1.5 统一 GGUF\n");
         return false;
     }
     const int64_t rows = embed_tokens_w_->ne[1];

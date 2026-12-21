@@ -132,7 +132,7 @@ class TtsEngine {
     std::unique_ptr<voxcpm::PrefillModel> prefill_;
     int hidden_size_ = 0;
     int channel_size_ = 0;  // 64
-    int patch_size_ = 0;    // GGUF voxcpm_dit_config_patch_size（VoxCPM-0.5B=2，VoxCPM1.5=4）
+    int patch_size_ = 0;    // GGUF voxcpm_dit_config_patch_size
     int in_dim_ = 0;
 
     // §3 分词
@@ -161,7 +161,7 @@ class TtsEngine {
 
     // §8 VAE 解码图
     // 历史前缀帧数是模型结构常量：decoder model.0 深度卷积 k7、pad 3 ⇒ 6 帧因果左邻域。
-    // 与 patch_size 无关，VoxCPM-0.5B→1.5 迁移时**不得**改动。
+    // 与 patch_size 无关。
     static constexpr int kVAELatentHistory = static_cast<int>(voxcpm::AudioVAE::kStreamLatentHistory);
     /** --vae-window 滚动窗帧数 = 3 个 patch（旧 A/B 基线）；patch_size=4 时为 12 */
     int vae_window_frames() const {
@@ -180,7 +180,7 @@ class TtsEngine {
     bool vae_incremental_ = false;
     int vae_pending_ = 0;                  // 已生成、未解码的 AR 帧数
     int vae_warmup_calls_ = 0;             // 预热调用数（统计口径，恒 =1）
-    voxcpm::AudioVAEStreamBank vae_bank_;  // 站点数 4·blocks+1（0.5B 17 / 1.5 21），host 影子 ~636KB
+    voxcpm::AudioVAEStreamBank vae_bank_;  // 站点数 4·blocks+1（21），host 影子 ~636KB
     // 预热专用小图（T_new=2·patch_size，恰好装 p₋₂,p₋₁；与稳态图共存于 vae_ctx_）
     ggml_tensor* vae_latent_warmup_ = nullptr;
     ggml_tensor* vae_audio_warmup_ = nullptr;

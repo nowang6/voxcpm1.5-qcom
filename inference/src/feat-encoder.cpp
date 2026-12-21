@@ -6,8 +6,7 @@
  * FeatureEncoderStep.forward_step（本仓导出实现，与原仓
  * voxcpm/modules/locenc/local_encoder.py 逐行一致）。
  *
- * 与 LocDiT（unified-cfm.cpp）的 decoder 骨干完全同构（同一 4 层非因果
- * MiniCPMModel，键名 feat_encoder.encoder.layers.N.* 天然一致），差异仅在：
+ * 每层与 LocDiT 共用非因果 MiniCPM 结构，编码器共 4 层，权重前缀 feat_encoder.encoder.layers.N.*。
  * - 无 KV cache / 无 mask（非因果全序列 attention）；
  * - 序列在 patch 维：in_proj 后 patch 内最前拼 special_token（P → P+1）；
  * - 取 position 0（special token 位）再经 enc_to_lm_proj 投影。

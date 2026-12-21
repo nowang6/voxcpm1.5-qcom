@@ -2,13 +2,13 @@
 
 **判断离线量化精度，先看 L0 文件检查和 L1 的真实录制输入。判断设备配置能否部署，再看目标设备的 L2 和 L4。** 每组影子权重配置通过 L4 后，才能采纳该配置的音频和 RTF。
 
-§4 的实测、§6 的门槛和 §8 的历史决策均来自 VoxCPM-0.5B。VoxCPM1.5 已重录夹具，沿用原门槛，旧记录保留作依据。
+§4 的实测除标明 VoxCPM1.5 的部分外，均来自 VoxCPM-0.5B。§6 的门槛和 §8 的历史决策沿用该版本的校准依据。VoxCPM1.5 已重录夹具，沿用原门槛，旧记录保留作依据。
 
 [主机回归](#1-主机回归) · [通过条件](#2-通过条件) · [设备复验](#3-设备复验与测速) · [实测结果](#4-在役蒸馏版实测) · [失败排查](#5-失败排查) · [数值门槛](#6-数值门槛与校准依据) · [候选方案](#7-验证候选方案) · [历史决策](#8-历史决策)
 
 ## 1. 主机回归
 
-在 Linux x86_64 仓库根目录用 Bash 执行。默认验收 `models/voxcpm1.5-0.5b-distill-unified-q4_0.gguf`（CFG 蒸馏版，当前部署目标），FP16 基准必须与它同源。模型准备见[量化 README](../quantization/README.md#构建)，构建量化器时显式设置 `-DGGML_OPENMP=OFF`。当前候选 L1 有两项超差。用 `SKIP_L2=1 ./quantization/run_qa.sh --report-only` 查看完整诊断，另行运行主机 L2，L4 待合成链路迁移。
+在 Linux x86_64 仓库根目录用 Bash 执行。默认验收 `models/voxcpm1.5-0.5b-distill-unified-q4_0.gguf`（CFG 蒸馏版，当前部署目标），FP16 基准必须与它同源。模型准备见[量化 README](../quantization/README.md#构建)，构建量化器时显式设置 `-DGGML_OPENMP=OFF`。当前候选 L1 有两项超差。用 `SKIP_L2=1 ./quantization/run_qa.sh --report-only` 查看完整诊断，另行运行主机 L2 和 L4。下面的脚本启用 `set -e`，若 QA 失败，须单独执行末行的 L4 命令。
 
 ```bash
 set -eo pipefail
@@ -107,27 +107,28 @@ QCS8550 使用 CPU5～7（performance）、3 线程，固定 prefill 为 `cpu_q8
 
 ### 4.1 蒸馏 DiT 开环对拍
 
-[参考数据](../assets/mock/dit_distill.npz)使用 v2 的 140k-best 检查点，SHA256 为 `8c4ad1ca221b355eaa6d1badbe44aa8879ade24e0681fc694aa036d9f5dd53cc`。先按[导出说明](../model-export/README.md#蒸馏-dit-开环参考)用 `--check --gguf` 核验参考值和模型来源。每帧都重新输入录制的 mu、cond 和 x0，比较 10 步求解后的 latent。这样可以排除 LM 偏差和前一帧生成结果的影响。L4 的首帧使用运行时 mu 和官方 latent 参考，两组数值不可直接比较。
+VoxCPM1.5 默认[开环参考](../assets/mock/dit_distill.npz)使用 `k12_single_v1/final` 学生检查点，摘要见文件内的 `checkpoint_sha256`。先按[导出说明](../model-export/README.md#蒸馏-dit-开环参考)用 `--check --gguf` 核验参考值和模型来源。每帧都重新输入录制的 mu、cond 和 x0，比较 10 步求解后的 latent。这样可以排除 LM 偏差和前一帧生成结果的影响。L4 的首帧使用运行时 mu 和官方 latent 参考，两组数值不可直接比较。
 
 从仓库根目录执行。主机和 QCS8550 构建目录按[推理说明](../inference/README.md#构建)配置。板端先完成[模型与依赖部署](../inference/README.md#qcs8550-部署与合成)。
 
 ```bash
 cmake --build inference/build-host --target voxcpm-dit-replay -j8
-VOXCPM_DIT_QC=off inference/build-host/examples/voxcpm-dit-replay \
-  models/voxcpm1-0.5b-distill-unified-fp16.gguf assets/mock/dit_distill.npz > /tmp/dit-host.csv
+VOXCPM_DIT_QC=off VOXCPM_PREFILL_QC=off VOXCPM_LM_QC=off inference/build-host/examples/voxcpm-dit-replay \
+  models/voxcpm1.5-0.5b-distill-unified-fp16.gguf assets/mock/dit_distill.npz > /tmp/dit-host.csv
 
 b=inference/build-qcs8550
 cmake --build "$b" --target voxcpm-dit-replay -j8
 rsync -aR "$b"/examples/voxcpm-dit-replay "$b"/ggml/src/libggml*.so* assets/mock/dit_distill.npz qu:code/voxcpm1.5-qcom/
 ssh qu 'cd ~/code/voxcpm1.5-qcom/inference && LD_LIBRARY_PATH=$PWD/build-qcs8550/ggml/src \
   VOXCPM_DIT_QC=cpu_q4 VOXCPM_DIT_QC_SCOPE=mlp VOXCPM_PREFILL_QC=cpu_q8 \
+  VOXCPM_LM_QC=cpu_q4 VOXCPM_LM_QC_SCOPE=mlp \
   OMP_NUM_THREADS=3 taskset -c 5-7 ./build-qcs8550/examples/voxcpm-dit-replay \
-  ../models/voxcpm1-0.5b-distill-unified-q4_0.gguf ../assets/mock/dit_distill.npz' > /tmp/dit-qcs.csv
+  ../models/voxcpm1.5-0.5b-distill-unified-q4_0.gguf ../assets/mock/dit_distill.npz' > /tmp/dit-qcs.csv
 ```
 
 工具将逐帧的索引、余弦相似度和最大绝对误差写到标准输出，诊断及汇总写到标准错误。退出码 0 表示完成计算。未设定量化通过门槛。
 
-2026-12-18 实测，183 帧来自同一句录制，索引从 0 开始。除第一行外，均使用同一份混合精度 GGUF。Q8 对照设置 `VOXCPM_DIT_QC=cpu_q8 VOXCPM_DIT_QC_SCOPE=all`，关闭影子用 `VOXCPM_DIT_QC=off`。
+以下为 VoxCPM-0.5B 在 2026-12-18 的历史实测。原参考使用 v2 的 140k-best 检查点，SHA256 为 `8c4ad1ca221b355eaa6d1badbe44aa8879ade24e0681fc694aa036d9f5dd53cc`。183 帧来自同一句录制，索引从 0 开始。除第一行外，均使用同一份混合精度 GGUF。Q8 对照设置 `VOXCPM_DIT_QC=cpu_q8 VOXCPM_DIT_QC_SCOPE=all`，关闭影子用 `VOXCPM_DIT_QC=off`。
 
 | 平台与 DiT 配置 | 首帧 cos | 平均 cos | 最低 cos | 最低值索引 |
 | --- | ---: | ---: | ---: | ---: |
@@ -138,6 +139,10 @@ ssh qu 'cd ~/code/voxcpm1.5-qcom/inference && LD_LIBRARY_PATH=$PWD/build-qcs8550
 | QCS8550 Q4 MLP，其余 Q8 | 0.997102 | 0.980060 | 0.536282 | 49 |
 
 修复前的 Q4 MLP 两次运行的逐帧 CSV 逐字节一致。索引 49 在 Q8 和关闭影子时分别为 0.999687 和 0.999981。首帧无法代表整组输入。该样本用于定位数值偏差，不能单独校准通用门槛或推断音质，仍需多语句评测和 L4 验证。
+
+VoxCPM1.5 蒸馏 DiT（P 布局，第 1～7 层 21 个 Q8_0）在 2026-12-20 用 [dit-qat 冒烟候选](../dit-qat/README.md#06-导出与推理链路p-smoke2026-12-20)复测：x86 与 QCS8550 的 `voxcpm-dit-replay` 都在索引 13 出现 cos 0.707～0.710（其余帧 mean 0.997），同源 F16 GGUF 两设备均 ≥ 0.9998，PyTorch 用相同 Q8_0 字节的 FP32 前向为 0.9997。该帧偏差需要 Q8_0 权重与 ggml F16 执行路径同时存在，归 inference 侧定位，与权重字节无关。QCS8550 的 DiT 影子重排对通用路径逐帧 cos 差 max 9.8e-4（索引 67），索引 13 不受影响。
+
+2026-12-21 逐步归因（`VOXCPM_DIT_STEP_DUMP`，[dit-qat 分析 §7.4](../dit-qat/docs/training-P-lr1e-6-degradation.md)）：索引 13 的首个明显偏离在第 6 个 Euler 步（t=0.707 评估），主机 cos 0.9992、max\|Δ\| 0.16，QCS8550 0.9986、0.22，此后放大到 0.71；F16 权重路径全程 1.000000。来源是 ggml 对量化权重矩阵乘输入的动态 Q8_0 激活量化（每 32 元素一块），在 PyTorch 中对 21 个 Q8_0 矩阵模拟同口径量化即可逐步复现 ggml 的轨迹；单独启用任一矩阵都复现不了，属叠加效应。仅权重伪量化的 QAT 无法修正该误差，QAT 前向需加入激活伪量化。
 
 ### 4.2 第 0 层 MLP 的 Q4 重量化（2026-12-18）
 
@@ -206,7 +211,7 @@ ssh qu 'cd ~/code/voxcpm1.5-qcom/inference && LD_LIBRARY_PATH=$PWD/build-qcs8550
 | 只有随机压力输入误差很大 | 长度、双 KV、掩码、条件输入和首步位置等结构断言 | 结构断言必须通过。数值偏差按 §8.1 解读 |
 | L1 通过，L2 失败 | 录制包是否完整，是否使用同一构建和预期影子配置 | 用同源 FP16 再跑一次 L2，按 §6.6 比较实现差异 |
 | L4 未出现 cond0 日志或提前回退现采 | 首帧 cond、参考特征切片、录制帧路径和编号 | 补齐原始录制包后复验。超过录制长度才允许现采 |
-| L4 报 `patch_size` 不符（旧版可能报 `cosine: size mismatch`） | 板端 `assets/mock/captures/` 是否残留上一版模型的帧文件 | `rsync -aR` 不带 `--delete` 会把旧 `frame_0128+` 留在板上，引擎读到 `[1,64,2]` 后尺寸不符。对 `assets/mock/` 单独 `rsync -a --delete`。SM6650 先 `adb shell rm -rf /data/local/tmp/voxcpm-mp/mock` 再推送整包 |
+| L4 报 `patch_size` 不符（旧版可能报 `cosine: size mismatch`） | 板端 `assets/mock/captures/` 是否残留上一版模型的帧文件 | `rsync -aR` 不带 `--delete` 可能在板上留下索引 ≥ `num_frames` 的旧捕获文件，引擎读到 `[1,64,2]` 后尺寸不符。对 `assets/mock/` 单独 `rsync -a --delete`。SM6650 先 `adb shell rm -rf /data/local/tmp/voxcpm-mp/mock` 再推送整包 |
 | 首帧 mu 通过，但后续偏差较大 | 影子派生、首帧 latent、停止位置及音频 | 分别检查 DiT、LM 单步和 VAE。闭环误差逐帧累积，整段波形相关性只供参考 |
 
 在主机仓库根目录执行 FP16 的 L2 对照。保持与待排查的 Q4_0 运行相同的线程、输入和环境变量。
@@ -283,7 +288,7 @@ L1 脚本另对 `embed_tokens` 做块级检查。全表最大绝对误差须 ≤
 
 **禁止按候选结果反向调整门槛。** 先固定输入和实现，核对历史基准，再记录复现条件、误差分布、实现差异和预留余量。L2 校准还必须覆盖同输入的 FP16 实现差异。决策依据见[架构 D9、D10](architecture.md#8-设计决策记录)。
 
-[录制工具](../model-export/tools/record_mock.py) 固定种子 `20260920`。校准时同机重录的 `prefill.npz` 逐位一致。生成侧的 `lm_steps.npz`、`captures/` 和 `reference.wav` 仍可能因 CUDA 内核非确定性变化。重录时保留完整的同批文件，记录环境和帧数。
+[录制工具](../model-export/tools/record_mock.py) 固定全局种子并通过生成接口显式传入 `seed=20260920`。旧版只设置全局种子，原仓会重新抽取生成种子。因此即使 `prefill.npz` 逐位一致，后续噪声和停止位置也可能不同。重录时保留同批整包并记录环境和帧数，复用历史结果前核对实际输入，详见[导出回归记录](../model-export/README.md#导出回归记录)。
 
 ### 6.6 L2 实现对拍
 
@@ -319,13 +324,47 @@ FSQ 单独检查。网格步长为 1/9，绝对误差大于半格 1/18 记一次
 
 QCS8550 和 SM6650 使用相同判据，分别留存结果。换板、重新构建或变更影子配置后，先按 §6.4 跑目标设备的 L4，并检查下列权重日志。改动 DiT 权重、派生策略或计算实现时，再按 §4.1 做同源开环回放。
 
-**混合精度必须保持。** 对 VoxCPM-0.5B 在役蒸馏 GGUF，按 `dit.*` 的二维权重统计。4 层各有 4 个注意力矩阵和 3 个 SwiGLU 矩阵，另有 7 个通用顶层矩阵和 2 个蒸馏 `cfg_mlp` 矩阵，共 37 个。第 1～3 层 SwiGLU 的 9 个矩阵为 Q8_0，其余 28 个为 F16。另有 18 个一维 F16 张量，合计 55 个张量。VoxCPM1.5 蒸馏 DiT 为 8 层、91 个张量（65 个二维、26 个一维），离线量化按同一规则把第 1～7 层 SwiGLU 的 21 个矩阵定为 Q8_0、其余 F16（`--dry-run` 证实，`record_distill_dit --gguf` 已核对 91 个张量与检查点同源）；主机开环回放在索引 13 出现明显偏差。2026-12-20 合成链路迁移后的 L4：主机 FP16 frame0 mu cos 0.999750 通过，默认 `q4_0` 0.998857 未达 0.999（QCS8550 为 0.998910），与 L1 `lm_hidden` 超差同源；D4 在 1.5 上的离线量化范围仍待多语句 L4 与开环回放定论。VoxCPM1.5 官方 DiT 不走这条保护路径，默认影子 `off`。
+**混合精度必须保持。** 对 VoxCPM-0.5B 在役蒸馏 GGUF，按 `dit.*` 的二维权重统计。4 层各有 4 个注意力矩阵和 3 个 SwiGLU 矩阵，另有 7 个通用顶层矩阵和 2 个蒸馏 `cfg_mlp` 矩阵，共 37 个。第 1～3 层 SwiGLU 的 9 个矩阵为 Q8_0，其余 28 个为 F16。另有 18 个一维 F16 张量，合计 55 个张量。VoxCPM1.5 蒸馏 DiT 为 8 层、91 个张量（65 个二维、26 个一维），离线量化按同一规则把第 1～7 层 SwiGLU 的 21 个矩阵定为 Q8_0、其余 F16（`--dry-run` 证实，`record_distill_dit --gguf` 已核对 91 个张量与检查点同源）；2026-12-20 的 128 帧录制在主机开环回放时出现明显偏差（索引 13）。2026-12-20 合成链路迁移后的 L4：主机 FP16 frame0 mu cos 0.999750 通过，默认 `q4_0` 0.998857 未达 0.999（QCS8550 为 0.998910），与 L1 `lm_hidden` 超差同源；D4 在 1.5 上的离线量化范围仍待多语句 L4 与开环回放定论。VoxCPM1.5 官方 DiT 不走这条保护路径，默认影子 `off`。
 
-在默认配置的 `[LocDiT]` 日志中核对 `q8_copy`：VoxCPM-0.5B 为 9，VoxCPM1.5 为 21（QCS8550 已实测，且 `q4_copy`、`q8_to_q4`、`f16_to_q4`、`f16_to_q8` 均为 0）；DiT 全 F16 的候选（`*-f16-q4_0`）三开关全关，无 DiT 派生记录。用 [dit-qc-test](../inference/tests/dit_qc_test.cpp) 验证选中的层和投影（8 层 → 21 槽，scope `all` 排除 F16 源后 20 槽，全 F16 → 0 槽）。出现额外降精度即判失败，缺少派生记录时不能确认默认配置已生效。
+在默认配置的 `[LocDiT]` 日志中核对 `q8_copy`：VoxCPM-0.5B 为 9，VoxCPM1.5 为 21（QCS8550 已实测，且 `q4_copy`、`q8_to_q4`、`f16_to_q4`、`f16_to_q8` 均为 0）；DiT 全 F16 的候选（如 `dit_fsq_lm10`）三开关全关，无 DiT 派生记录。用 [dit-qc-test](../inference/tests/dit_qc_test.cpp) 验证选中的层和投影（8 层 → 21 槽，scope `all` 排除 F16 源后 20 槽，全 F16 → 0 槽）。出现额外降精度即判失败，缺少派生记录时不能确认默认配置已生效。
 
-**同源开环必须覆盖全部录制帧。** 核验检查点与 GGUF 来源后，检查 CSV 的帧索引连续、无重复，当前 VoxCPM1.5 夹具为 0～127（`dit_distill.npz` 128 帧，`[N,64,4]`；0.5B 夹具为 0～182）。逐帧记录 latent cos 和最大绝对误差，报告平均 cos、最低 cos 及对应索引，并与同设备已验收基线逐帧比较。遇到异常下降，列出帧号和两组数值并排查。缺帧或非有限数值不能通过。工具退出码 0 仅表示完成计算。
+**同源开环必须覆盖全部录制帧。** 核验检查点与 GGUF 来源后，从同批 `manifest.json` 读取 `N = num_frames`。VoxCPM1.5 的 `dit_distill.npz` 中 `latent_ref` 形状应为 `[N,64,4]`，CSV 索引须从 0 连续覆盖到 N−1，无重复。更换录制后，用同一批输入重跑基线和候选。逐帧记录 latent cos 和最大绝对误差，报告平均 cos、最低 cos 及对应索引，并与同设备已验收基线逐帧比较。遇到异常下降，列出帧号和两组数值并排查。缺帧或非有限数值不能通过。工具退出码 0 仅表示完成计算。
 
 VoxCPM-0.5B 的 183 帧与 §4.4 的最低值 0.999063 仅为该模型的历史实测记录。§6.4 中 Android Guard 的 0.996 只用于官方模型与官方参考的首帧比较。蒸馏开环的绝对门槛待覆盖多语句、多音色和两块板的误差分布后，按 §6.5 独立校准。
+
+**VoxCPM1.5 九列内核等价性。** 保持同设备、二进制、输入、种子和线程配置，单独切换 [VOXCPM_DIT_MATMUL9](../inference/README.md#dit-九列矩阵乘法)。`off` 基线仍须使用同样的 DiT 影子。关闭影子会改变 Q8_0 点积路径，无法作为内核等价性的基线。
+
+1. 先跑 [dit-matmul9-test](../inference/tests/dit_matmul9_test.cpp)，查 `FMLAL=1 I8MM=1`、72 组逐位通过。包含四种 F16 和两种 Q8_0 矩阵，1～3 线程、零输入、随机输入、尾列离群值和舍入边界。主机只验回退。
+2. 对 P 布局，分别用 `off`、`f16`、`q8`、`all` 跑 §6.4 和同源开环。核对重排、实际命中与行分配。要求四组 L4 都通过，且完整开环 CSV 和第三个参数导出的 F32 文件均与 `off` 逐字节一致。
+3. L4 与固定克隆合成分别按下方哈希命令比较每帧 latent 与 WAV。通过后关闭画像与 trace，交错测五轮，报告每组 DiT 耗时及 RTF 中位数。换设备或重建后复验。
+4. 全 F16 DiT 候选另跑 `off` 和 `f16`，三个影子开关显式关闭。旧五列测试独立保留。
+
+P-smoke 的开环参考与默认蒸馏检查点不同。从 `model-export/` 运行下列命令以当前 mock 生成独立参考，再将参考与整包 mock 同步到板端。旧的 128 帧参考不能与 142 帧输入混用。
+
+```bash
+source .venv/bin/activate
+mkdir -p ../assets/out/dit9
+python -m tools.record_distill_dit --dit-weights ../dit-qat/runs/smoke/P/final/model.safetensors \
+  --weights-dir ../assets/qat/P-smoke --out ../assets/out/dit9/smoke.npz --layout P \
+  --gguf ../models/voxcpm1.5-0.5b-distill-qat-P-smoke-fsq_lm10-f16-q4_0.gguf
+```
+
+在 QCS8550 的 `inference/` 目录，按[推理说明](../inference/README.md#qcs8550-l4-对拍)先用同一模型和四种配置逐组完成 L4，再执行开环检查。
+
+```bash
+set -euo pipefail
+export LD_LIBRARY_PATH="$PWD/build-qcs8550/ggml/src" OMP_NUM_THREADS=3
+export VOXCPM_LM_QC=off VOXCPM_PREFILL_QC=off VOXCPM_DIT_QC=cpu_q4 VOXCPM_DIT_QC_SCOPE=mlp
+unset VOXCPM_DIT_FMLAL VOXCPM_DIT_QC_LAYERS
+model=../models/voxcpm1.5-0.5b-distill-qat-P-smoke-fsq_lm10-f16-q4_0.gguf
+out=../assets/out/dit9
+for mode in off f16 q8 all; do
+  VOXCPM_DIT_MATMUL9=$mode taskset -c 5-7 ./build-qcs8550/examples/voxcpm-dit-replay \
+    "$model" "$out/smoke.npz" "$out/$mode.f32" >"$out/$mode.csv" 2>"$out/$mode.log"
+  cmp "$out/off.csv" "$out/$mode.csv"
+  cmp "$out/off.f32" "$out/$mode.f32"
+done
+```
 
 **五列内核必须与原实现等价。** 对仅改变计算路径的优化，在同一设备上固定二进制、模型、输入、种子、线程、绑核和采样参数。使用默认路径和 `VOXCPM_DIT_FMLAL=off` 各跑一次，按以下条件验收。
 

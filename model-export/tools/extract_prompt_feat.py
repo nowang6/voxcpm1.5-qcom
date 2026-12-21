@@ -1,6 +1,6 @@
 #!/usr/bin/env python
 """prompt 特征提取：prompt wav → prompt_feat [T_a,4,64] npz（供端侧 tts-bin
---prompt-feat，以及本仓 tools/tts.py --prompt-feat）。
+--prompt-feat）。
 
 链路对齐原仓 VoxCPM1.5（不降噪、不规整）：
     voxcpm/model/voxcpm.py::_read_prompt
@@ -37,7 +37,7 @@ import torch
 from dit import DitConfig
 from vae import AudioVAEConfig
 
-from tools.common import AUDIOVAE_PTH, MOCK_DIR, load_orig_audio_vae_module
+from tools.common import AUDIOVAE_PTH, MOCK_DIR, load_orig_audio_vae_module, read_manifest, validate_prompt
 
 CV3_EVAL = Path(os.environ.get("CV3_EVAL", Path.home() / "code/CV3-Eval")).expanduser()
 DATA_DIR = CV3_EVAL / "data" / "zero_shot"
@@ -49,7 +49,6 @@ SAMPLE_RATE = AudioVAEConfig().sample_rate          # 44100
 HOP = AudioVAEConfig().hop_length                   # 1764
 PATCH_SIZE = PATCH_FRAMES * HOP                     # 7056 采样 / patch
 LATENT_DIM = AudioVAEConfig().latent_dim            # 64
-MAIN_PROMPT_TEXT = "希望你以后能够做得比我还好呦。"  # mock 资产的 prompt_text，备查
 
 
 def load_meta(lst_path: Path) -> dict[str, str]:
@@ -111,6 +110,8 @@ def self_check(vae: torch.nn.Module, device: str) -> None:
     ref = prefill["prompt_feat"]  # 录制时 bf16 落盘（读回为 bf16 精度的 fp32）
 
     feat = extract_prompt_feat(vae, str(REPO_ROOT_PROMPT_WAV), device).numpy()
+    validate_prompt(torch.from_numpy(ref), read_manifest())
+    validate_prompt(torch.from_numpy(feat))
     assert feat.shape == ref.shape, f"形状不一致: {feat.shape} vs {ref.shape}"
 
     feat_bf16 = torch.from_numpy(feat).bfloat16().float().numpy()
@@ -159,6 +160,7 @@ def main() -> None:
     for i, utt in enumerate(uttids, 1):
         wav_path = CV3_EVAL / prompt_wav_map[utt]
         feat = extract_prompt_feat(vae, str(wav_path), device)
+        validate_prompt(feat)
         np.savez(feats_dir / f"{utt}.npz", prompt_feat=feat.numpy())
         print(f"[{i}/{len(uttids)}] {utt} prompt_feat {tuple(feat.shape)}", flush=True)
 

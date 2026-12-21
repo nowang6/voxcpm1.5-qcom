@@ -1,0 +1,36 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+
+# 虚拟环境
+.venv/
+venv/
+
+# 工具缓存
+.ruff_cache/
+.pytest_cache/
+.mypy_cache/
+
+# IDE
+.idea/
+.vscode/
+
+# 系统文件
+.DS_Store
+
+# 实验产物（PTQ 回放、训练检查点、导出）
+runs/
+out/
+
+# 日志
+*.log
+
+# 模型权重（防止误提交大文件）
+*.safetensors
+*.pt
+*.pth
+*.ckpt
+*.bin

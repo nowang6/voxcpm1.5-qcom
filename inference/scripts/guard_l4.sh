@@ -7,7 +7,7 @@ cd "$(dirname "$0")/.."   # inference/
 
 MODEL=${MODEL:-voxcpm1.5-0.5b-distill-unified-q4_0.gguf}
 
-source "$(dirname "$0")/qc_env.sh"
+source scripts/qc_env.sh
 
 rc=0
 out=$(env $QC_ENV ./build-host/examples/tts-bin \

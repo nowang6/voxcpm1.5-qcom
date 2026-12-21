@@ -1,7 +1,7 @@
 [project]
 name = "model-export"
 version = "0.1.0"
-description = "VoxCPM AudioVAE（CausalEncoder + CausalDecoder）独立拆解仓：权重导出 / VAE 输入输出记录 / 对拍验证"
+description = "VoxCPM1.5 官方版与蒸馏版 GGUF 导出、参考数据录制及数值对拍"
 readme = "README.md"
 requires-python = ">=3.12"
 # 版本与原仓 ~/code/voxcpm1.5-0.5b 的 uv.lock 一致（torch 2.15.0+cu132、

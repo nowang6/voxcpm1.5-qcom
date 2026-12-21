@@ -117,6 +117,10 @@ bool LocDiTModel::load_from_store(const std::shared_ptr<VoxCPMWeightStore>& stor
     }
     store_ = store;
     config_.load_from_store(*store);
+    if (config_.patch_size != 4) {
+        std::fprintf(stderr, "[LocDiT] VoxCPM1.5 要求 patch_size=4，实际为 %d\n", config_.patch_size);
+        return false;
+    }
 
     auto get = [&](const char* name, ggml_tensor** dst) -> bool {
         ggml_tensor* t = store->get_tensor(name);
@@ -188,7 +192,7 @@ bool LocDiTModel::load_from_store(const std::shared_ptr<VoxCPMWeightStore>& stor
     // 末层 norm
     if (!get("dit.decoder.norm.weight", &weights_.norm_weight)) return false;
 
-    // n_layer × DecoderLayer（0.5B 4、VoxCPM1.5 8）
+    // n_layer × DecoderLayer（8 层）
     weights_.layers.assign(config_.n_layer, LocDiTLayerWeights{});
     for (int i = 0; i < config_.n_layer; ++i) {
         auto& lw = weights_.layers[i];
@@ -406,7 +410,8 @@ bool LocDiTModel::ensure_derived_weights(VoxCPMBackend& backend) {
             };
 
             int total_derived = 0;
-            if (dit_preserve_precision(config_.use_distill, q4, scope)) {
+            protected_q8_ = dit_preserve_precision(config_.use_distill, q4, scope);
+            if (protected_q8_) {
                 auto slots = dit_q8_mlp_slots(weights_, scope);
                 std::fprintf(stderr,
                              "[LocDiT] 蒸馏精度保护：请求=%s scope=%s，保留 GGUF 精度，仅重排 Q8 MLP（候选=%zu）\n",
@@ -544,9 +549,10 @@ ggml_tensor* LocDiTModel::swiglu_mlp(ggml_context* ctx, ggml_tensor* x, const Lo
     // 与 BaseLM 同款（aarch64 同用 v_silu/vmulq，bit 级一致）；省一次
     // [inter,S,B] 全宽读写 + 一个节点同步（AR 循环每帧 36 组 MLP）。
     // 语义仍为 silu(src0)·src1（gate 走 silu），与分步 silu(gate)·up 一致。
-    ggml_tensor* gate = dit_mul_mat(ctx, lw.gate_proj, x);
-    ggml_tensor* up = dit_mul_mat(ctx, lw.up_proj, x);
-    return dit_mul_mat(ctx, lw.down_proj, ggml_swiglu_split(ctx, gate, up));
+    const bool student9 = config_.use_distill;
+    ggml_tensor* gate = dit_mul_mat(ctx, lw.gate_proj, x, student9, protected_q8_);
+    ggml_tensor* up = dit_mul_mat(ctx, lw.up_proj, x, student9, protected_q8_);
+    return dit_mul_mat(ctx, lw.down_proj, ggml_swiglu_split(ctx, gate, up), student9, protected_q8_);
 }
 
 ggml_tensor* LocDiTModel::apply_rope(ggml_context* ctx, ggml_tensor* q,
@@ -580,9 +586,10 @@ ggml_tensor* LocDiTModel::gqa_attention(ggml_context* ctx, ggml_tensor* x, int s
     const int B = static_cast<int>(x->ne[2]);
 
     // mul_mat → q:[nH*D, S, B], k/v:[nKV*D, S, B]
-    ggml_tensor* q = dit_mul_mat(ctx, lw.q_proj, x);
-    ggml_tensor* k = dit_mul_mat(ctx, lw.k_proj, x);
-    ggml_tensor* v = dit_mul_mat(ctx, lw.v_proj, x);
+    const bool student9 = config_.use_distill;
+    ggml_tensor* q = dit_mul_mat(ctx, lw.q_proj, x, student9);
+    ggml_tensor* k = dit_mul_mat(ctx, lw.k_proj, x, student9);
+    ggml_tensor* v = dit_mul_mat(ctx, lw.v_proj, x, student9);
 
     // 先 reshape 到 [D, nH/nKV, S, B]：
     // col-major [nH*D, S, B] → col-major [D, nH, S, B] 是合法 reshape，
@@ -619,7 +626,7 @@ ggml_tensor* LocDiTModel::gqa_attention(ggml_context* ctx, ggml_tensor* x, int s
     ggml_tensor* attn =
         ggml_flash_attn_ext(ctx, q, k, v, /*mask=*/nullptr, 1.0f / std::sqrt(static_cast<float>(D)), 0.0f, 0.0f);
     attn = ggml_reshape_3d(ctx, attn, nH * D, seq_len, B);  // [nH*D, S, B]
-    return dit_mul_mat(ctx, lw.o_proj, attn);               // [H, S, B]
+    return dit_mul_mat(ctx, lw.o_proj, attn, student9);     // [H, S, B]
 }
 
 ggml_tensor* LocDiTModel::decoder_layer(ggml_context* ctx, ggml_tensor* x, int seq_len, int layer) const {
@@ -760,7 +767,7 @@ ggml_tensor* LocDiTModel::forward_single_step(VoxCPMContext& vctx, ggml_tensor* 
     ggml_tensor* mid = ggml_concat(ctx, mu_token, c_proj, 1);  // [H, 1+T_cond, B]
     ggml_tensor* seq = ggml_concat(ctx, mid, x_proj, 1);       // [H, 1+T_cond+T, B]
 
-    // ------- decoder n_layer 层（非因果；0.5B 4、VoxCPM1.5 8） -------
+    // ------- decoder 8 层（非因果） -------
     ggml_tensor* hidden = seq;
     for (int i = 0; i < config_.n_layer; ++i) {
         hidden = decoder_layer(ctx, hidden, PC, i);
@@ -914,6 +921,7 @@ ggml_tensor* UnifiedCFM::forward(VoxCPMContext& ctx, ggml_tensor* z, ggml_tensor
         const int k = std::atoi(ts);
         if (k > 0 && k < n_steps) n_steps = k;
     }
+    step_states_.clear();
 
     // temperature 缩放：temperature=1.0 跳过 mul 节点
     ggml_tensor* x = (cfg_.temperature == 1.0f) ? z : ggml_scale(raw, z, cfg_.temperature);
@@ -933,6 +941,12 @@ ggml_tensor* UnifiedCFM::forward(VoxCPMContext& ctx, ggml_tensor* z, ggml_tensor
             std::fprintf(stderr, "[LocDiT] EMB_BAKE_OFF：回退逐帧现算\n");
             emb_table = nullptr;
         }
+        // 烘焙表按 GGUF n_timesteps/sway 的时间表生成；运行期步数或 sway 不同（--timesteps 覆盖）时
+        // 各步 t_k 不同，列宽足够也不能套用，须回退逐帧现算（tests/cfm_test.cpp 覆盖 5 步对 10 列表）。
+        if (emb_table != nullptr && (cfg_.n_timesteps != estimator_.config().n_timesteps ||
+                                     cfg_.sway_sampling_coef != estimator_.config().sway_sampling_coef)) {
+            emb_table = nullptr;
+        }
         const int64_t H_sz = estimator_.config().hidden_size;
         for (int step = 1; step <= n_steps; ++step) {
             ggml_tensor* t_emb = nullptr;
@@ -941,6 +955,7 @@ ggml_tensor* UnifiedCFM::forward(VoxCPMContext& ctx, ggml_tensor* z, ggml_tensor
             }
             ggml_tensor* dx = compute_velocity_distill(ctx, x, mu, cond, t, &condition, t_emb);
             x = ggml_sub(raw, x, ggml_scale(raw, dx, dt));
+            if (trace_steps_) step_states_.push_back(x);
             t -= dt;
             if (step < n_steps) {
                 dt = t - t_span[static_cast<size_t>(step + 1)];

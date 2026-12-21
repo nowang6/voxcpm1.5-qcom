@@ -414,7 +414,7 @@ bool AudioVAE::load_from_store(const std::shared_ptr<VoxCPMWeightStore>& store, 
         return false;
     }
     // hop_length 是导出侧写入的冗余键：存在时必须与 encoder_rates 乘积一致
-    // （VoxCPM1.5：2·3·6·7·7=1764；VoxCPM-0.5B：640）。不列入必需键，兼容无该键的独立 VAE。
+    // （VoxCPM1.5：2·3·6·7·7=1764）。不列入必需键，兼容无该键的独立 VAE。
     {
         uint32_t gguf_hop = 0;
         if (store->get_u32("voxcpm_audio_vae_config_hop_length", gguf_hop) &&
@@ -434,7 +434,7 @@ bool AudioVAE::load_from_store(const std::shared_ptr<VoxCPMWeightStore>& store, 
         config_.use_noise_block = false;
     }
 
-    // encoder 权重可选：统一模型 GGUF（voxcpm-0.5b-unified-*）仅导出 decoder
+    // encoder 权重可选：统一模型 GGUF仅导出 decoder
     // （阶段① 流式解码用途）；独立 audio-vae GGUF 才含 encoder（encode /
     // feature extractor 用途）。require_encoder=false 时允许 decode-only 加载。
     const bool has_encoder = get_optional_tensor(*store, "audio_vae.encoder.block.0.weight") != nullptr;
@@ -681,7 +681,7 @@ const std::vector<AudioVAEStreamSiteSpec>& AudioVAE::stream_site_specs() const {
             stream_site_specs_.push_back({cout_n, 18});  // res1 dw k7（d=3）
             stream_site_specs_.push_back({cout_n, 54});  // res2 dw k7（d=9）
         }
-        // final conv k7（Cin→1，Cin = decoder_dim/2^blocks：0.5B 96、VoxCPM1.5 64；因果左 6 采样）：输入通道 = 权重
+        // final conv k7（Cin→1，Cin = decoder_dim/2^blocks：VoxCPM1.5 64；因果左 6 采样）：输入通道 = 权重
         // ne[1]
         stream_site_specs_.push_back({weights_.decoder_final_conv_weight->ne[1], 6});
     }
@@ -1076,12 +1076,12 @@ void depthwise_conv_l2_custom(ggml_tensor* dst, const ggml_tensor* x, const ggml
     // 通道全部连续（x/dst 行内 nb[0]==4）时按 t 行并行，acc 沿通道驻留寄存器组。
     if (w_is_f32_2d && (bias == nullptr || bias->type == GGML_TYPE_F32) && x->nb[0] == sizeof(float) &&
         dst->nb[0] == sizeof(float) && weight->nb[0] == sizeof(float)) {
-        const int64_t n_vec = channels / 4;  // 模型 C 均 4 的倍数（深度卷积最大 C = decoder_dim/2：0.5B 768、1.5 1024）
+        const int64_t n_vec = channels / 4;  // 模型 C 均 4 的倍数（深度卷积最大 C = decoder_dim/2：1024）
         const int64_t work_items = t_len * batch;
         const int64_t per = (work_items + nth - 1) / nth;
         const int64_t r0 = ith * per;
         const int64_t r1 = std::min(r0 + per, work_items);
-        // acc 缓冲：上限 384 个 float32x4 = 6 KiB 栈（深度卷积最大 C=1024 → n_vec=256，0.5B 为 192）
+        // acc 缓冲：上限 384 个 float32x4 = 6 KiB 栈（深度卷积最大 C=1024 → n_vec=256）
         float32x4_t acc[384];
         VOXCPM_ASSERT(n_vec <= 384);
 
@@ -1381,7 +1381,7 @@ void final_conv_k7_l2_custom(ggml_tensor* dst, const ggml_tensor* x, const ggml_
 
     const uint8_t* w_data = static_cast<const uint8_t*>(weight->data);
     // 权重预取并转置：wt[k*C + c]（k 行、c 连续——与激活的通道连续向量化对齐）
-    // 上限 96 通道：final conv Cin = decoder_dim / 2^blocks（0.5B 96、VoxCPM1.5 64），k=7
+    // 上限 96 通道：final conv Cin = decoder_dim / 2^blocks（VoxCPM1.5 64），k=7
     float wt[96 * 7];
     VOXCPM_ASSERT(channels * kernel <= static_cast<int64_t>(sizeof(wt) / sizeof(float)));
     for (int64_t c = 0; c < channels; ++c) {
@@ -1426,7 +1426,7 @@ void final_conv_k7_l2_custom(ggml_tensor* dst, const ggml_tensor* x, const ggml_
             s = vaddq_f32(s, acc[v]);
         }
         float sum = vaddvq_f32(s);
-        // 标量尾（C % 4 ≠ 0；当前模型 C=64（VoxCPM1.5）/96（0.5B）均不触发）
+        // 标量尾（C % 4 ≠ 0；当前模型 C=64，不触发）
         for (int64_t c = n_vec * 4; c < channels; ++c) {
             for (int64_t k = 0; k < kernel; ++k) {
                 const int64_t st = t + k - causal;
@@ -1703,7 +1703,7 @@ ggml_tensor* AudioVAE::decode_tensor_l2(ggml_context* ctx, ggml_tensor* z, ggml_
         x = ggml_view_3d(ctx, x, x->ne[0], t_new, 1, x->nb[1], t_new * x->nb[1], p0 * x->nb[1]);
     }
 
-    // model.1：pw latent_dim→decoder_dim（0.5B 64→1536、VoxCPM1.5 64→2048；K=1 短路，替代 im2col 路径）
+    // model.1：pw latent_dim→decoder_dim（VoxCPM1.5 64→2048；K=1 短路，替代 im2col 路径）
     // L2 布局（[C,T,1]，通道最快维）下激活本身就是 XT [Cin, T]——一次 reshape_2d 视图（零拷贝）直接喂 GEMM，省掉 im2col
     // 展开和尾部转置
     x = pointwise_l2(ctx, x, weights_.decoder_model_1_weight, lookup_derived("decoder.model.1.bias/f32"));

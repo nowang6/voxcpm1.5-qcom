@@ -42,7 +42,7 @@ struct AudioVAEStreamSiteSpec {
 };
 
 // host 侧状态影子库：站点数 4·blocks+1（每 block 1 convT + 3 res dw，末尾 1 final conv）；
-// VoxCPM-0.5B 4 块=17，VoxCPM1.5 5 块=21。
+// VoxCPM1.5 5 块=21。
 // 站点序：每 block b（b=0..blocks−1）按 [convT, res0(d1), res1(d3), res2(d9)] 排，
 // 末尾为 final conv。每次 compute 后 tensor_get 回影子、下次 compute 前
 // tensor_set 进图（满足共享 gallocr arena 的"最后一刻写入"纪律）。

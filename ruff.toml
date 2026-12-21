@@ -1,5 +1,5 @@
-# ruff：仓库根统一配置，覆盖五个子工程的首方 Python
-#   model-export / quantization / cfg-distill / eval / scripts
+# ruff：仓库根统一配置，覆盖六个子目录的首方 Python
+#   model-export / dit-qat / cfg-distill / quantization / eval / scripts
 #
 # 用法：
 #   ruff check .            # 仅检查
@@ -30,7 +30,9 @@ ignore = [
 [lint.per-file-ignores]
 # sys.path 注入先于 import 是有意的固定模式：
 #   quantization：复用 model-export 的 fp16 参考实现（fp16 自对照基准）
+#   quantization/tests：把 quantization/ 挂到 sys.path 后导入 validate_*.py
 #   eval：挂载 third_party（speakerlab）
 "quantization/validate_*.py" = ["E402"]
+"quantization/tests/**/*.py" = ["E402"]
 # SIM115：评分脚本移植自 CV3-Eval，open()/close() 结构保持上游原样，不做上下文管理器改写
 "eval/scripts/*.py" = ["E402", "SIM115"]

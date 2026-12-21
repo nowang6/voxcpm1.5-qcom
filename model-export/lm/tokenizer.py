@@ -8,11 +8,11 @@
     ids = tokenizer.convert_tokens_to_ids(tokens)
 
 tokenizer 文件（tokenizer.json / tokenizer_config.json / special_tokens_map.json）
-来自官方模型目录（默认 /data/models/VoxCPM1.5，分词器文件与 0.5B 逐字节相同），本地加载无网络。
+来自官方模型目录（默认 /data/models/VoxCPM1.5），本地加载无网络。
 词表 73448 与 base_lm.embed_tokens 完全对齐。
 
 parity 校验：对录制文本 tokenize 的结果必须与 tools/record_mock 录制的
-prefill.npz["text_token"] 前 len(ids) 位逐位一致（tools.tts 内置硬校验），
+prefill.npz["text_token"] 前 len(ids) 位逐位一致（tools.export_tokenizer_gguf --verify），
 证明跨环境分词一致。
 """
 

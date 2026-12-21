@@ -1,0 +1,28 @@
+[project]
+name = "dit-qat"
+version = "0.1.0"
+description = "VoxCPM1.5 蒸馏 DiT 量化感知训练：ggml 字节级伪量化、PTQ 回放、QAT 训练与 91 张量导出"
+readme = "README.md"
+requires-python = ">=3.12"
+# torch 与 model-export / cfg-distill 同版（2.15.0，aliyun 镜像），保证复用的 cfg-distill
+# vendored 参考实现（local_dit.py / minicpm4）与 assets/mock 的 FP32 参考同源。
+# 本工程不装为包（无 build-system），CLI 从本目录以 `python -m dit_qat.xxx` 运行。
+dependencies = [
+    "gguf>=0.19.0,<0.20",
+    "lmdb>=2.3.0",
+    "numpy>=2.5.5",
+    "pydantic>=2.14.4",
+    "safetensors>=0.8.0",
+    "torch==2.15.0",
+    "tqdm>=4.70.1",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.0.0",
+]
+
+[tool.pytest.ini_options]
+markers = [
+    "slow: 真实检查点 / GGUF / LMDB 的慢速对拍；默认运行，可用 -m 'not slow' 跳过",
+]

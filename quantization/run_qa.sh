@@ -3,7 +3,7 @@
 #   1. fp16 自对照哨兵（应全零，验证脚本自身正确性）
 #   2. L0 块级校验（全文件反量化 vs fp16，格式理论上界 + 结构断言）
 #   3. L1 主验收轨（真实录制输入硬断言，验收结论唯一来源）+ 压力轨（信息级）
-#   4. L1 单步辅验（③④⑤ 协议，vs 原仓 fp32）
+#   4. L1 单步辅验（vs 原仓 fp32）
 #   5. L2 C++ 实现对拍（可选：inference 构建后生效，隔离实现差异）
 #
 # 用法（需先构建 quantize 并产出 models/<系列>-unified-{fp16,q4_0}.gguf）：
@@ -53,7 +53,7 @@ echo "================ [1/5] L0 块级校验（全文件理论上界） ========
 echo "================ [2/5] L1 主验收轨（真实录制输入，硬断言） ================"
 "$PY" validate_prefill_q4_0.py --gguf "$PRODUCT" --fp16 "$FP16_GGUF" "$@"
 
-echo "================ [3/5] L1 单步辅验（③ Base LM / ④ Residual LM / ⑤ Feat Encoder） ================"
+echo "================ [3/5] L1 单步辅验（Base LM / Residual LM / Feat Encoder） ================"
 "$PY" validate_base_lm_q4_0.py --gguf "$PRODUCT"
 "$PY" validate_residual_lm_q4_0.py --gguf "$PRODUCT"
 "$PY" validate_feat_encoder_q4_0.py --gguf "$PRODUCT"

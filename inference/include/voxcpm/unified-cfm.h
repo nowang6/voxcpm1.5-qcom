@@ -36,12 +36,12 @@ struct UnifiedCFMConfig {
     int intermediate_size = 4096;
     int n_heads = 16;
     int n_kv_heads = 2;
-    int n_layer = 8;  // GGUF 覆盖（VoxCPM-0.5B=4，VoxCPM1.5=8）
+    int n_layer = 8;  // GGUF 覆盖
     int head_dim = 64;
     int in_channels = 64;  // = feat_dim（与 dit.in_proj.weight->ne[0] 一致）
-    int patch_size = 4;    // GGUF 覆盖（0.5B=2，1.5=4）；每步序列 = 1 + patch(cond) + patch(x)
+    int patch_size = 4;    // GGUF 覆盖；每步序列 = 1 + patch(cond) + patch(x)
     int out_channels = 64;
-    int max_length = 64;  // RoPE 表维度（DiT 实际 seq = 1 + 2·patch_size：0.5B 5、1.5 9）
+    int max_length = 64;  // RoPE 表维度（DiT 实际 seq = 1 + 2·patch_size = 9）
     float rms_norm_eps = 1e-5f;
     float rope_freq_base = 10000.0f;
     int rope_original_max = 64;            // ≤ 此长度用 short_factor；> 此长度才用 long_factor（键未导出，沿用默认）
@@ -131,8 +131,7 @@ class LocDiTModel {
     LocDiTModel& operator=(const LocDiTModel&) = delete;
 
     /**
-     * @brief 从共享 VoxCPMWeightStore 加载 dit.* 权重（VoxCPM-0.5B 官方 51 / 蒸馏 55 个张量，VoxCPM1.5 官方 87 / 蒸馏
-     * 91 个 + 配置）
+     * @brief 从共享 VoxCPMWeightStore 加载 dit.* 权重和配置（官方 87 个张量，蒸馏 91 个）
      */
     bool load_from_store(const std::shared_ptr<VoxCPMWeightStore>& store);
 
@@ -164,6 +163,9 @@ class LocDiTModel {
 
     const UnifiedCFMConfig& config() const {
         return config_;
+    }
+    bool protected_q8() const {
+        return protected_q8_;
     }
     const LocDiTWeights& weights() const {
         return weights_;
@@ -208,6 +210,7 @@ class LocDiTModel {
 
     UnifiedCFMConfig config_;
     LocDiTWeights weights_;
+    bool protected_q8_ = false;  // 仅允许同精度重排的蒸馏 MLP 进入九列 I8MM
 
     // 派生张量（启动时构建一次）
     ggml_context* derived_ctx_ = nullptr;
@@ -280,6 +283,15 @@ class UnifiedCFM {
     LocDiTModel& estimator() {
         return estimator_;
     }
+    /** 调试（蒸馏分支）：set_trace_steps(true) 后 forward 收集每个 Euler 步更新后的 x，
+     *  末项即返回值。调用方在 build_forward 前对各项 ggml_set_output，计算后 tensor_get。
+     *  用于逐步比较 ggml 执行路径与 PyTorch 参考（量化 QA §4.1 / dit-qat 帧 13 归因）。 */
+    void set_trace_steps(bool on) {
+        trace_steps_ = on;
+    }
+    const std::vector<ggml_tensor*>& step_states() const {
+        return step_states_;
+    }
 
    private:
     ggml_tensor* optimized_scale(ggml_context* ctx, ggml_tensor* positive, ggml_tensor* negative) const;
@@ -293,6 +305,8 @@ class UnifiedCFM {
 
     LocDiTModel& estimator_;
     CFMRunConfig cfg_;
+    bool trace_steps_ = false;
+    std::vector<ggml_tensor*> step_states_;
 };
 
 }  // namespace voxcpm

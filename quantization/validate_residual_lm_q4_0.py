@@ -1,19 +1,14 @@
 #!/usr/bin/env python
-"""阶段④ Residual LM 量化产物 模型级数值验证。
+"""Residual LM 量化产物 模型级数值验证。
 
 读取 quantization 产出的 unified GGUF（q4_0 策略产物：residual_lm 全 Q8_0 +
 lm_to_dit_proj/res_to_dit_proj Q8_0，norm/bias 透传），反量化
-residual_lm.*/lm_to_dit_proj.*/res_to_dit_proj.* 子树（VoxCPM1.5：77 张量；0.5B 为 59），
+residual_lm.*/lm_to_dit_proj.*/res_to_dit_proj.* 子树（VoxCPM1.5：77 张量），
 注入本仓 ResidualLMStep，复刻 tools.verify 腿 4 的 mock 协议
 （T_past ∈ {0,10,50,100} × 链式 2 步、相同 seed 的 randn fsq_lm_hidden /
 randn input_embed / randn past_kv），与原仓库 fp32 参考
 （MiniCPMModel(8 层).forward_step + lm_to_dit_proj/res_to_dit_proj mu 拼接）
 对照，报告 residual_hidden / mu / kv_cache 的 max|Δ| 与 Pearson。
-
-VoxCPM-0.5B 最终产物（residual_lm 全 Q8_0）历史实测汇总（8 组对拍最大值；1.5 实测见 QA §6.2）：
-  res  max|Δ|=1.75e-02  min Pearson=0.99999
-  mu   max|Δ|=2.16e-02  min Pearson=0.99998（参照：fp16 基线 9.5e-07）
-  kv   max|Δ|=2.68e-02
 
 用法（在 model-export 的 .venv 下）:
     python ../quantization/validate_residual_lm_q4_0.py \

@@ -24,14 +24,9 @@ find_package(Threads REQUIRED)
 # 诊断开关
 # =============================================================================
 
-# DiT 五列内核逐线程采样。仅在诊断构建中
+# DiT 九列内核逐线程采样。仅在诊断构建中
 # 启用；默认 OFF 时热路径无采样分支、无额外记录。
 option(VOXCPM_DIT_THREAD_TRACE "Enable DiT per-thread trace sampling (diagnostic)" OFF)
-# 五列内核微基准目标。开启时强制启用采样，以便读取纯内核入口/出口时间。
-option(VOXCPM_BUILD_MATMUL_BENCH "Build DiT matmul microbenchmark (diagnostic)" OFF)
-if(VOXCPM_BUILD_MATMUL_BENCH)
-    set(VOXCPM_DIT_THREAD_TRACE ON)
-endif()
 
 # =============================================================================
 # GGML (CPU backend only)
@@ -71,6 +66,7 @@ add_library(voxcpm STATIC
     src/base-lm.cpp
     src/context.cpp
     src/dit-matmul.cpp
+    src/dit-matmul-q8.cpp
     src/dit-matmul-split.cpp
     src/dit-matmul-trace.cpp
     src/dit-requantize.cpp
@@ -87,8 +83,9 @@ add_library(voxcpm STATIC
     src/models/minicpm.cpp
 )
 
-# 仅为 DiT 五列内核启用 FP16FML，运行时再检查 HWCAP。
+# 仅为 DiT 内核启用对应指令，运行时再检查 HWCAP。
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)$" AND (ANDROID OR CMAKE_SYSTEM_NAME STREQUAL "Linux"))
+    set_source_files_properties(src/dit-matmul-q8.cpp PROPERTIES COMPILE_OPTIONS "-march=armv8.6-a+dotprod+i8mm")
     set_source_files_properties(src/dit-matmul.cpp PROPERTIES COMPILE_OPTIONS "-march=armv8.2-a+fp16fml")
 endif()
 
@@ -137,17 +134,6 @@ target_link_libraries(voxcpm-dit-replay PRIVATE voxcpm)
 target_include_directories(voxcpm-dit-replay PRIVATE ${CMAKE_SOURCE_DIR})
 
 # =============================================================================
-# DiT 五列内核微基准（可选，诊断）：复用生产 dit_mul_mat 与 FMLAL custom op，
-# 不维护第二份内核。构建通用 ggml 图、FMLAL 含 cast 图与单独 cast 图，输出
-# 每批 P50/P95、逐线程入口/出口时间与按核吞吐。
-# =============================================================================
-if(VOXCPM_BUILD_MATMUL_BENCH)
-    add_executable(voxcpm-dit-matmul-bench tools/dit_matmul_bench.cpp)
-    target_link_libraries(voxcpm-dit-matmul-bench PRIVATE voxcpm)
-    target_include_directories(voxcpm-dit-matmul-bench PRIVATE ${CMAKE_SOURCE_DIR})
-endif()
-
-# =============================================================================
 # tts-bin: 端到端文本→语音整体推理（唯一推理入口，M5）：
 # tokenizer → ⑤' Prefill（真实 KV 灌装）→ ③④②①⑤ AR 闭环 → ① 流式 VAE → wav
 # --x0-dir 进入对拍模式（录制噪声钉死 + cond0 哨兵 + 逐帧 mu/latent cos + RTF）
@@ -171,42 +157,127 @@ target_link_libraries(tts-bin PRIVATE voxcpm voxcpm-audio)
 target_include_directories(tts-bin PRIVATE ${CMAKE_SOURCE_DIR})
 
 option(VOXCPM_BUILD_TESTS "Build streaming audio regression tests" OFF)
+# 依赖外部资产（模型 GGUF、分词器、参考音色、assets/mock）的测试须显式启用，避免普通
+# CTest 自动发起长耗时或设备任务；启用后缺少资产由脚本报告具体缺项。
+option(VOXCPM_BUILD_INTEGRATION_TESTS "Build tests that need model/tokenizer/prompt assets and assets/mock" OFF)
 if(VOXCPM_BUILD_TESTS)
     enable_testing()
+    # 测试分层（标签）：
+    #   unit         不依赖模型与 ggml 计算，日常运行（布局、判定、分词、加载、文件格式）
+    #   graph        ggml CPU 小图，日常运行（KV cache、FSQ、CFM、后端 arena、九列矩阵乘）
+    #   integration  指定 GGUF、分词器、参考音色与转写，推理链路修改后运行（需显式启用）
+    #   regression   同源完整 mock 与 captures：L2、L4（需显式启用）
+    #   device       QCS8550 / SM6650 数值、内核与影子派生，由 scripts/guard_*.sh 在设备上执行
+    # 按层运行：ctest -L '^(unit|graph)$' --no-tests=error
     add_executable(tts-cli-test tests/tts_cli_test.cpp)
     target_link_libraries(tts-cli-test PRIVATE voxcpm)
     add_test(NAME tts-cli COMMAND tts-cli-test)
+    set_tests_properties(tts-cli PROPERTIES LABELS unit)
     add_executable(f16-qo-test tests/f16_qo_test.cpp)
     target_link_libraries(f16-qo-test PRIVATE voxcpm)
     add_test(NAME f16-qo COMMAND f16-qo-test)
+    set_tests_properties(f16-qo PROPERTIES LABELS graph)
     add_executable(seq-qc-test tests/seq_qc_test.cpp)
     target_link_libraries(seq-qc-test PRIVATE voxcpm)
     add_test(NAME seq-qc COMMAND seq-qc-test)
+    set_tests_properties(seq-qc PROPERTIES LABELS unit)
     add_executable(dit-qc-test tests/dit_qc_test.cpp)
     target_link_libraries(dit-qc-test PRIVATE voxcpm)
     add_test(NAME dit-qc COMMAND dit-qc-test)
-    add_executable(dit-matmul-test tests/dit_matmul_test.cpp)
-    target_link_libraries(dit-matmul-test PRIVATE voxcpm)
-    add_test(NAME dit-matmul COMMAND dit-matmul-test)
+    set_tests_properties(dit-qc PROPERTIES LABELS unit)
+    add_executable(dit-matmul9-test tests/dit_matmul9_test.cpp)
+    target_link_libraries(dit-matmul9-test PRIVATE voxcpm)
+    add_test(NAME dit-matmul9 COMMAND dit-matmul9-test)
+    set_tests_properties(dit-matmul9 PROPERTIES LABELS graph)
+    add_executable(backend-test tests/backend_test.cpp)
+    target_include_directories(backend-test PRIVATE ${CMAKE_SOURCE_DIR})
+    target_link_libraries(backend-test PRIVATE voxcpm)
+    add_test(NAME backend COMMAND backend-test)
+    set_tests_properties(backend PROPERTIES LABELS graph)
     # 行分配纯函数与状态机的确定性测试，不依赖 ggml，主机和端侧都运行。
     add_executable(dit-row-split-test tests/dit_row_split_test.cpp src/dit-matmul-split.cpp)
     target_include_directories(dit-row-split-test PRIVATE ${CMAKE_SOURCE_DIR})
     add_test(NAME dit-row-split COMMAND dit-row-split-test)
+    set_tests_properties(dit-row-split PROPERTIES LABELS unit)
     if(NOT CMAKE_CROSSCOMPILING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
-        add_test(NAME dit-split-summary COMMAND bash ${CMAKE_SOURCE_DIR}/tests/dit_split_summary_test.sh)
         add_test(NAME qc-env COMMAND bash ${CMAKE_SOURCE_DIR}/tests/qc_env_test.sh)
+        set_tests_properties(qc-env PROPERTIES LABELS unit)
     endif()
     add_executable(timestretch-test tests/timestretch_test.cpp)
     target_include_directories(timestretch-test PRIVATE ${CMAKE_SOURCE_DIR})
     target_link_libraries(timestretch-test PRIVATE voxcpm-audio)
     add_test(NAME timestretch COMMAND timestretch-test)
+    set_tests_properties(timestretch PROPERTIES LABELS unit)
     add_executable(vae-pipeline-test tests/vae_pipeline_test.cpp)
     target_include_directories(vae-pipeline-test PRIVATE ${CMAKE_SOURCE_DIR})
     target_link_libraries(vae-pipeline-test PRIVATE voxcpm-audio)
     add_test(NAME vae-pipeline COMMAND vae-pipeline-test)
+    set_tests_properties(vae-pipeline PROPERTIES LABELS unit)
+
+    # ---- 第一批：无模型布局与判定测试（生产路径与测试共用 tts/*.h 的提取实现）----
+    add_executable(prompt-feat-test tests/prompt_feat_test.cpp)
+    target_include_directories(prompt-feat-test PRIVATE ${CMAKE_SOURCE_DIR})
+    target_link_libraries(prompt-feat-test PRIVATE voxcpm)  # voxcpm/prefill.h 的 prefill_max_len
+    add_test(NAME prompt-feat COMMAND prompt-feat-test)
+    set_tests_properties(prompt-feat PROPERTIES LABELS unit)
+    add_executable(ar-control-test tests/ar_control_test.cpp)
+    target_include_directories(ar-control-test PRIVATE ${CMAKE_SOURCE_DIR})
+    add_test(NAME ar-control COMMAND ar-control-test)
+    set_tests_properties(ar-control PROPERTIES LABELS unit)
+    add_executable(vae-stream-layout-test tests/vae_stream_layout_test.cpp)
+    target_include_directories(vae-stream-layout-test PRIVATE ${CMAKE_SOURCE_DIR})
+    add_test(NAME vae-stream-layout COMMAND vae-stream-layout-test)
+    set_tests_properties(vae-stream-layout PROPERTIES LABELS unit)
+
+    # ---- 第二批：ggml CPU 小图测试（KV cache / FSQ / CFM），临时 GGUF 夹具，不依赖外部资产 ----
+    add_executable(fsq-test tests/fsq_test.cpp)
+    target_include_directories(fsq-test PRIVATE ${CMAKE_SOURCE_DIR})
+    target_link_libraries(fsq-test PRIVATE voxcpm)
+    add_test(NAME fsq COMMAND fsq-test)
+    set_tests_properties(fsq PROPERTIES LABELS graph)
+    add_executable(kv-cache-test tests/kv_cache_test.cpp)
+    target_include_directories(kv-cache-test PRIVATE ${CMAKE_SOURCE_DIR})
+    target_link_libraries(kv-cache-test PRIVATE voxcpm)
+    add_test(NAME kv-cache COMMAND kv-cache-test)
+    set_tests_properties(kv-cache PROPERTIES LABELS graph)
+    add_executable(cfm-test tests/cfm_test.cpp)
+    target_include_directories(cfm-test PRIVATE ${CMAKE_SOURCE_DIR})
+    target_link_libraries(cfm-test PRIVATE voxcpm)
+    add_test(NAME cfm COMMAND cfm-test)
+    set_tests_properties(cfm PROPERTIES LABELS graph)
+
+    # ---- 第三批：输入、加载与配置（临时小 GGUF / npz / wav 夹具，不依赖外部资产）----
+    add_executable(tokenizer-test tests/tokenizer_test.cpp)
+    target_include_directories(tokenizer-test PRIVATE ${CMAKE_SOURCE_DIR})
+    target_link_libraries(tokenizer-test PRIVATE voxcpm)
+    add_test(NAME tokenizer COMMAND tokenizer-test)
+    set_tests_properties(tokenizer PROPERTIES LABELS unit)
+    add_executable(model-config-test tests/model_config_test.cpp)
+    target_include_directories(model-config-test PRIVATE ${CMAKE_SOURCE_DIR})
+    target_link_libraries(model-config-test PRIVATE voxcpm)
+    add_test(NAME model-config COMMAND model-config-test)
+    set_tests_properties(model-config PROPERTIES LABELS unit)
+    add_executable(weight-store-test tests/weight_store_test.cpp)
+    target_include_directories(weight-store-test PRIVATE ${CMAKE_SOURCE_DIR})
+    target_link_libraries(weight-store-test PRIVATE voxcpm)
+    add_test(NAME weight-store COMMAND weight-store-test)
+    set_tests_properties(weight-store PROPERTIES LABELS unit)
+    add_executable(io-utils-test tests/io_utils_test.cpp)
+    target_include_directories(io-utils-test PRIVATE ${CMAKE_SOURCE_DIR})
+    target_link_libraries(io-utils-test PRIVATE voxcpm)
+    add_test(NAME io-utils COMMAND io-utils-test)
+    set_tests_properties(io-utils PROPERTIES LABELS unit)
+
     add_executable(pcm-sink-test tests/pcm_sink_test.cpp tts/tts_engine.cpp)
     target_include_directories(pcm-sink-test PRIVATE ${CMAKE_SOURCE_DIR})
     target_link_libraries(pcm-sink-test PRIVATE voxcpm voxcpm-audio)
+    if(VOXCPM_BUILD_INTEGRATION_TESTS)
+        add_test(NAME pcm-sink COMMAND bash ${CMAKE_SOURCE_DIR}/tests/pcm_sink_integration_test.sh)
+        set_tests_properties(pcm-sink PROPERTIES
+            LABELS integration
+            WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+            ENVIRONMENT "PCM_SINK_BIN=${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/pcm-sink-test")
+    endif()
     if(ANDROID)
         add_executable(android-player-test tests/android_player_test.cpp)
         target_include_directories(android-player-test PRIVATE ${CMAKE_SOURCE_DIR})

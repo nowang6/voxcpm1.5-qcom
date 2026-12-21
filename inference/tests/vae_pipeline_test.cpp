@@ -13,7 +13,7 @@ static void require(bool ok, const char* message) {
 int main() {
     try {
         // 稳态 z 尺寸随模型变化：C=64，6 帧历史 + 3 patch × patch_size 帧
-        // （VoxCPM-0.5B 768，VoxCPM1.5 1152）。此处只验证队列所有权，尺寸取 1.5。
+        // （VoxCPM1.5 1152）。此处只验证队列所有权，尺寸取 1.5。
         constexpr size_t kSteadyZ = 64u * (6u + 3u * 4u);
         for (size_t capacity : {1u, 2u}) {
             size_t count = 0, finishes = 0;

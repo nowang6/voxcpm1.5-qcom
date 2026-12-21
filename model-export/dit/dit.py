@@ -10,19 +10,11 @@ import math
 from pathlib import Path
 
 import torch
-from safetensors import safe_open
-from safetensors.torch import load_file
 from torch import nn
+from weights import detect_use_distill, read_weights
 
 from .config import DitConfig
 from .minicpm import MiniCPMModel
-
-
-def detect_use_distill(weights_dir: str | Path) -> bool:
-    """探测统一权重文件是否为 CFG 蒸馏版（含 dit.cfg_mlp.* 键）。只读 header。"""
-    path = Path(weights_dir) / "unified.safetensors"
-    with safe_open(str(path), framework="pt", device="cpu") as f:
-        return "dit.cfg_mlp.linear_1.weight" in f.keys()  # noqa: SIM118 —— safe_open 未实现 __contains__，不能用 in
 
 
 class SinusoidalPosEmb(nn.Module):
@@ -83,14 +75,7 @@ class VoxCPMLocDiT(nn.Module):
     DIT_PREFIX = "dit."
 
     def load_weights(self, path: str | Path) -> None:
-        """从统一权重文件（unified.safetensors）加载，键 dit.* strip 前缀，fp32。"""
-        full = load_file(str(path), device="cpu")
-        sd = {
-            k.removeprefix(self.DIT_PREFIX): v
-            for k, v in full.items()
-            if k.startswith(self.DIT_PREFIX)
-        }
-        assert sd, f"{path} 中无 {self.DIT_PREFIX}* 键"
+        sd = read_weights(path, self.DIT_PREFIX, strip_prefix=True)
         self.load_state_dict(sd, strict=True)
 
     @classmethod

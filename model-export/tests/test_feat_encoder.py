@@ -1,4 +1,4 @@
-"""阶段⑤ Feature Encoder（feat.FeatureEncoderStep / feat.VoxCPMLocEnc）结构测试。
+"""Feature Encoder（feat.FeatureEncoderStep / feat.VoxCPMLocEnc）结构测试。
 
 不依赖导出权重的结构测试直接跑随机初始化模型（fp32 CPU，
 每次前向 < 1s）；权重加载冒烟用 pytest.skip 守卫。
@@ -108,7 +108,7 @@ def test_from_weights_smoke():
     if not (WEIGHTS_DIR / "unified.safetensors").exists():
         import pytest
 
-        pytest.skip("权重未导出，先运行 `python -m tools.export_weights`")
+        pytest.skip("权重未导出，先运行 `python -m tools.export_weights --official`")
 
     step = FeatureEncoderStep.from_weights(WEIGHTS_DIR)
     curr_embed = step.forward_step(torch.randn(1, P, 64))

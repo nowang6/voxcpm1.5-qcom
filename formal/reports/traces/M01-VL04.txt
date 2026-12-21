@@ -1,0 +1,84 @@
+Error: Temporal property VL04 was violated.
+
+Error: The following behavior constitutes a counter-example:
+
+State 1: <Initial predicate>
+/\ aborted = FALSE
+/\ completed = <<>>
+/\ cancelled = FALSE
+/\ active = 0
+/\ waitIdleCalls = 0
+/\ error = "none"
+/\ pcC = "Idle"
+/\ pcP = "Idle"
+/\ pcW = "W_Lock"
+/\ startedAtCancel = 0
+/\ w = [P |-> "none", W |-> "none", C |-> "none"]
+/\ lock = "none"
+/\ finishCbRuns = 0
+/\ checkCalls = 0
+/\ submitted = <<>>
+/\ checkReturns = {}
+/\ queue = <<>>
+/\ joined = FALSE
+/\ failed = {}
+/\ hit = "none"
+/\ idleReturns = {}
+/\ curFault = "none"
+/\ destroyed = FALSE
+/\ discarded = {}
+/\ started = <<>>
+/\ closed = FALSE
+/\ finishCalls = 0
+/\ workerExited = FALSE
+/\ busy = FALSE
+
+State 2: <CallSubmit line 99, col 3 to line 102, col 10 of module VaePipeline>
+/\ pcP = "S_Lock"
+
+State 3: <WAcquire line 255, col 3 to line 259, col 10 of module VaePipeline>
+/\ pcW = "W_Loop"
+/\ lock = "W"
+
+State 4: <WClearBusy line 263, col 3 to line 269, col 10 of module VaePipeline>
+/\ pcW = "W_Pred"
+
+State 5: <WPred line 276, col 6 to line 280, col 54 of module VaePipeline>
+/\ pcW = "W_Wait"
+/\ w = [P |-> "none", W |-> "waiting", C |-> "none"]
+/\ lock = "none"
+/\ hit = "EmptyQueueSleep"
+
+State 6: <Cancel line 391, col 3 to line 403, col 96 of module VaePipeline>
+/\ cancelled = TRUE
+/\ pcC = "CancelDone"
+/\ hit = "CancelWhileIdleSleep"
+
+State 7: <PAcquire line 134, col 3 to line 138, col 10 of module VaePipeline>
+/\ pcP = "S_Pred"
+/\ lock = "P"
+/\ hit = "none"
+
+State 8: <SubmitPred line 142, col 6 to line 145, col 13 of module VaePipeline>
+/\ pcP = "S_Body"
+
+State 9: <SubmitBody line 184, col 3 to line 197, col 49 of module VaePipeline>
+/\ aborted = TRUE
+/\ pcP = "Idle"
+/\ lock = "none"
+/\ checkReturns = { [ closed |-> FALSE,
+    cancelled |-> TRUE,
+    error |-> "none",
+    site |-> "submit",
+    result |-> "cancelled" ] }
+/\ hit = "CancelObserved"
+
+State 10: <ProducerDone line 124, col 3 to line 128, col 10 of module VaePipeline>
+/\ pcP = "Done"
+/\ hit = "none"
+
+State 11: <CtrlDestroy line 407, col 3 to line 416, col 10 of module VaePipeline>
+/\ pcC = "Destroying"
+
+State 12: Stuttering
+Finished checking temporal properties in 00s at 2026-12-21 17:27:18

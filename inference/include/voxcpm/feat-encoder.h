@@ -9,7 +9,7 @@
  *   curr_embed = enc_to_lm_proj(feat_encoder(pred_feat.unsqueeze(1)))[:, 0, :]
  *
  * - 输入 pred_feat ggml ne=[in_dim, P] F32（物理布局 = torch [P, D] 行主序；
- *   AR 单步 P=patch_size=2。与 DiT 输出 latent ne=[C, T] 的内存布局完全一致
+ *   AR 单步 P=patch_size=4。与 DiT 输出 latent ne=[C, T] 的内存布局完全一致
  *   ——torch 侧 latent.transpose(1,2) 的"转置"在 ggml 列主序下就是同一段
  *   数据的重新解释，链上直传无需任何拷贝/转置节点）；
  * - in_proj(+bias) → patch 内最前拼 special_token（P → P+1）→ 4 层非因果
@@ -142,7 +142,7 @@ class FeatEncoderModel {
      *
      * @param ctx       VoxCPMContext（图上下文，no_alloc=true）
      * @param pred_feat [in_dim, P] 或 [in_dim, P, B] F32（ggml_set_input 由
-     *                  调用方标记）；AR 单步 P=2，物理布局 = torch pred_feat
+     *                  调用方标记）；AR 单步 P=4，物理布局 = torch pred_feat
      *                  [P, D] 行主序。B>1（M5 prompt-prefill：B=T 帧序列）时
      *                  special_token 按 batch 广播，输出列对应展开
      * @return feat_hidden / curr_embed 两个输出（ggml_set_output 由调用方标记）

@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""阶段⑤ Feature Encoder 量化产物 模型级数值验证。
+"""Feature Encoder 量化产物 模型级数值验证。
 
 读取 quantization 产出的 unified GGUF，反量化 feat_encoder.*/enc_to_lm_proj.*
 子树（VoxCPM1.5：78 张量，8 层），注入本仓 FeatureEncoderStep，与原仓库 fp32 参考
@@ -10,13 +10,10 @@
      报 feat_out / curr_embed 的 max|Δ| 与 Pearson；
   2. 真实数据开环：assets/mock/lm_steps.npz 的 AR 录制 pred_feat(N,4,64)
      逐帧 forward_step，对录制 feat_out/curr_embed golden 报 max|Δ| 与
-     per-step cos（与 chain_m4 同口径）。步数 N 随夹具录制而定（VoxCPM1.5 夹具为 128），是真实 AR 链上⑤的
-     实际输入分布，比 randn 更有代表性。
+     per-step cos。步数 N 以同批 lm_steps.npz 的 pred_feat 长度为准。
 
-量化策略（项目决策，2026-09）：feat_encoder.*/enc_to_lm_proj.* 全 Q8_0，
+量化策略：feat_encoder.*/enc_to_lm_proj.* 全 Q8_0，
 1D norm/bias/special_token 透传（58 Q8_0 + 20 F16）。
-
-阶段⑤"对齐 VoxCPM.cpp"的 Q4_0 基底实验档未过验收且现行 quantize.cpp 已无法产出，不再接受。
 
 验收参考（curr_embed 直喂 BaseLM 24 层 → FSQ 网格步长 1/9≈0.111）：
   mock：curr_embed min Pearson ≥ 0.999 且 max|Δ| ≤ 5e-2；
@@ -54,9 +51,6 @@ NUM_EXPECTED = 78
 
 # 8 层各 7 个矩阵，另有输入与输出投影。归一化、special_token 和偏置保持 F16。
 EXPECT_FULL_Q8_0 = {"Q8_0": 58, "F16": 20}
-# 阶段⑥ q4k_mlp 策略下 feat 子树直方图与 EXPECT_FULL_Q8_0 一致：feat MLP
-# 曾实验 Q4_K，实测未过 ⑤ 验收（mock curr min Pearson 0.99895 < 0.999、
-# 真实 181 步 min cos 0.99652 < 0.999），已回退 Q8_0（quantize.cpp 注释留档）
 
 
 def load_enc_state_dict(reader: GGUFReader) -> tuple[dict[str, torch.Tensor], dict[str, int]]:
@@ -106,7 +100,7 @@ def main() -> None:
     sd, stats = load_enc_state_dict(reader)
     print(f"[ENC-Q] Feature Encoder 子树 {len(sd)} 张量: {dict(sorted(stats.items()))}")
     assert len(sd) == NUM_EXPECTED, f"预期 {NUM_EXPECTED} 个 Feature Encoder 张量，实得 {len(sd)}"
-    if "Q4_0" in stats or "Q8_0" in stats or "Q4_K" in stats:
+    if "Q4_0" in stats or "Q8_0" in stats:
         groups = checked_f16_groups(reader)
         expected = {"Q8_0": 57, "F16": 21} if "enc-proj" in groups else EXPECT_FULL_Q8_0
         assert stats == expected, f"类型直方图 {stats} ≠ 预期 {expected}"

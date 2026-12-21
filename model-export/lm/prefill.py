@@ -1,4 +1,4 @@
-"""Prompt Prefill（阶段⑤'）导出模块：base_lm + residual_lm 全序列因果前向。
+"""Prompt Prefill 导出模块：base_lm + residual_lm 全序列因果前向。
 
 逻辑逐行对齐 VoxCPM1.5 voxcpm.py 的 _generate_with_prompt_cache（L608-748，
 输入拼接）与 _inference prefill 段（L757-854）：
@@ -18,8 +18,8 @@
 prefill 完成后两套 KV cache 的 current_length = T_prefill，AR 单步从
 position T_prefill 起继续（kv_cache.step() 返回 T_prefill）。
 
-组合式设计（无自有参数）：复用 BaseLMStep（③，含 embed_tokens）、
-ResidualLMStep（④）、FeatureEncoderStep（⑤）；全序列前向复用
+组合式设计（无自有参数）：复用 BaseLMStep（含 embed_tokens）、
+ResidualLMStep、FeatureEncoderStep；全序列前向复用
 lm/minicpm.py 新增的 MiniCPMModel.forward。流式上下文补丁
 （context_patches）口径对齐 voxcpm.py L817-824（streaming_prefix_len=3）。
 """
@@ -119,7 +119,7 @@ class PrefillResult:
 
 
 class PromptPrefill(nn.Module):
-    """阶段⑤' 导出单元：组合 ③④⑤ 单步模块 + 全序列因果前向 + KV 灌装。
+    """导出单元：组合双 LM 与特征编码器 + 全序列因果前向 + KV 灌装。
 
     不持有新权重；prefill 后 base/residual 两套 StaticKVCache 的
     current_length = T_prefill，可直接续接 forward_step 单步循环。
@@ -187,15 +187,15 @@ class PromptPrefill(nn.Module):
         B, T, P, D = feat.shape
         assert self.config.max_length >= T, f"prefill 序列长 {T} > KV 容量 {self.config.max_length}"
 
-        # ① feat_embed = enc_to_lm_proj(feat_encoder(feat))
+        # feat_embed = enc_to_lm_proj(feat_encoder(feat))
         feat_embed = self.feat.feat_encoder(feat)  # [B,T,1024]
         feat_embed = self.feat.enc_to_lm_proj(feat_embed)
 
-        # ② scale_emb（use_mup=False → 1.0，config 的 12 不生效）
+        # scale_emb（use_mup=False → 1.0，config 的 12 不生效）
         scale_emb = self.config.scale_emb if self.config.use_mup else 1.0
         text_embed = self.base.base_lm.embed_tokens(text_token) * scale_emb  # [B,T,1024]
 
-        # ③ 逐位置互斥回混
+        # 逐位置互斥回混
         combined_embed = text_mask.unsqueeze(-1) * text_embed + feat_mask.unsqueeze(-1) * feat_embed
 
         # DiT 首帧 cond 与流式上下文（对齐 L809-824，audio_patch_count=0 守卫）
@@ -206,20 +206,20 @@ class PromptPrefill(nn.Module):
             context_len = min(STREAMING_PREFIX_LEN - 1, audio_patch_count)
             context_patches = feat[:, -context_len:, :, :]
 
-        # ④⑤ base_lm 全序列因果前向 + KV 灌装
+        # base_lm 全序列因果前向 + KV 灌装
         enc_outputs_raw, kv_cache_tuple = self.base.base_lm(combined_embed, is_causal=True)
         self.base.base_lm.kv_cache.fill_caches(kv_cache_tuple)
 
-        # ⑥ fsq 全位置计算后按 mask 回混（音频位 fsq、文本位原值）
+        # fsq 全位置计算后按 mask 回混（音频位 fsq、文本位原值）
         feat_mask_3d = feat_mask.unsqueeze(-1)
         text_mask_3d = text_mask.unsqueeze(-1)
         fsq_outputs = self.base.fsq_layer(enc_outputs_raw)
         enc_outputs = fsq_outputs * feat_mask_3d + enc_outputs_raw * text_mask_3d
 
-        # ⑦ 末位 hidden（末位为音频位 → fsq 后值）
+        # 末位 hidden（末位为音频位 → fsq 后值）
         lm_hidden = enc_outputs[:, -1, :]
 
-        # ⑧ residual_lm：输入 = enc_outputs + feat_mask·feat_embed（仅音频位加）
+        # residual_lm：输入 = enc_outputs + feat_mask·feat_embed（仅音频位加）
         residual_inputs = enc_outputs + feat_mask_3d * feat_embed
         residual_outputs, residual_kv_cache_tuple = self.residual.residual_lm(
             residual_inputs, is_causal=True

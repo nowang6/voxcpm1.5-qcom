@@ -1,6 +1,6 @@
 /**
  * @file dit-matmul-split.h
- * @brief DiT 五列内核的输出行分配
+ * @brief DiT 九列内核的输出行分配
  *
  * 内核按输出行切给各线程。线程号与物理核一一绑定（ggml 线程池 strict_cpu）时，
  * 大小核的行吞吐不同，均分让快核先结束、在屏障空等。本模块对每种形状先用
@@ -124,12 +124,9 @@ void dit_row_split_reset_for_test();
 // 直接发布边界并标记为已定稿的加权；边界非法或形状未登记返回 false。
 bool dit_row_split_force_for_test(int k, int m, int nth, const int64_t* bounds);
 // 注入时钟与 CPU 采样，使状态机可确定性地复现；now_ns 为空时用真实时钟。
-// lease 在每次 acquire 返回前被调用（包括不参与测量的调用），measuring 表示该次
-// 调用是否计入测量窗。传入空指针恢复默认。
 struct DitRowSplitProbe {
     uint64_t (*now_ns)(void* ctx) = nullptr;
     int (*cpu)(void* ctx) = nullptr;
-    void (*lease)(void* ctx, int ith, int nth, int64_t begin, int64_t end, int measuring) = nullptr;
     void* ctx = nullptr;
 };
 void dit_row_split_set_probe_for_test(const DitRowSplitProbe* probe);

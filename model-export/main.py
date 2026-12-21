@@ -1,6 +1,7 @@
 import time
 
 import soundfile as sf
+from tools.common import FIXTURE_SEED
 from voxcpm import VoxCPM
 
 # VoxCPM1.5 接口：VoxCPM(路径, optimize=False)，from_pretrained 直接转发；
@@ -10,8 +11,7 @@ model = VoxCPM.from_pretrained(
     optimize=False,
 )
 
-# 录制夹具文本：0.5B 原文 + 追加一句。1.5 每帧 160 ms，仅原文约 90 帧，
-# 低于 QA §6.4 L4 Guard 的"至少 100 帧"要求；夹具一经钉住不再改。
+# 固定录制文本，满足 QA §6.4 L4 至少 100 帧的要求。
 text = (
     '迈特芯专注于端侧大模型AI协处理器芯片研发，致力于为终端及具身智能市场提供新一代高词元效率的AI端侧芯片，'
     '赋能端侧个人智能体的本地化高效运行。'
@@ -29,6 +29,7 @@ with sf.SoundFile("output_voxcpm1.5_cloned.wav", mode="w", samplerate=sample_rat
     for i, chunk in enumerate(
         model.generate_streaming(
             text=text,
+            seed=FIXTURE_SEED,
             prompt_wav_path=PROMPT_PATH,       # optional: path to a prompt speech for voice cloning
             prompt_text=PROMPT_TEXT,           # optional: reference text
             # LM guidance on LocDiT, higher for better adherence to the prompt, but maybe worse

@@ -4,7 +4,7 @@
     1. 用 vae.AudioVAEConfig() / dit.DitConfig() / lm.LmConfig() / feat.EncConfig()
        构建模型（结构与原仓对齐）；
     2. from_weights 加载 assets/weights/unified.safetensors
-       （由 `python -m tools.export_weights` 导出）；
+       （由 `python -m tools.export_weights --official` 导出）；
     3. 提取权重写入单个 GGUF：
        - audio_vae.decoder.*（112 张量）：旧式 weight_norm（hook 机制）的
          weight_g/weight_v 经 torch 原生 compute_weight 合并为 weight；
@@ -12,16 +12,16 @@
        - dit.*（87 张量）：Linear/RMSNorm 参数原样导出（无 weight_norm/Snake；
          LongRoPE cos/sin 为非持久 buffer，不在 state_dict 中，端侧由 KV 的
          rope_theta + rope_short_factor 重算）；
-       - base_lm.*（218 张量，含 embed_tokens [73448,1024]，阶段⑤'）+
+       - base_lm.*（218 张量，含 embed_tokens [73448,1024]）+
          fsq_layer.*（4）+ stop_proj.*/stop_head.*（3）：Linear/RMSNorm 参数
          原样导出；LongRoPE cos/sin 同为非持久 buffer，端侧按 rope_theta +
          rope_short_factor/long_factor 重算；
        - residual_lm.*（73 张量，无 embed_tokens/Identity）+
-         lm_to_dit_proj.*/res_to_dit_proj.*（4，mu 拼接用，带 bias）：
+         lm_to_dit_proj.*/res_to_dit_proj.*（4，mu 投影相加用，带 bias）：
          Linear/RMSNorm 参数原样导出；
        - feat_encoder.*（76，含 4D special_token [1,1,1,1024]，GGML 支持
          4D 张量，端侧按 expand+cat 语义使用）+ enc_to_lm_proj.*（2）：
-         阶段⑤ Feature Encoder，Linear 无 bias（in_proj/enc_to_lm_proj 除外）；
+          Feature Encoder，Linear 无 bias（in_proj/enc_to_lm_proj 除外）；
     4. 写入后读回逐字节自检（防静默丢张量/数据损坏）。
 
 用法:
@@ -90,9 +90,6 @@ def get_weight_norm_hook(module: torch.nn.Module) -> WeightNorm | None:
 def extract_decoder_weights(vae: AudioVAE) -> dict[str, torch.Tensor]:
     """
     从 AudioVAE 实例提取 decoder 推理用权重，键名加 audio_vae.decoder. 前缀。
-
-    ★只遍历 vae.decoder：encoder 子模块虽存在但不在统一导出范围（随机权重，
-    绝不能混入产物）。
 
     本仓 vae/layers.py 用旧式 weight_norm（hook 机制）：weight_g/weight_v 是
     参数，weight 只是每次 forward 前由 hook 重算的普通属性。因此导出时跳过
@@ -384,7 +381,7 @@ def export_unified(
     distill = detect_use_distill(weights_dir)
     expected_total = EXPECTED_TOTAL + (4 if distill else 0)
     if not (weights_dir / "unified.safetensors").exists():
-        hint = "python -m tools.export_weights --dit-weights" if distill else "python -m tools.export_weights"
+        hint = "python -m tools.export_weights" if distill else "python -m tools.export_weights --official"
         raise FileNotFoundError(f"缺少 {weights_dir / 'unified.safetensors'}，请先运行 `{hint}`")
 
     # 用本仓代码构建模型并加载统一权重（fp32，weight_norm 合并由 torch 完成）

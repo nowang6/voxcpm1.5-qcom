@@ -2,7 +2,7 @@
 """独立实现 vs 原仓库实现对拍（AudioVAE Decoder + UnifiedCFM/DiT + Base LM + Residual LM
 + Feature Encoder + Prompt Prefill 六腿）。
 
-对拍输入为自造固定 seed 随机张量（阶段⑤' 及此前各 LM 腿为 mock randn），
+对拍输入为自造固定 seed 随机张量，
 不依赖 mock 数据：
 
 - 腿 1 VAE decoder：本仓 AudioVAE（unified.safetensors）vs 原仓 audio_vae.py
@@ -71,7 +71,7 @@ ORIG_SQ_PY = VOXCPM_REPO / "voxcpm" / "modules" / "layers" / "scalar_quantizatio
 def verify_vae_decoder(device: str = "cpu") -> float:
     """腿 1：VAE decoder 对拍，返回 max|Δ|。"""
     if not UNIFIED_WEIGHTS_PATH.exists():
-        raise FileNotFoundError(f"缺少 {UNIFIED_WEIGHTS_PATH}，请先运行 `python -m tools.export_weights`")
+        raise FileNotFoundError(f"缺少 {UNIFIED_WEIGHTS_PATH}，请先运行 `python -m tools.export_weights --official`")
 
     print(f"[VAE] 加载独立 AudioVAE decoder（device={device}）…")
     mine = AudioVAE.from_weights(WEIGHTS_DIR, device=device)
@@ -277,7 +277,7 @@ def verify_base_lm(device: str = "cpu") -> float:
 
 
 def build_orig_residual_lm_parts(device: str = "cpu"):
-    """原仓库 Residual LM 单步解码：MiniCPMModel(8 层) + mu 拼接两个 proj。
+    """原仓库 Residual LM 单步解码：MiniCPMModel(8 层) + mu 投影相加两个 proj。
 
     对齐 voxcpm.py L151-156：lm_config 深拷贝仅改 num_hidden_layers=
     config.residual_lm_num_layers、vocab_size=0（→ embed_tokens=Identity，

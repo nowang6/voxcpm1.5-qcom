@@ -114,7 +114,7 @@ def test_load_exported_weights():
     if not UNIFIED_WEIGHTS_PATH.exists():
         import pytest
 
-        pytest.skip("权重未导出，先运行 `python -m tools.export_weights`")
+        pytest.skip("权重未导出，先运行 `python -m tools.export_weights --official`")
 
     dit = VoxCPMLocDiT.from_weights(WEIGHTS_DIR)
     assert not dit.training

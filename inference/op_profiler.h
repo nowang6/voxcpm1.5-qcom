@@ -71,7 +71,7 @@ struct OpProfiler {
     }
 
     // 实现标识只记录能从张量直接确认的信息：
-    //  - GGML_OP_CUSTOM：使用节点名（dit_mul_mat 会写入 dit_fmlal_f16x5）；
+    //  - GGML_OP_CUSTOM：使用节点名（dit_mul_mat 会写入 dit_fmlal_f16x9）；
     //  - GGML_OP_MUL_MAT：ggml 内部按类型/buffer 派发具体内核，张量层不可见，
     //    记为 unknown，不能凭权重类型推断；
     //  - 其他：使用 op desc。

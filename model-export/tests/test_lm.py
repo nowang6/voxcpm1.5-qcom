@@ -4,6 +4,7 @@
 每次前向 < 1s）；权重加载冒烟用 pytest.skip 守卫。
 """
 
+import pytest
 import torch
 from lm import BaseLMStep, LmConfig, ResidualLMStep, ScalarQuantizationLayer, StaticKVCache
 from tools.common import WEIGHTS_DIR
@@ -113,7 +114,7 @@ def test_from_weights_smoke():
     if not (WEIGHTS_DIR / "unified.safetensors").exists():
         import pytest
 
-        pytest.skip("权重未导出，先运行 `python -m tools.export_weights`")
+        pytest.skip("权重未导出，先运行 `python -m tools.export_weights --official`")
 
     step = BaseLMStep.from_weights(WEIGHTS_DIR)
     step.setup_cache(batch_size=1)
@@ -128,7 +129,7 @@ def test_from_weights_smoke():
     assert torch.isfinite(out["stop_logits"]).all()
 
 
-# --------------------------------------------------------------------- 阶段④
+# --------------------------------------------------------------------- ResidualLM
 
 
 def _make_residual_step() -> ResidualLMStep:
@@ -197,7 +198,7 @@ def test_residual_from_weights_smoke():
     if not (WEIGHTS_DIR / "unified.safetensors").exists():
         import pytest
 
-        pytest.skip("权重未导出，先运行 `python -m tools.export_weights`")
+        pytest.skip("权重未导出，先运行 `python -m tools.export_weights --official`")
 
     step = ResidualLMStep.from_weights(WEIGHTS_DIR)
     step.setup_cache(batch_size=1)
@@ -209,3 +210,86 @@ def test_residual_from_weights_smoke():
     assert out["residual_hidden"].shape == (1, 1024)
     assert out["mu"].shape == (1, 1024)
     assert torch.isfinite(out["mu"]).all()
+
+
+# --------------------------------------------------- 整段因果前向 vs 逐步解码（TESTING_GUIDE §6）
+
+
+def _small_lm_config() -> LmConfig:
+    """小配置：2 层、hidden 64、head_dim 16，RoPE factor 长度取 head_dim/2。"""
+    return LmConfig(
+        hidden_size=64, intermediate_size=128, num_hidden_layers=2, num_attention_heads=4,
+        num_key_value_heads=2, rope_short_factor=[1.0] * 8, rope_long_factor=[1.0] * 8,
+        max_length=8, residual_num_hidden_layers=2, vocab_size=101,
+    )
+
+
+def _make_small_step(kind: str):
+    torch.manual_seed(0)
+    step = (BaseLMStep if kind == "base" else ResidualLMStep)(_small_lm_config()).eval()
+    lm = step.base_lm if kind == "base" else step.residual_lm
+    return step, lm
+
+
+_HIDDEN_KEY = {"base": "raw_hidden", "residual": "residual_hidden"}
+
+
+def _step_hidden(step, kind: str, embed: torch.Tensor) -> torch.Tensor:
+    """按 AR 循环口径调用包装层的 forward_step，返回末层 norm 后的 hidden。"""
+    position_id = torch.tensor([step.base_lm.kv_cache.step() if kind == "base" else step.residual_lm.kv_cache.step()])
+    if kind == "base":
+        out = step.forward_step(embed, position_id)
+    else:
+        out = step.forward_step(torch.zeros_like(embed), embed, position_id)
+    return out[_HIDDEN_KEY[kind]]
+
+
+@pytest.mark.parametrize("kind", ["base", "residual"])
+def test_full_causal_forward_matches_stepwise_decoding(kind):
+    """同权重、同输入：整段因果前向与逐步解码均在末层 norm 之后比较，逐步写入的有效 KV 前缀与整段 KV 一致。"""
+    step, lm = _make_small_step(kind)
+    hidden_size = lm.config.hidden_size
+    T = 5
+    gen = torch.Generator().manual_seed(1)
+    embeds = torch.randn(1, T, hidden_size, generator=gen)
+
+    hidden_full, kv_list = lm(embeds, is_causal=True)  # 路径 A：整段前向，不经 KV cache
+
+    step.setup_cache(batch_size=1)  # 路径 B：独立初始化的 KV，逐步解码
+    assert lm.kv_cache.current_length == 0 and torch.count_nonzero(lm.kv_cache.kv_cache) == 0
+    hidden_step = torch.stack([_step_hidden(step, kind, embeds[:, i]) for i in range(T)], dim=1)
+    assert hidden_full.shape == hidden_step.shape == (1, T, hidden_size)
+    torch.testing.assert_close(hidden_step, hidden_full, rtol=0, atol=1e-6)
+
+    cache = lm.kv_cache
+    assert cache.current_length == T
+    for layer, (k, v) in enumerate(kv_list):
+        torch.testing.assert_close(cache.kv_cache[0, layer, :, :, :T, :], k, rtol=0, atol=1e-6)
+        torch.testing.assert_close(cache.kv_cache[1, layer, :, :, :T, :], v, rtol=0, atol=1e-6)
+    assert torch.count_nonzero(cache.kv_cache[:, :, :, :, T:, :]) == 0, "有效前缀之外保持清零"
+
+    stepwise = cache.kv_cache.clone()  # fill_caches 灌装整段 KV 与逐步写入一致
+    cache.fill_caches(kv_list)
+    torch.testing.assert_close(cache.kv_cache[:, :, :, :, :T, :], stepwise[:, :, :, :, :T, :], rtol=0, atol=1e-6)
+    assert cache.current_length == T and torch.count_nonzero(cache.kv_cache[:, :, :, :, T:, :]) == 0
+
+
+@pytest.mark.parametrize("kind", ["base", "residual"])
+def test_kv_capacity_exact_fill_and_overflow(kind):
+    """恰好写满（T == max_length）可用；超容量时整段前向断言失败、逐步 step() 抛 ValueError。"""
+    step, lm = _make_small_step(kind)
+    max_length = lm.config.max_length
+    gen = torch.Generator().manual_seed(2)
+    embeds = torch.randn(1, max_length + 1, lm.config.hidden_size, generator=gen)
+
+    hidden, _ = lm(embeds[:, :max_length], is_causal=True)
+    assert hidden.shape == (1, max_length, lm.config.hidden_size)
+    with pytest.raises(AssertionError, match="超过 KV cache 容量"):
+        lm(embeds, is_causal=True)
+
+    step.setup_cache(batch_size=1)
+    for i in range(max_length):
+        assert torch.isfinite(_step_hidden(step, kind, embeds[:, i])).all()
+    assert lm.kv_cache.current_length == max_length
+    with pytest.raises(ValueError, match="KV cache is full"):
+        lm.kv_cache.step()

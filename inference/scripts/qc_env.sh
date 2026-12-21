@@ -6,11 +6,31 @@ set -euo pipefail
 configure_qc() {
   local dit=cpu_q4 prefill=cpu_q8 lm=cpu_q4 item key value full
   local -a overrides
-  case "${MODEL##*/}" in
-    *-f16-q4_0.gguf|*-fp16.gguf) dit=off; prefill=off; lm=off ;;
-    voxcpm1.5-*-distill-*) DIT_Q8_COPY_EXPECT=21 ;;
-    voxcpm1-*-distill-*) DIT_Q8_COPY_EXPECT=9 ;;
-    *) dit=off ;;  # 官方 DiT 不走蒸馏精度保护
+  local root model profile
+  root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd) || return 1
+  model="$root/models/$MODEL"
+  if [[ -f $model ]]; then
+    profile=$(
+      cd "$root/model-export" || exit 1
+      # shellcheck disable=SC1091
+      source .venv/bin/activate || exit 1
+      python "$root/inference/scripts/qc_model.py" "$model"
+    ) || return 1
+  else
+    echo "未找到 $model，仅按标准文件名回退" >&2
+    case "${MODEL##*/}" in
+      voxcpm1.5-*-f16-q4_0.gguf|voxcpm1.5-*-fp16.gguf) profile=off ;;
+      voxcpm1.5-*-distill-*) profile=distill-21 ;;
+      voxcpm1.5-*-unified-q4_0.gguf) profile=official ;;
+      *) echo "无法识别模型，请提供同源 GGUF" >&2; return 1 ;;
+    esac
+  fi
+  case "$profile" in
+    off) dit=off; prefill=off; lm=off ;;
+    official) dit=off ;;
+    dit-only) dit=off; prefill=off; lm=off; DIT_Q8_COPY_EXPECT=21 ;;
+    distill-21) DIT_Q8_COPY_EXPECT=21 ;;
+    *) return 1 ;;
   esac
 
   read -r -a overrides <<< "${QC_ENV:-}"
@@ -37,8 +57,14 @@ configure_qc() {
       return 1
     fi
     if [[ $key == *_QC && $value != off ]] &&
-       [[ $lm == off || ($key == DIT_QC && $dit == off) || ($key == PREFILL_QC && $value != cpu_q8) ]]; then
+       [[ $profile == off || ($profile == dit-only && $key != DIT_QC) ||
+          ($profile == official && $key == DIT_QC) || ($key == PREFILL_QC && $value != cpu_q8) ]]; then
       echo "模型 $MODEL 不支持 $key=$value" >&2
+      return 1
+    fi
+    if [[ $profile == dit-only && ${DIT_QC:-off} != off ]] &&
+       [[ ($key == DIT_QC_SCOPE && $value != mlp) || $key == DIT_QC_LAYERS ]]; then
+      echo "上游保留 F16 时仅支持完整的 DiT MLP 重排" >&2
       return 1
     fi
     if [[ $key == DIT_QC ]]; then DIT_QC=$value; fi

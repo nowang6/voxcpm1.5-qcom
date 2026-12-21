@@ -1,41 +1,8 @@
 #!/usr/bin/env python
-"""阶段⑤' Prompt Prefill 量化产物 模型级数值验证（双轨口径）。
+"""VoxCPM1.5 Prompt Prefill 量化验证。
 
-读取 quantization 产出的 unified GGUF（q4_0 策略产物：base_lm 含 embed_tokens
-矩阵主要为 Q8_0，DiT 为 F16 与 Q8_0 混合精度），反量化 prefill 子树
-（base_lm.*/fsq_layer.*/stop_* + residual_lm.*/dit_proj + feat_encoder.*/enc_to_lm_proj，
-共 380 张量（VoxCPM1.5：residual 8 层、feat 8 层），含阶段⑤' 唯一新增的 base_lm.embed_tokens.weight [73448,1024]），
-注入本仓 PromptPrefill（组合 BaseLMStep + ResidualLMStep + FeatureEncoderStep，
-无自有参数；与 ③ 脚本不同，embed_tokens 不过滤、vocab_size 取自 GGUF KV）。
-
-量化策略（项目决策，2026-09）：embed_tokens ⑤' 定 Q8_0；阶段⑩ --embed-q4-k
-实验（Q4_K 裸量化）实测未过主验收轨（8/14 项超差 1.2~1.8×），在役维持 Q8_0，
-脚本保留双口径识别（--embed-q4-k 实验产物直方图 + Q4_K 块级门槛档）；
-base_lm/residual_lm/feat_encoder 尊重 ③④⑤ 单步结论维持 Q8_0。
-
-主验收轨（真实数据，--fp16 提供同代码 fp16 对照模型）：
-  用 assets/mock/prefill.npz 的原仓真实录制输入（VoxCPM1.5：T=141，真实文本
-  token + 真实音频 latent）对拍 q4_0 产物 vs fp16 输入模型（同代码同精度，隔离
-  纯量化噪声），比较八个中间量 + 双 KV + prefill→单步缝合。
-  VoxCPM-0.5B 历史记录（2026-09-18，q4_0 产物）：enc_raw max|Δ|=2.05（参考幅值
-  ±2477，相对 ~0.1%）r=0.999988；lm_hidden 1.4e-2；residual_hidden 6.1e-2；
-  base/res_kv 0.10/0.13；缝 mu 3.3e-2 r=0.99992。全门槛通过。VoxCPM1.5 的超差
-  记录见 docs/quantization-qa.md §6.1。
-
-压力测试轨（mock 腿 6，信息级）：复刻 tools.verify 腿 6 的 mock 协议
-  （randn text_ids + randn prompt latent，vs 原仓库 fp32 参考）。已知结论：
-  base_lm Q8_0 权重误差（相对 ≤0.42%，Q8_0 正常水平）在 mock 分布外输入
-  （randn 词表 token + randn latent）下经 24 层全序列注意力混沌放大——
-  case0（含 prompt）enc_raw max|Δ|~3.5e+02、Pearson~0.76、base_kv~15；
-  case1/case2 中等（4.5~21，r≈0.998）。根因：enc_raw 存在 ±2477 的
-  massive activation 通道，任何部分 F16 组合（attn/MLP/embed 逐一替换
-  均无效）都无法消除，仅 base_lm 全 2D F16 可修复（+321MiB）。真实分布
-  输入不受影响（主验收轨），单步 decode 口径（③④⑤ 验证）亦不触发。
-  本轨保留结构断言（协议一致性）+ 统计记录，数值不作门槛。
-
-embed_tokens 块级专项（--fp16）：Q8_0 反量化 vs fp16 输入逐行对照，
-  实测 max|Δ|=9.6e-4（Q8_0 理论上界 amax/254 的量级内）；Q4_K 档（阶段⑩
-  实验产物）max|Δ|=8.46e-3（理论上界 ~amax/30）。
+以同源 FP16 为对照，在 assets/mock/prefill.npz 上核对八个中间量、双 KV 和首步衔接。
+词嵌入另做逐行反量化检查。随机输入仅用于压力测试，保留结构断言。
 
 用法（在 model-export 的 .venv 下）:
     python ../quantization/validate_prefill_q4_0.py \
@@ -49,7 +16,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import io
-import re
+import math
 import sys
 from pathlib import Path
 
@@ -69,11 +36,11 @@ from tools.verify import (
     build_orig_residual_lm_parts,
 )
 
-BASE_PREFIXES = ("base_lm.", "fsq_layer.", "stop_proj.", "stop_head.")   # ③ + ⑤' embed_tokens
-RES_PREFIXES = ("residual_lm.", "lm_to_dit_proj.", "res_to_dit_proj.")   # ④
-ENC_PREFIXES = ("feat_encoder.", "enc_to_lm_proj.")                      # ⑤
+BASE_PREFIXES = ("base_lm.", "fsq_layer.", "stop_proj.", "stop_head.")
+RES_PREFIXES = ("residual_lm.", "lm_to_dit_proj.", "res_to_dit_proj.")
+ENC_PREFIXES = ("feat_encoder.", "enc_to_lm_proj.")
 
-NUM_BASE, NUM_RES, NUM_ENC = 225, 77, 78  # base 含 ⑤' embed_tokens（224 + 1）；1.5：residual 8 层、feat 8 层
+NUM_BASE, NUM_RES, NUM_ENC = 225, 77, 78  # base 含 embed_tokens（224 + 1）；1.5：residual 8 层、feat 8 层
 NUM_EXPECTED = NUM_BASE + NUM_RES + NUM_ENC  # 380
 
 PATCH_SIZE = DitConfig().patch_size  # VoxCPM1.5 patch_size（压力轨 mock 的 latent patch 维）
@@ -105,26 +72,6 @@ def count_distill_extra(names) -> int:
     assert n in (0, 4), f"dit.cfg_mlp.* 仅 {n}/4 张量，半套是导出/量化事故"
     return n
 
-# 阶段⑩ 实验（--embed-q4-k，VoxCPM-0.5B 未过主验收轨仅存档）：embed_tokens → Q4_K，
-# 其余同在役口径。
-EXPECT_FULL_HISTOGRAM_EMBED_Q4K = {"Q4_0": N_Q4_0, "Q4_K": 1, "Q8_0": N_Q8_0 - 1, "F16": N_F16}
-EXPECT_SUBTREE_HISTOGRAM_EMBED_Q4K = {"Q4_K": 1, "Q8_0": N_SUB_Q8_0 - 1, "F16": N_SUB_F16}
-
-# 阶段⑥ q?k_mlp 策略族（base_lm + residual_lm 的 MLP → Q4_K/Q5_K/Q6_K）：
-# MLP 张量自 Q8_0 移出（无层保护 96 张量，--mlp-q8-layers 保护 6 张量/层组）；
-# attn q/k/v/o_proj、embed_tokens、fsq/stop 不变（embed 冻结在阶段⑥ Q8_0
-# 口径）；feat MLP 实验未过 ⑤ 验收回退 Q8_0。K 张量数参数化 + 名称结构
-# 断言双重核对。
-Q4K_MLP_K_TYPES = ("Q4_K", "Q5_K", "Q6_K")
-Q4K_MLP_NAME_PATTERN = re.compile(
-    r"^(base_lm|residual_lm)\.layers\.\d+\.mlp\.(gate|up|down)_proj\.weight$"
-)
-
-
-def mlp_k_type_in(full_stats: dict[str, int]) -> str | None:
-    """q?k_mlp 实验族判定：K 类型计数 > 1（= 除 embed_tokens 外还有 MLP 张量）。"""
-    return next((k for k in Q4K_MLP_K_TYPES if full_stats.get(k, 0) > 1), None)
-
 
 def checked_f16_groups(reader: GGUFReader) -> set[str]:
     """只认可显式声明的实验。按模型结构逐张量核对，不能由候选直方图反推策略。"""
@@ -155,7 +102,7 @@ def checked_f16_groups(reader: GGUFReader) -> set[str]:
 
 
 def expected_histograms(
-    full_stats: dict[str, int], distill_extra: int = 0, groups: set[str] | None = None
+    distill_extra: int = 0, groups: set[str] | None = None
 ) -> tuple[dict[str, int], dict[str, int]]:
     f16 = N_F16 + distill_extra
     if groups:
@@ -165,22 +112,11 @@ def expected_histograms(
             {"Q4_0": N_Q4_0, "Q8_0": N_Q8_0 - total, "F16": f16 + total},
             {"Q8_0": N_SUB_Q8_0 - sub, "F16": N_SUB_F16 + sub},
         )
-    if full_stats.get("Q4_K") == 1 and mlp_k_type_in(full_stats) is None:
-        return {**EXPECT_FULL_HISTOGRAM_EMBED_Q4K, "F16": f16}, EXPECT_SUBTREE_HISTOGRAM_EMBED_Q4K
-    k_type = mlp_k_type_in(full_stats)
-    if k_type is None:
-        return {**EXPECT_FULL_HISTOGRAM, "F16": f16}, EXPECT_SUBTREE_HISTOGRAM
-    n = full_stats[k_type]
-    return (
-        {"Q4_0": N_Q4_0, k_type: n, "Q8_0": N_Q8_0 - n, "F16": f16},
-        {k_type: n, "Q8_0": N_SUB_Q8_0 - n, "F16": N_SUB_F16},
-    )
+    return {**EXPECT_FULL_HISTOGRAM, "F16": f16}, EXPECT_SUBTREE_HISTOGRAM
 
 CASES = [(0, 17, 7), (1, 6, 0)]        # tools.verify 腿 6 协议，seed 生成顺序逐行一致
 EXT_CASES = [(2, 33, 15), (3, 9, 0)]   # --extend：长序列统计误差随 T 叠加
 
-# 主验收轨门槛（2026-09-18 按实测校准，含余量；(max|Δ| 上界, min Pearson)）。
-# 绝对门槛相对真实输入幅值解释（enc_raw 参考幅值 ±2477，2.05 ≈ 0.1%）。
 # ---- L1 主验收轨门槛：相对判据（2026-09-20 判据形式变更，中等档） ----------
 # 判据：(max|Δ| ≤ rel × 参考幅值, min Pearson)，另加灾难护栏 REAL_CATASTROPHIC_REL。
 # 参考幅值 = 对照（fp16）侧输出的 abs().max()，运行时动态取。
@@ -287,26 +223,13 @@ def load_embed_tokens(gguf_path: str) -> torch.Tensor:
 
 
 def embed_tokens_block_check(q_gguf: str, fp16_gguf: str) -> None:
-    """块级专项（唯一新增张量）：反量化 vs fp16 输入的逐行对照。
-
-    Q8_0 理论上界 amax/254（阶段⑤'）；Q4_K 理论上界 ~amax/30（per-256
-    6-bit scale + per-16 子块 6-bit min，阶段⑩）；近零幅值行（amin 量级
-    ~1e-7，fp16 亚常规区）逐行 cos 可能失真，按行幅值分层统计。
-    门槛按量化类型分档。Q4_K 的逐行 cos 整体下移是 4-bit 步长的固有结果
-    （max|Δ|/amax 实测 3.4e-2 = 理论 1/30；行能量相对误差 = sqrt(2(1-cos))，
-    cos 0.9948 ↔ ~10%），cos 门槛按实测水平校准、只作结构健全性检查
-    （排除整行损坏/近正交的格式错误）；操作面验收以主验收轨 REAL_GATES 为准。
-    """
+    """逐行对比词嵌入与 FP16 基准，单独统计余弦相似度易失真的近零行。"""
     reader = GGUFReader(q_gguf)
     t = next(t for t in reader.tensors if t.name == "base_lm.embed_tokens.weight")
     q_type = t.tensor_type.name
-    gates = {
-        "Q8_0": (2.0e-2, 0.9999),   # 阶段⑤'（max|Δ|, 主幅值行 cos min）
-        "Q4_K": (2.0e-2, 0.994),    # 阶段⑩（max|Δ| 实测 8.46e-3 = 42% 门槛）
-    }
-    if q_type not in gates:
+    if q_type != "Q8_0":
         raise AssertionError(f"embed_tokens 出现未预期量化类型 {q_type}（策略漂移？）")
-    d_gate, cos_gate = gates[q_type]
+    d_gate, cos_gate = 2.0e-2, 0.9999
 
     q = load_embed_tokens(q_gguf)
     ref = load_embed_tokens(fp16_gguf)
@@ -346,6 +269,29 @@ def grid_flips(mine: torch.Tensor, ref: torch.Tensor) -> tuple[int, int]:
     """FSQ 后张量的格点翻转计数：|Δ| > 半格（1/18）视为翻转了一格。"""
     d = (mine - ref).abs()
     return int((d > FSQ_HALF).sum()), d.numel()
+
+
+def exact_flips(mine: torch.Tensor, ref: torch.Tensor) -> tuple[int, int]:
+    """离散潜变量（仍在 FSQ 格点上）的翻转计数：逐元素精确不等，不设阈值。"""
+    return int((mine != ref).sum()), ref.numel()
+
+
+def rel_error(d: float, amp: float) -> float:
+    """相对误差 = max|Δ| / max(参考幅值, 1e-30)（零幅值参考不除零，d>0 时 rel 巨大即判超差）。"""
+    return d / max(amp, 1e-30)
+
+
+def gate_verdict(d: float, amp: float, rel_gate: float, p: float | None = None,
+                 p_gate: float | None = None) -> tuple[float, bool]:
+    """单项门槛判定 → (rel, ok)：相对误差 ≤ rel_gate 且 max|Δ| ≤ 10% 参考幅值（灾难护栏）；
+    给出 Pearson 下限时还须 p ≥ p_gate（KV 用独立判据，不传 p/p_gate）。边界均为闭区间。"""
+    if not math.isfinite(d) or not math.isfinite(amp) or (p is not None and not math.isfinite(p)):
+        return math.inf, False
+    rel = rel_error(d, amp)
+    ok = rel <= rel_gate and d <= REAL_CATASTROPHIC_REL * amp
+    if p_gate is not None:
+        ok = ok and p is not None and p >= p_gate
+    return rel, ok
 
 
 def real_input_track(
@@ -401,9 +347,8 @@ def real_input_track(
         a, b = getattr(r_q, name), getattr(r_f, name)
         d = float((a - b).abs().max())
         amp = float(b.abs().max())
-        rel = d / max(amp, 1e-30)
         p = pearson(a, b)
-        ok = rel <= gate[0] and p >= gate[1] and d <= REAL_CATASTROPHIC_REL * amp
+        rel, ok = gate_verdict(d, amp, gate[0], p, gate[1])
         flag = "OK" if ok else "FAIL"
         print(f"[PRE-Q]   {name:<18s}{d:10.3e} {amp:10.3e} {rel:9.2e} {p:9.5f}  "
               f"({gate[0]:.2e},{gate[1]:.4f}) {flag}")
@@ -417,9 +362,8 @@ def real_input_track(
     for name, a, b in kv_pairs:
         d = float((a - b).abs().max())
         amp = float(b.abs().max())
-        rel = d / max(amp, 1e-30)
         gate = REAL_KV_GATES[name]
-        ok = rel <= gate and d <= REAL_CATASTROPHIC_REL * amp
+        rel, ok = gate_verdict(d, amp, gate)
         print(f"[PRE-Q]   {name:<18s}{d:10.3e} {amp:10.3e} {rel:9.2e} {'—':>9s}  ({gate:.2e},—) "
               f"{'OK' if ok else 'FAIL'}")
         if not ok:
@@ -436,8 +380,9 @@ def real_input_track(
         o_q = mine.base.forward_step(curr_embed, torch.tensor([pos_q]))
         o_f = ref_model.base.forward_step(curr_embed, torch.tensor([pos_f]))
     last_q, last_f, step_q, step_f = cells
-    print(f"[PRE-Q]   FSQ 潜变量格点翻转: 末位 {int((last_q != last_f).sum())}/{last_f.numel()} "
-          f"首步 {int((step_q != step_f).sum())}/{step_f.numel()}")
+    last_flips, last_total = exact_flips(last_q, last_f)
+    step_flips, step_total = exact_flips(step_q, step_f)
+    print(f"[PRE-Q]   FSQ 潜变量格点翻转: 末位 {last_flips}/{last_total} 首步 {step_flips}/{step_total}")
     r_q2 = mine.residual.forward_step(
         o_q["fsq_hidden"], curr_embed, torch.tensor([mine.residual.residual_lm.kv_cache.step()])
     )
@@ -456,9 +401,8 @@ def real_input_track(
         d = float((a - b).abs().max())
         p = pearson(a, b)
         amp = float(b.abs().max())
-        rel = d / max(amp, 1e-30)
         gate = REAL_SEAM_GATES[name]
-        ok = rel <= gate[0] and p >= gate[1] and d <= REAL_CATASTROPHIC_REL * amp
+        rel, ok = gate_verdict(d, amp, gate[0], p, gate[1])
         flag = "OK" if ok else "FAIL"
         print(f"[PRE-Q]   {name:<18s}{d:10.3e} {amp:10.3e} "
               f"{rel:9.2e} {p:9.5f}  ({gate[0]:.2e},{gate[1]:.4f}) {flag}")
@@ -685,36 +629,18 @@ def main() -> None:
     print(f"[PRE-Q] Prefill 子树 {len(sd)} 张量: {dict(sorted(subtree_stats.items()))}")
     assert len(sd) == NUM_EXPECTED, f"预期 {NUM_EXPECTED} 个 Prefill 子树张量，实得 {len(sd)}"
 
-    quantized = any(k in subtree_stats for k in ("Q4_0", "Q8_0") + Q4K_MLP_K_TYPES)
+    quantized = any(k in subtree_stats for k in ("Q4_0", "Q8_0"))
     if quantized:
-        # 核对类型直方图，区分当前 Q8_0 词嵌入与历史 K 量化实验。
         groups = checked_f16_groups(reader)
-        expect_full, expect_subtree = expected_histograms(full_stats, distill_extra, groups)
+        expect_full, expect_subtree = expected_histograms(distill_extra, groups)
         assert full_stats == expect_full, (
             f"全文件类型直方图 {full_stats} ≠ 预期 {expect_full}"
         )
         assert subtree_stats == expect_subtree, (
             f"子树类型直方图 {subtree_stats} ≠ 预期 {expect_subtree}"
         )
-        k_type = mlp_k_type_in(full_stats)
-        if k_type is not None:
-            # 结构断言：K 类型只允许出现在 LM stack MLP 权重上（比计数更强，
-            # 防止 attn/embed/fsq 被误降 K 量化、MLP 被误留 Q8_0 的组合错位）
-            bad = [
-                t.name
-                for t in reader.tensors
-                if t.tensor_type.name == k_type and not Q4K_MLP_NAME_PATTERN.match(t.name)
-            ]
-            assert not bad, f"{k_type} 出现在非 MLP 张量: {bad[:5]}"
-            embed_expect = "Q8_0"
-        elif full_stats.get("Q4_K") == 1:
-            # 阶段⑩ --embed-q4-k 实验产物（未过主验收轨，仅实验口径识别）
-            embed_expect = "Q4_K"
-        else:
-            # 在役策略：embed_tokens Q8_0（阶段⑩ 实测 Q4_K 未过，回退留档）
-            embed_expect = "Q8_0"
         for name, expect in (
-            ("base_lm.embed_tokens.weight", embed_expect),
+            ("base_lm.embed_tokens.weight", "Q8_0"),
             ("fsq_layer.in_proj.weight", "F16" if "fsq" in groups else "Q8_0"),
             ("base_lm.layers.0.self_attn.v_proj.weight", "F16" if "base-0" in groups else "Q8_0"),
         ):
@@ -751,11 +677,10 @@ def main() -> None:
     mock_stress_track(mine, device, args.extend)
 
     print(
-        "\n[PRE-Q] 验收口径（2026-09-18 项目决策 + 阶段⑩）：主验收轨 = 真实录制输入 q4_0 vs fp16"
+        "\n[PRE-Q] 验收口径：主验收轨 = 真实录制输入 q4_0 vs fp16"
         "（门槛见 REAL_GATES/REAL_KV_GATES/REAL_SEAM_GATES，硬断言）；"
         "压力测试轨 = mock randn 分布外输入（信息级，结构断言必须通过）；"
-        "embed_tokens 块级门槛按类型分档（Q8_0：max|Δ| ≤ 2e-2 且 cos ≥ 0.9999；"
-        "Q4_K：max|Δ| ≤ 2e-2 且主幅值行 cos ≥ 0.994）"
+        "embed_tokens Q8_0 块级门槛为 max|Δ| ≤ 2e-2 且主幅值行 cos ≥ 0.9999"
     )
 
 

@@ -9,7 +9,7 @@ line='[LocDiT] QC 影子派生（request=cpu_q8 scope=mlp）：成功=21 跳过=
   source scripts/qc_env.sh
   [[ $DIT_QC == cpu_q4 ]]
   check_dit_shadow <<< "$line"
-  for bad in '[LocDiT] 仅重排 Q8 MLP（候选=21）' "${line/LocDiT/BaseLM}" "${line/q8_copy=21/q8_copy=210}" "${line/f16_to_q8=0/f16_to_q8=1}"; do
+  for bad in "${line/q8_copy=21/q8_copy=9}" '[LocDiT] 仅重排 Q8 MLP（候选=21）' "${line/LocDiT/BaseLM}" "${line/q8_copy=21/q8_copy=210}" "${line/f16_to_q8=0/f16_to_q8=1}"; do
     if check_dit_shadow <<< "$bad"; then exit 1; fi
   done
 )
@@ -23,11 +23,6 @@ line='[LocDiT] QC 影子派生（request=cpu_q8 scope=mlp）：成功=21 跳过=
   MODEL=${MODEL/-distill/}
   source scripts/qc_env.sh
   [[ $DIT_QC == off ]]
-)
-(
-  MODEL=${MODEL/1.5/1}
-  source scripts/qc_env.sh
-  check_dit_shadow <<< "${line/q8_copy=21/q8_copy=9}"
 )
 (
   QC_ENV='VOXCPM_DIT_QC=off VOXCPM_LM_QC=cpu_q8'
@@ -60,3 +55,33 @@ export -f adb
 MOCK_LOG="$line" bash scripts/guard_device_l4.sh
 if MOCK_LOG='' bash scripts/guard_device_l4.sh; then exit 1; fi
 MOCK_LOG='' DIT_QC=off bash scripts/guard_device_l4.sh
+
+# 有主机产物时，用无模型标识的别名核查 GGUF 元数据优先级。
+if [[ -f ../models/$MODEL ]]; then
+  (
+    tmp=$(mktemp -d ../models/qc-test.XXXXXX)
+    trap 'rm -f "$tmp/alias.gguf"; rmdir "$tmp"' EXIT
+    ln -s "../$MODEL" "$tmp/alias.gguf"
+    MODEL=${tmp##*/}/alias.gguf
+    source scripts/qc_env.sh
+    [[ $DIT_QC == cpu_q4 && $DIT_Q8_COPY_EXPECT == 21 ]]
+  )
+fi
+qat=voxcpm1.5-0.5b-distill-qat-P-smoke-fsq_lm10-f16-q4_0.gguf
+if [[ -f ../models/$qat ]]; then
+  (
+    MODEL=$qat
+    source scripts/qc_env.sh
+    [[ $QC_ENV == *DIT_QC=off*PREFILL_QC=off*LM_QC=off* ]]
+  )
+  (
+    MODEL=$qat DIT_QC=cpu_q4
+    source scripts/qc_env.sh
+    [[ $QC_ENV == *DIT_QC=cpu_q4*PREFILL_QC=off*LM_QC=off* ]]
+    check_dit_shadow <<< "$line"
+  )
+  if (MODEL=$qat DIT_QC=cpu_q4 DIT_QC_SCOPE=all; source scripts/qc_env.sh); then exit 1; fi
+  if (MODEL=$qat LM_QC=cpu_q4; source scripts/qc_env.sh); then exit 1; fi
+  if (MODEL=$qat PREFILL_QC=cpu_q8; source scripts/qc_env.sh); then exit 1; fi
+fi
+if (MODEL=unknown-no-local-copy.gguf; source scripts/qc_env.sh); then exit 1; fi

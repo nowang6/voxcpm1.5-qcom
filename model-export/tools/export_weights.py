@@ -1,9 +1,11 @@
-"""从官方 checkpoint 导出统一权重（AudioVAE Decoder + UnifiedCFM/DiT + Base LM + Residual LM
+"""默认导出 CFG 蒸馏版统一权重，使用 --official 导出官方版。
+
+从官方 checkpoint 导出统一权重（AudioVAE Decoder + UnifiedCFM/DiT + Base LM + Residual LM
 + Feature Encoder + Prompt Prefill 一个整体）：
 
 /data/models/VoxCPM1.5/audiovae.pth      decoder.*                → audio_vae.decoder.*
 /data/models/VoxCPM1.5/model.safetensors feat_decoder.estimator.* → dit.*
-                                         base_lm.*（含 embed_tokens，阶段⑤'）→ base_lm.*
+                                         base_lm.*（含 embed_tokens）→ base_lm.*
                                          fsq_layer.*              → fsq_layer.*
                                          stop_proj.*/stop_head.*  → 原样
                                          residual_lm.*            → 原样
@@ -12,17 +14,17 @@
                                          enc_to_lm_proj.*         → 原样
     → assets/weights/unified.safetensors（617 张量，fp32）
 
-CFG 蒸馏（--dit-weights）：dit.* 改由蒸馏 safetensors（estimator 裸键名，
+CFG 蒸馏（默认）：dit.* 改由蒸馏 safetensors（estimator 裸键名，
 91 张量 = 87 同名覆盖 + cfg_mlp 4 键）整体提供，其余 8 组仍取官方 checkpoint
 （LM 栈/VAE 冻结未变）→ assets/weights-distill/unified.safetensors（621 张量，fp32）。
 
 fp32 不降精度（DiT 侧 bf16→fp32 无损上转）；VAE weight_norm 旧式
 weight_g/weight_v 键名原样保留（load_state_dict 直接兼容，GGUF 导出时才合并）。
-VAE encoder 不在统一导出范围（阶段⑥再议）；base_lm.embed_tokens（[73448,1024]，
-Prefill 文本嵌入）随阶段⑤' 纳入；residual_lm 为 lm_config 深拷贝仅改 8 层
+VAE encoder 不在统一导出范围；base_lm.embed_tokens（[73448,1024]，
+Prefill 文本嵌入）随统一权重导出；residual_lm 为 lm_config 深拷贝仅改 8 层
 （无 embed_tokens 键，原样保留）。
 
-用法: python -m tools.export_weights [--dit-weights PATH] [--output PATH]
+用法: python -m tools.export_weights [--official | --dit-weights [PATH]] [--output PATH]
 """
 
 from __future__ import annotations
@@ -50,7 +52,7 @@ FSQ_SRC_PREFIX, FSQ_DST_PREFIX = "fsq_layer.", "fsq_layer."
 STOP_PREFIXES = ("stop_proj.", "stop_head.")  # 原样保留前缀
 RESIDUAL_SRC_PREFIX, RESIDUAL_DST_PREFIX = "residual_lm.", "residual_lm."
 DIT_PROJ_PREFIXES = ("lm_to_dit_proj.", "res_to_dit_proj.")  # 原样保留前缀
-FEAT_PREFIXES = ("feat_encoder.", "enc_to_lm_proj.")  # 原样保留前缀（阶段⑤）
+FEAT_PREFIXES = ("feat_encoder.", "enc_to_lm_proj.")  # 原样保留前缀
 
 EXPECTED_TOTAL = 617  # 150(audio_vae.decoder) + 87(dit) + 225(base_lm 218 含 embed_tokens + fsq 4 + stop 3)
                       # + 77(residual_lm 73 + lm_to_dit_proj 2 + res_to_dit_proj 2)
@@ -82,7 +84,7 @@ def collect_dit_distill(path) -> dict[str, torch.Tensor]:
     return sd
 
 
-def export(dit_weights=None, output=None) -> None:
+def export(dit_weights=DISTILL_DIT_SAFETENSORS, output=None) -> None:
     out_path = output or (UNIFIED_DISTILL_WEIGHTS_PATH if dit_weights else UNIFIED_WEIGHTS_PATH)
     out_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -108,7 +110,7 @@ def export(dit_weights=None, output=None) -> None:
         expected_total = EXPECTED_TOTAL
 
     base_lm_sd = collect(lm_sd, LM_SRC_PREFIX, LM_DST_PREFIX)
-    # embed_tokens（阶段⑤' Prefill 文本嵌入）随统一管线导出；绊线保留
+    # embed_tokens（Prefill 文本嵌入）随统一管线导出；绊线保留
     embed_keys = [k for k in base_lm_sd if k.startswith("base_lm.embed_tokens.")]
     assert len(embed_keys) == 1, f"预期 1 个 embed_tokens 键，实际 {embed_keys}"
     assert base_lm_sd[embed_keys[0]].shape == (73448, 1024)
@@ -157,17 +159,20 @@ def export(dit_weights=None, output=None) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument(
-        "--dit-weights", nargs="?", const=str(DISTILL_DIT_SAFETENSORS), default=None,
-        help=f"CFG 蒸馏 DiT safetensors（estimator 裸键名，91 张量），"
-             f"不带值时默认 {DISTILL_DIT_SAFETENSORS}；给定后输出切换到 weights-distill 目录",
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--official", dest="dit_weights", action="store_const", const=None,
+        help="使用官方 DiT，默认输出到 weights 目录",
     )
-    parser.add_argument("--output", default=None, help="输出 safetensors 路径（默认按模式选择）")
+    mode.add_argument(
+        "--dit-weights", type=Path, nargs="?", const=DISTILL_DIT_SAFETENSORS,
+        help=f"CFG 蒸馏 DiT 检查点（默认 {DISTILL_DIT_SAFETENSORS}），默认输出到 weights-distill 目录",
+    )
+    parser.set_defaults(dit_weights=DISTILL_DIT_SAFETENSORS)
+    parser.add_argument("--output", type=Path, help="输出 safetensors 路径（默认按模式选择）")
     args = parser.parse_args()
-    export(
-        dit_weights=Path(args.dit_weights) if args.dit_weights else None,
-        output=Path(args.output) if args.output else None,
-    )
+    export(dit_weights=args.dit_weights, output=args.output)
+
 
 
 if __name__ == "__main__":

@@ -156,7 +156,7 @@ def test_prefill_exceeds_capacity():
 
 def test_prefill_from_weights_smoke():
     if not (WEIGHTS_DIR / "unified.safetensors").exists():
-        pytest.skip("权重未导出，先运行 `python -m tools.export_weights`")
+        pytest.skip("权重未导出，先运行 `python -m tools.export_weights --official`")
 
     prefill = PromptPrefill.from_weights(WEIGHTS_DIR)
     prefill.setup_caches(batch_size=1)
@@ -169,13 +169,71 @@ def test_prefill_from_weights_smoke():
     assert torch.isfinite(r.residual_hidden).all()
 
 
+# ------------------------------- 整段 prefill vs 前缀 prefill + 单步续写（TESTING_GUIDE §6）
+
+PREFILL_KEYS = ("text_token", "text_mask", "feat", "feat_mask")
+
+
+def test_prefill_full_sequence_equals_prefix_plus_step():
+    """路径 A：含末尾音频 patch 的完整序列 prefill；
+    路径 B：去掉该 patch 的前缀 prefill，再用同一 patch 的编码续写两套 LM。末位 hidden、FSQ、mu 与位置须一致。"""
+    prefill = _make_prefill()
+    full, prefix = _mock_inputs(6, 3, seed=11), _mock_inputs(6, 2, seed=11)
+    assert full["t_prefill"] == 10 and prefix["t_prefill"] == 9
+    for key in PREFILL_KEYS:  # 同种子顺序填充：前缀输入与完整输入的前 9 位逐位相同
+        assert torch.equal(prefix[key], full[key][:, :9]), key
+
+    r_full = prefill.forward(**{k: full[k] for k in PREFILL_KEYS})
+    r_prefix = prefill.forward(**{k: prefix[k] for k in PREFILL_KEYS})  # 同一模型，forward 重灌两套 KV
+    for name in ("combined_embed", "enc_outputs_raw", "enc_outputs", "residual_outputs"):
+        # 序列长度变化会改变 GEMM 分块，允许 FP32 舍入误差。
+        torch.testing.assert_close(getattr(r_full, name)[:, :9], getattr(r_prefix, name), rtol=1e-5, atol=1e-6)
+    assert r_prefix.audio_length == 2 and int(prefix["feat_mask"].sum()) == 2, "前缀仍有音频"
+    assert int(prefix["feat_mask"][0, -1]) == 1, "前缀末位仍为音频位"
+    assert torch.equal(r_prefix.lm_hidden, r_prefix.enc_outputs[:, -1])
+    assert torch.equal(prefix["feat_mask"] + prefix["text_mask"], torch.ones(1, 9, dtype=torch.int32))
+
+    pos_base = prefill.base.base_lm.kv_cache.step()
+    pos_res = prefill.residual.residual_lm.kv_cache.step()
+    assert pos_base == pos_res == r_prefix.t_prefill == 9
+    curr_embed = r_full.feat_embed[:, -1]  # 第 9 位音频 patch 的编码，与整段 prefill 所用完全相同
+    out_base = prefill.base.forward_step(curr_embed, torch.tensor([pos_base]))
+    out_res = prefill.residual.forward_step(out_base["fsq_hidden"], curr_embed, torch.tensor([pos_res]))
+
+    torch.testing.assert_close(out_base["raw_hidden"], r_full.enc_outputs_raw[:, -1], rtol=1e-5, atol=1e-6)
+    torch.testing.assert_close(out_base["fsq_hidden"], r_full.lm_hidden, rtol=0, atol=1e-6)
+    torch.testing.assert_close(out_res["residual_hidden"], r_full.residual_hidden, rtol=0, atol=1e-6)
+    lm_proj, res_proj = prefill.residual.lm_to_dit_proj, prefill.residual.res_to_dit_proj
+    mu_full = lm_proj(r_full.lm_hidden) + res_proj(r_full.residual_hidden)
+    torch.testing.assert_close(out_res["mu"], mu_full, rtol=0, atol=1e-6)
+    assert prefill.base.base_lm.kv_cache.current_length == r_full.t_prefill == 10
+    assert prefill.residual.residual_lm.kv_cache.current_length == 10
+    # 掩码与音频位置一致：A 的音频位 [7,10)，B 的音频位 [7,9)，续写的恰是第 9 位
+    assert full["feat_mask"][0].tolist() == [0] * 7 + [1] * 3
+    assert prefix["feat_mask"][0].tolist() == [0] * 7 + [1, 1]
+    # AR 循环实际用 T=1 的 forward_step 取 embedding：与整段 T=10 批编码只差 GEMM 分块末位
+    #（口径同 test_feat_encoder.py::test_special_token_shared_across_patches）
+    step_embed = prefill.feat.forward_step(full["feat"][:, -1])
+    torch.testing.assert_close(step_embed, curr_embed, rtol=1e-5, atol=1e-6)
+
+
 @pytest.mark.parametrize("shape", [(44, 2, 64), (1, 4, 64), (0, 4, 64), (4, 64), (22, 4, 63)])
-def test_tts_rejects_incompatible_prompt(shape):
-    from tools.tts import validate_prompt
+def test_streaming_rejects_incompatible_prompt(shape):
+    from tools.common import validate_prompt
+
+    with pytest.raises(ValueError, match="prompt_feat"):
+        validate_prompt(torch.zeros(shape))
+
+
+def test_streaming_prompt_validation():
+    from tools.common import validate_prompt
 
     manifest = {"patch_size": P, "patch_len_samples": 7056, "sample_rate": 44100}
-    validate_prompt(torch.zeros(2, P, 64), manifest, DitConfig())
-    with pytest.raises(ValueError, match="prompt_feat"):
-        validate_prompt(torch.zeros(shape), manifest, DitConfig())
-    with pytest.raises(ValueError, match="manifest"):
-        validate_prompt(torch.zeros(2, P, 64), dict(manifest, patch_size=2), DitConfig())
+    feat = torch.zeros(2, P, 64)
+    validate_prompt(feat, manifest)
+    for key in manifest:
+        with pytest.raises(ValueError, match="manifest"):
+            validate_prompt(feat, {**manifest, key: 2})
+    feat[0, 0, 0] = torch.nan
+    with pytest.raises(ValueError, match="非有限值"):
+        validate_prompt(feat)

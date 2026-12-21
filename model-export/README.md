@@ -1,109 +1,177 @@
-# model-export —— VoxCPM1.5 统一模型导出
+# VoxCPM1.5 模型导出
 
-> 代码已按 VoxCPM1.5 迁移（2026-12-20）：六腿对拍 `1e-6` 通过，`assets/mock/` 已重录（T=141，128 帧）。模型布局与张量数见[产物契约](../docs/architecture.md#2-产物契约)。
+`model-export` 将 VoxCPM1.5 权重导出为 FP16 GGUF，另行导出分词器，并为量化和推理录制对拍数据。部署目标是 **CFG 蒸馏版**（`k12_single_v1`）。官方版用于验证实现，也可单独导出。
 
-## 目录结构
+2026-12-20 的官方版六项对拍均通过 `1e-6` 门槛。默认蒸馏版量化产物通过 L0，未通过 L1 和主机 L2，详见[量化验收快照](../quantization/README.md#验收快照)。
 
-```text
-├── vae/                  # AudioVAE（CausalEncoder/CausalDecoder；只有 decoder 进入导出）
-├── dit/                  # UnifiedCFM 单步估计器 VoxCPMLocDiT（不含 ODE 循环/CFG 胶水）
-├── lm/                   # BaseLMStep / ResidualLMStep / PromptPrefill / FSQ / KV cache
-├── feat/                 # FeatureEncoderStep（VoxCPMLocEnc + enc_to_lm_proj）
-├── tools/
-│   ├── export_weights.py # 官方 checkpoint → assets/weights/unified.safetensors（617 张量 fp32）
-│   ├── export_gguf.py    # 统一 GGUF 导出（unified.safetensors → 单 GGUF，读回逐字节自检）
-│   ├── export_tokenizer_gguf.py # tokenizer.json → models/voxcpm-tokenizer.gguf（零张量纯元数据，--verify 分词 parity 自证）
-│   ├── verify.py         # 本仓实现 vs 原仓六腿对拍（同权重同输入 fp32，bit 级，阈值 1e-6）
-│   ├── record_mock.py    # 原仓真实推理录制 → assets/mock/（QA 主验收轨的真实输入）
-│   ├── replay_mock.py    # mock 录制回放（VAE/DiT 链路健全性检查）
-│   ├── extract_prompt_feat.py # 参考音频 → prompt_feat [T_a,4,64] npz（端侧 --prompt-feat）
-│   └── common.py         # 共享路径常量与原仓模块按文件路径加载器（绕过 voxcpm 重依赖链）
-└── tests/                # 结构回归：各模块形状/确定性 + 统一权重加载 + 因果性
-```
+本工程只维护 VoxCPM1.5。语音合成统一使用[推理工程的 tts-bin](../inference/README.md)，原 Python 合成入口已移除。保留的 `main.py` 由录制工具调用，用于生成原仓对拍数据。
 
-## 导出范围（官方版 579 个 GGUF 张量）
+## 导出回归记录
 
-原仓为 `~/code/voxcpm1.5-0.5b`（可用 `VOXCPM_REPO` 修改），权重在 `/data/models/VoxCPM1.5`：主权重 `model.safetensors`，AudioVAE 为 `audiovae.pth`。FP32 统一权重共 617 个张量，GGUF 579 个，均导出 FP16。
-[离线量化](../quantization/README.md)生成混合精度文件，[影子权重](../docs/shadow-weights.md)由设备运行时派生，不计入导出张量数。
+2026-12-21 在临时目录补齐官方和蒸馏 GGUF 后，174 项测试全部通过。官方六项对拍、学生单步和十步轨迹的最大绝对误差均为 0。重构前后两版 FP16 GGUF 分别逐字节一致。该结果只覆盖导出侧，量化验收见[验收快照](../quantization/README.md#验收快照)。
 
-| 前缀 | 张量数 | 来源（官方 checkpoint） | 说明 |
-|---|---|---|---|
-| `audio_vae.decoder.*` | 112 | `audiovae.pth` 的 `decoder.*` | weight_norm 旧式 hook 的 `weight_g/weight_v` 经 `compute_weight` 合并为 `weight`（38 对）；Snake `alpha` 形状 `[1,C,1]→[C,1]`；**encoder 不导出** |
-| `dit.*` | 87 | `model.safetensors` 的 `feat_decoder.estimator.*` | 8 层 UnifiedCFM 单步网络（不含 ODE 循环/CFG 胶水）；LongRoPE cos/sin 为非持久 buffer 不导出，端侧按元数据重算 |
-| `base_lm.*` `fsq_layer.*` `stop_proj.*` `stop_head.*` | 225 | `model.safetensors` 同名前缀 | 24 层 MiniCPM（hidden 1024、16 q 头 / 2 KV 头、LongRoPE short_factor）+ FSQ（`round(tanh(x)·9)/9`）+ stop 头，含 `embed_tokens [73448,1024]` |
-| `residual_lm.*` `lm_to_dit_proj.*` `res_to_dit_proj.*` | 77 | 同上 | 8 层 Residual LM（无 embed_tokens）+ mu 拼接投影（带 bias） |
-| `feat_encoder.*` `enc_to_lm_proj.*` | 78 | 同上 | 8 层 Feature Encoder（含 4D `special_token [1,1,1,1024]`，GGML 支持 4D 张量） |
+| 录制批次 | DiT 帧数 | 用途 |
+|---|---:|---|
+| 2026-12-20 实验 | 128 | 保留当时的量化、推理及 QAT 实验记录 |
+| 2026-12-21 早期录制 | 143 | 用于 QAT 的 `frame13-v2` 历史分析，帧号仅适用于该批次 |
+| 2026-12-21 工作区验收数据 | 142 | 显式传入种子 20260920，前缀长度 141，LM 单步 141 步。蒸馏参考覆盖全部 142 帧，求解器最大绝对误差为 0 |
 
-四组配置（`AudioVAEConfig` / `DitConfig` / `LmConfig` / `EncConfig`）展平写入 GGUF KV
-元数据（`voxcpm_*_config_*`，含 rope factor、hop_length、head_dim 等派生量），导出后
-读回逐字节自检（防静默丢张量/数据损坏）。
+## 环境与输入
 
-VoxCPM1.5 CFG 蒸馏版把 `dit.*` 换成学生权重并增加 4 个 `dit.cfg_mlp.*`：FP32 621 个、GGUF 583 个张量，元数据 `voxcpm_dit_config_use_distill=1`。学生权重默认取 `/data/models/voxcpm1.5-0.5b-distill/k12_single_v1/final/model.safetensors`（`tools/common.py:DISTILL_DIT_SAFETENSORS`）。默认检查点在导出和对拍前校验 SHA256，失配即停止。显式指定其他实验路径仍做结构校验。VoxCPM-0.5B 的导出范围为官方 468 个、蒸馏 472 个 GGUF 张量，仅作历史对照。
-
-## 用法
+在仓库根目录进入子工程，后续命令均在同一环境执行。对拍时 torch 和 transformers 版本须与原仓一致。
 
 ```bash
-source .venv/bin/activate   # 首次先 uv sync（torch、transformers 版本与原仓 uv.lock 一致）
+cd model-export
+uv sync  # 首次安装依赖
+source .venv/bin/activate
+```
 
-# 1. 官方 checkpoint → 统一权重 assets/weights/unified.safetensors（617 张量 fp32，
-#    encoder 权重混入绊线 + 总数绊线）
-python -m tools.export_weights
+| 输入 | 默认位置 |
+|---|---|
+| 原仓源码 | `~/code/voxcpm1.5-0.5b`，可用 `VOXCPM_REPO` 指定 |
+| 官方权重与分词器 | `/data/models/VoxCPM1.5/` 下的 `model.safetensors`、`audiovae.pth` 和 `tokenizer.json` |
+| 蒸馏版学生 DiT | `/data/models/voxcpm1.5-0.5b-distill/k12_single_v1/final/model.safetensors` |
 
-# 2. 原仓真实推理录制 → assets/mock/（prefill.npz / lm_init.npz / lm_steps.npz /
-#    reference.wav / manifest.json / captures/；QA 主验收轨的真实输入，步骤 4 的
-#    --verify 和 tools.verify 依赖 prefill.npz）。更换模型后必须重录。
-#    直接用本仓 .venv 执行，工作目录为本目录；脚本内部把原仓 VoxCPM 源码插到
-#    sys.path 首位，import voxcpm 始终取原仓实现
+默认路径见 [tools/common.py](tools/common.py)。导出和对拍前会校验默认学生检查点的 SHA256，失配即停止。其他检查点见[实验检查点](#实验检查点)。
+
+## 导出流程
+
+### 1. 准备官方权重和对拍数据
+
+[权重导出器](tools/export_weights.py)统一张量名称，排除 AudioVAE 编码器，检查张量总数并写入 `assets/weights/unified.safetensors`。
+
+```bash
+python -m tools.export_weights --official
+```
+
+已有同源的完整 `assets/mock/` 时直接复用。**以下命令会清理原有捕获文件并覆盖录制数据。** 仅在首次录制或更换官方模型时运行，若需复现实验请先保留原始整包。录制工具调用原仓推理，不降噪、不做文本规整。
+
+```bash
 python -m tools.record_mock
+```
 
-# 3. 可选的官方版导出（579 张量，仅用于单独实验，部署目标见 3′）
-#    fp16 转换检查有限性，写后读回逐字节校验，生成 *_info.json）
-# python -m tools.export_gguf
+[录制工具](tools/record_mock.py) 设置全局随机种子，[main.py](main.py) 同时向 `generate_streaming` 显式传入 `seed=20260920`。旧工具只设置全局种子，原仓在 `seed=None` 时会重新抽取生成种子，清单里的相同数字无法保证生成噪声一致。更换录制后，须用新捕获文件重新生成[蒸馏开环参考](#蒸馏-dit-开环参考)。
 
-# 3'. CFG 蒸馏版：学生 DiT（91 张量）替换 dit.* → assets/weights-distill/unified.safetensors
-#     （621 张量）→ 教师对拍 → models/voxcpm1.5-0.5b-distill-unified-fp16.gguf（583 张量）
-python -m tools.export_weights --dit-weights
-python -m tools.verify_distill
-python -m tools.export_gguf --weights-dir ../assets/weights-distill
+录制结果包括 `manifest.json`、`prefill.npz`、`lm_init.npz`、`lm_steps.npz`、`captures/` 和 `reference.wav`。量化主验收使用 `prefill.npz`，L2 和 L4 使用完整录制包。录制帧数 N 取自 [manifest.json](../assets/mock/manifest.json) 的 `num_frames`。前缀长度取 `prefill.t_prefill`，LM 单步数取 `lm_steps.npz` 中 `position` 的长度。
 
-# 4. tokenizer 词表 → models/voxcpm-tokenizer.gguf（零张量纯元数据 GGUF；
-#    --verify 与 assets/mock/prefill.npz 录制的 text_token 逐位对拍）
+### 2. 验证官方实现并导出分词器
+
+```bash
+python -m tools.verify
 python -m tools.export_tokenizer_gguf --verify
-
-# 5. 结构回归
 pytest tests/
 ```
 
-## 对拍验证（导出正确性）
+- [tools.verify](tools/verify.py) 在 CPU 上用相同的 FP32 权重和固定输入对照原仓，覆盖 AudioVAE 解码器、DiT、BaseLM 单步、ResidualLM 单步、FeatEncoder 和 Prompt Prefill，误差门槛为 `1e-6`。额外的真实 prefill 回放仅用于诊断。
+- [分词器导出器](tools/export_tokenizer_gguf.py)将分词 ID 与 `prefill.npz` 中的 `text_token` 逐位核对。
+- [结构测试](tests/)覆盖模块形状、确定性、统一权重加载和因果性。需要单独检查 DiT 与 VAE 链路时，可用 `python -m tools.replay_mock` 回放录制输入并与 `reference.wav` 比较。
 
-- `python -m tools.verify`：本仓各子模块实现 vs 原仓，同权重（官方 checkpoint 原始加载，
-bf16→fp32 无损）、同输入（固定 seed mock）、CPU fp32 复算，六腿（VAE decoder / DiT /
-Base LM 单步 / Residual LM 单步 / Feature Encoder / Prompt Prefill）按 `1e-6` 阈值验收。两侧的 torch 版本须一致。量化 L1 在同一份 Python 实现上比较权重精度。设备上的 C++ 实现、影子配置和计算内核另按[设备验收流程](../docs/quantization-qa.md#3-设备复验与测速)验证。
-- `python -m tools.record_mock`：字面执行原仓推理并录制 `assets/mock/`
-（`prefill.npz` 为量化主验收轨的真实输入，`lm_steps.npz` 提供 AR 开环输入，步数以录制文件为准）。
-  原仓不降噪、不做文本规整，录制链路须与之一致。
-- `python -m tools.replay_mock`：用录制的真实 mu/cond/x0 驱动本仓 DiT+VAE 回放，
-与 `reference.wav` 对比（链路健全性）。
+### 3. 导出模型 GGUF
 
-量化产物的质量保障（L0 块级 / L1 主验收轨 / 单步辅验）在 `../quantization/`，
-口径见 [`../docs/quantization-qa.md`](../docs/quantization-qa.md)。
+**蒸馏版（默认）**使用学生 DiT 替换官方估计器，写入 `assets/weights-distill/unified.safetensors`。导出 GGUF 前，先用训练仓参考实现核对估计器单步输出和 10 步轨迹，误差门槛为 `1e-6`。
 
-## 参考音色特征
+```bash
+python -m tools.export_weights
+python -m tools.verify_distill
+python -m tools.export_gguf --weights-dir ../assets/weights-distill
+```
 
-端侧没有 AudioVAE 编码器。`tools/extract_prompt_feat.py` 在主机上把参考音频按原仓方式重采样到 44.1 kHz、左填充到 patch 长度 7056 的整数倍，用 `audiovae.pth` 的编码器提取 `[T_a,4,64]` 特征。命令见[推理说明](../inference/README.md#生成参考音色特征)。VoxCPM-0.5B 的 NPZ 为 16 kHz、`[T_a,2,64]`，不可沿用。
+**官方版**直接读取第 1 步生成的统一权重。仅在需要官方版 GGUF 时执行。
+
+```bash
+python -m tools.export_gguf
+```
+
+[GGUF 导出器](tools/export_gguf.py)检查 FP16 数值有限性，写盘后逐字节读回校验，并生成 `*_info.json`。后续按[量化说明](../quantization/README.md)生成混合精度文件，按[设备验收流程](../docs/quantization-qa.md#3-设备复验与测速)验证推理配置。
+
+## 产物契约
+
+### 官方版与蒸馏版
+
+下表路径相对仓库根目录。量化前后 GGUF 张量总数保持不变，运行时派生的[影子权重](../docs/shadow-weights.md)单独计算。
+
+| 版本 | FP32 张量 | GGUF 张量 | FP16 输出 |
+|---|---:|---:|---|
+| 蒸馏版 | 621 | 583 | `models/voxcpm1.5-0.5b-distill-unified-fp16.gguf` |
+| 官方版 | 617 | 579 | `models/voxcpm1.5-0.5b-unified-fp16.gguf` |
+
+蒸馏版的默认量化文件为 `models/voxcpm1.5-0.5b-distill-unified-q4_0.gguf`，校验时使用同源 FP16 文件。以下分布为 2026-12-20 的导出与量化记录，官方版当时仅导出 FP32 权重，GGUF 数据为推算值。
+
+| 版本 | Q4_0 | Q8_0 | F16 | FP16 → 量化（MiB） |
+|---|---:|---:|---:|---:|
+| 蒸馏版（实测） | 16 | 313 | 254 | 1615.00 → 890.95 |
+| 官方版（推算） | 16 | 313 | 250 | 约 1611 → 约 887 |
+
+### 模型布局
+
+各模块通过 [weights.py](weights.py) 按前缀读取统一权重并严格校验参数。双 LM、DiT 和 FeatEncoder 共享 [MiniCPM 基础算子](minicpm/layers.py)，因果注意力与非因果注意力独立实现。
+
+本地 `AudioVAE` 仅提供解码。配置保留 `encoder_dim` 和 `encoder_rates`，用于维持 GGUF 元数据和采样步长。需要编码时使用下方的原仓音色提取工具。
+
+`general.architecture` 为 `voxcpm-unified`。四组配置按 `voxcpm_{audio_vae|dit|lm|enc}_config_<field>` 展平写入 GGUF，包含 `hop_length`、`head_dim` 和 RoPE 参数。LongRoPE 的 cos/sin 表由运行时重建。
+
+| 模块与 GGUF 前缀 | 张量数 | 来源与布局 |
+|---|---:|---|
+| [AudioVAE](vae/) · `audio_vae.decoder.*` | 112 | 仅导出 `audiovae.pth` 的 `decoder.*`。合并 38 对 weight_norm 参数 `weight_g` 和 `weight_v`，Snake `alpha` 从 `[1,C,1]` 变为 `[C,1]`。上采样倍率依次为 7、7、6、3、2 |
+| [DiT](dit/) · `dit.*` | 官方 87，蒸馏 91 | 官方权重来自 `model.safetensors` 的 `feat_decoder.estimator.*`。8 层非因果单步网络，输入为时间条件、mu、cond 和带噪特征，ODE 循环和 CFG 由推理端处理 |
+| [BaseLM](lm/) · `base_lm.*`、`fsq_layer.*`、`stop_proj.*`、`stop_head.*` | 225 | 24 层 MiniCPM，隐藏维度 1024，16 个查询头、2 个 KV 头，词嵌入为 `[73448,1024]`。FSQ 使用 `round(tanh(x) × 9) / 9` |
+| [ResidualLM](lm/) · `residual_lm.*`、`lm_to_dit_proj.*`、`res_to_dit_proj.*` | 77 | 8 层，无独立词嵌入。两个带偏置的投影将两路隐藏状态映射到 DiT 条件 mu |
+| [FeatEncoder](feat/) · `feat_encoder.*`、`enc_to_lm_proj.*` | 78 | 8 层非因果编码器，保留 `special_token [1,1,1,1024]`，取 CLS 位置输出 |
+
+双 LM 和 FeatEncoder 使用 `model.safetensors` 中的同名前缀。蒸馏版仅替换 `dit.*`，其中新增 4 个 `dit.cfg_mlp.*` 张量。[DiT 加载器](../inference/src/unified-cfm.cpp)要求蒸馏版的 `voxcpm_dit_config_use_distill` 为真且 4 个张量齐全，官方版为假且这 4 个张量全部缺省。
+
+### 分词器与音色
+
+- `models/voxcpm-tokenizer.gguf` 从同源的 `tokenizer.json` 导出，只含 `tokenizer.ggml.*` 元数据，张量数为 0。
+- 端侧没有 AudioVAE 编码器。主机上的 [extract_prompt_feat.py](tools/extract_prompt_feat.py) 用 soxr 将参考音频重采样到 44.1 kHz，不降噪，左填充到 7056 个采样点的整数倍，再用 `audiovae.pth` 的编码器[提取参考特征](../inference/README.md#生成参考音色特征)。
+- 部署时同步 `zero_shot_prompt_feat.npz` 和 `zero_shot_prompt.txt`。`prompt_feat` 形状为 `[T_a,4,64]`，每个 patch 含 4 个 latent 帧，流式解码预热至少需要两个 patch。批量提取工具在写出前校验形状、长度和有限性，运行 `python -m tools.extract_prompt_feat --self-check` 可与录制数据对拍。
 
 ## 蒸馏 DiT 开环参考
 
-在 `model-export/` 用当前蒸馏检查点和同源的 `assets/weights-distill/unified.safetensors` 生成或复核参考文件。常规复验用第二条 Python 命令，生成命令会替换已有参考文件。
+使用同一学生检查点、`assets/weights-distill/unified.safetensors` 和原始 `captures/`。已有参考时，量化后用 `--check` 复核参考及两个 GGUF 的 DiT 权重。
 
 ```bash
-source .venv/bin/activate
-python -m tools.record_distill_dit --gguf ../models/voxcpm1.5-0.5b-distill-unified-fp16.gguf
 python -m tools.record_distill_dit --check --gguf ../models/voxcpm1.5-0.5b-distill-unified-{fp16,q4_0}.gguf
 ```
 
-[dit_distill.npz](../assets/mock/dit_distill.npz) 按原始帧索引保存 FP32 的 `mu [N,1024]`、`cond`、`x0`、`latent_ref`（后三者均为 `[N,64,4]`，N 为 `manifest.json` 的 `num_frames`，当前录制为 128），另存求解网格 `t_span`、`cfg_value`、`sway_sampling_coef`、`distill_use_dt` 和 `checkpoint_sha256`。原始 `captures/` 保持不变。
+首次生成或更新参考时执行以下命令。**该命令会替换已有的 [dit_distill.npz](../assets/mock/dit_distill.npz)**，原始 `captures/` 保持不变。
 
-每帧单独输入官方录制的 mu、cond 和 x0。用训练仓蒸馏估计器和 [verify_distill 的参考求解器](tools/verify_distill.py) 计算 CPU FP32 输出，再用导出侧实现逐帧交叉验证，最大绝对误差须 ≤ 1e-6。固定 10 步、w=2、sway=1、dt 嵌入为零，使用 FP32 网格。可选的 `--gguf` 从检查点重算 F16 和相应的量化张量，检查待测模型是否同源。
+```bash
+python -m tools.record_distill_dit --gguf ../models/voxcpm1.5-0.5b-distill-unified-fp16.gguf
+```
 
-此文件仅用于[蒸馏 DiT 开环对拍](../docs/quantization-qa.md#41-蒸馏-dit-开环对拍)。L4 继续使用完整原始录制和 `--x0-dir ../assets/mock/captures`。
+[录制工具](tools/record_distill_dit.py)逐帧读取官方录制的 mu、cond 和 x0，用训练仓蒸馏估计器和[参考求解器](tools/verify_distill.py)计算 CPU FP32 输出，再与导出侧实现交叉验证。固定 10 步、`w=2`、`sway=1`、dt 嵌入为零，使用 FP32 网格，最大绝对误差须 ≤ `1e-6`。
+
+- **参考数据**按原始帧索引保存 FP32 的 `mu [N,1024]` 和形状均为 `[N,64,4]` 的 `cond`、`x0`、`latent_ref`。N 取自 `manifest.json` 的 `num_frames`。另存 `t_span`、`cfg_value`、`sway_sampling_coef`、`distill_use_dt` 和实际检查点的 `checkpoint_sha256`。
+- **布局与来源**通过可选参数 `--gguf` 校验。工具按 [dit-qat](../dit-qat/README.md) 的布局规则识别 `dit.*` 二维张量的类型（F/P/M/A/B/C），要求一维张量全为 F16，类型分布和逐张量类型均匹配，再从检查点重算相应精度的权重，逐字节比对。可用 `--layout F` 指定 FP16 布局，或用 `--layout P` 指定默认量化布局。
+
+该参考仅用于[蒸馏 DiT 开环对拍](../docs/quantization-qa.md#41-蒸馏-dit-开环对拍)。L4 继续使用完整原始录制和 `--x0-dir ../assets/mock/captures`。
+
+### 实验检查点
+
+[dit-qat](../dit-qat/README.md) 的学生检查点为含 91 个裸名键的 FP32 safetensors。显式指定其他检查点时执行结构校验，跳过默认检查点的 SHA256 比对。为每个实验使用独立目录和文件名，避免覆盖默认权重、GGUF 和开环参考。
+
+以下示例使用实验名 `P`，按实际运行目录修改 `EXP`。
+
+```bash
+EXP=P
+CKPT="../dit-qat/runs/$EXP/best/model.safetensors"
+A="../assets/qat/$EXP"
+MODEL="../models/voxcpm1.5-0.5b-distill-qat-$EXP"
+mkdir -p "$A"
+python -m tools.export_weights --dit-weights "$CKPT" --output "$A/unified.safetensors"
+python -m tools.verify_distill --dit-weights "$CKPT" --weights-dir "$A"
+python -m tools.export_gguf --weights-dir "$A" --model-name "VoxCPM1.5-0.5B-Distill-QAT-$EXP-fp16" \
+    --output "$MODEL-fp16.gguf"
+python -m tools.record_distill_dit --dit-weights "$CKPT" --weights-dir "$A" --out "$A/dit_distill.npz" \
+    --gguf "$MODEL-fp16.gguf" --layout F
+```
+
+按默认布局量化并保存为 `$MODEL-q4_0.gguf` 后，在同一终端复核。
+
+```bash
+python -m tools.record_distill_dit --dit-weights "$CKPT" --weights-dir "$A" --out "$A/dit_distill.npz" \
+    --check --gguf "$MODEL-q4_0.gguf" --layout P
+```
+
+GGUF 文件名须保留 `voxcpm1.5-…-distill-…` 前缀，推理脚本据此选择蒸馏版的影子配置。`assets/qat/` 不入库，关键数值记入相应的 README。

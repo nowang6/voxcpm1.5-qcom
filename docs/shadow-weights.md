@@ -4,7 +4,7 @@
 
 **判断实际精度要看模型、阶段和派生日志。** VoxCPM-0.5B 蒸馏模型的 LM 单步和 DiT 都传 `cpu_q4 + mlp`，只有 LM 单步会降到 Q4_0。
 VoxCPM1.5 蒸馏版按同一保护规则保留 44 个 F16 矩阵，仅重排第 1～7 层已有的 21 个 Q8_0 矩阵。QCS8550 已于 2026-12-20 核对 `q8_copy=21` 且转精度计数全零。
-**含保留 F16 分组的候选（`*-f16-q4_0`、`*-fp16`）须 `VOXCPM_DIT_QC`、`VOXCPM_PREFILL_QC`、`VOXCPM_LM_QC` 三开关全 `off`**：`VOXCPM_LM_QC` 未设时默认开启，LM 单步与 prefill 派生会把恢复的 F16 再量化，L4 和 RTF 随之失效；此时 DiT 无 Q8_0 可重排，关闭影子后无 DiT 派生日志。`guard_*.sh`、`bench_rtf.sh`、`run_cpu.sh` 按模型名自动选择。
+**FP16 和保留 F16 分组的候选默认三开关全关。** 必须显式设置 `VOXCPM_PREFILL_QC=off VOXCPM_LM_QC=off`，避免重新量化。DiT 全 F16 时必须设置 `VOXCPM_DIT_QC=off`。仅上游保留 F16、蒸馏 DiT 仍为 P 布局的候选（如 QAT `fsq_lm10`）可单独启用 `VOXCPM_DIT_QC=cpu_q4 VOXCPM_DIT_QC_SCOPE=mlp`，须核对 `q8_copy=21`、转精度计数全零并复验同配置 L4 和开环。
 VoxCPM1.5 官方 DiT 不走蒸馏版的精度保护，同样的参数会把全部 MLP 降为 Q4_0，官方版用 `VOXCPM_DIT_QC=off`。
 
 ## 在役配置与日志
@@ -15,7 +15,7 @@ VoxCPM1.5 官方 DiT 不走蒸馏版的精度保护，同样的参数会把全�
 unset VOXCPM_PREFILL_QC_LAYERS VOXCPM_LM_QC_LAYERS VOXCPM_DIT_QC_LAYERS
 export VOXCPM_PREFILL_QC=cpu_q8 VOXCPM_PREFILL_QC_SCOPE=all
 export VOXCPM_LM_QC=cpu_q4 VOXCPM_LM_QC_SCOPE=mlp
-export VOXCPM_DIT_QC=cpu_q4 VOXCPM_DIT_QC_SCOPE=mlp   # 官方 DiT 与 keep-f16 候选改为 off（后者三开关全 off）
+export VOXCPM_DIT_QC=cpu_q4 VOXCPM_DIT_QC_SCOPE=mlp   # 官方 DiT 改为 off，保留 F16 分组时按上文设置
 ```
 
 保存标准输出和标准错误，在日志中查找 `QC 影子派生`。下表按 VoxCPM-0.5B 在役文件 `voxcpm1-0.5b-distill-unified-q4_0.gguf` 和源码选取范围推算，假设没有层过滤且所有候选均派生成功。
@@ -35,7 +35,7 @@ VoxCPM1.5 的 ResidualLM 和 FeatEncoder 各为 8 层，BaseLM 不变。下表�
 | Prefill FeatEncoder | `[FeatEnc] q8_copy=58` |
 | LM 单步 | `[BaseLM] q8_to_q4=72`，`[ResLM] q8_to_q4=24` |
 | DiT | `[LocDiT] … 仅重排 Q8 MLP（候选=21）`，`QC 影子派生（request=cpu_q8 scope=mlp）：成功=21 … q8_copy=21 q8_to_q4=0 f16_to_q4=0 f16_to_q8=0` |
-| DiT（`*-f16-q4_0` 候选，三开关全 off） | 无派生记录 |
+| DiT（全 F16，三开关全 off） | 无派生记录 |
 
 `*_copy` 表示沿用原量化值并重排布局，`*_to_*` 表示改变精度。双 LM 各有两条汇总，按 `request` 和 `scope` 区分。DiT 先打印精度保护前的请求，再按 `request=cpu_q8 scope=mlp` 执行重排。只看到候选数还不能确认派生成功。
 
@@ -57,8 +57,8 @@ VoxCPM1.5 的 ResidualLM 和 FeatEncoder 各为 8 层，BaseLM 不变。下表�
 
 - `attn` 选 q、k、v、o，`mlp` 选 gate、up、down。Prefill 的这两个范围只作用于双 LM。`enc` 只选 [FeatEncoder](../inference/src/feat-encoder.cpp)，`no_enc` 只选双 LM 的全部层内投影，`all` 包含两者。
 - 层号从 0 开始，用英文逗号分隔，不加空格。各模型按自己的层号匹配。例如 `VOXCPM_LM_QC_LAYERS=7` 在 VoxCPM-0.5B 上只命中 24 层的 BaseLM，6 层的 ResidualLM 不命中；VoxCPM1.5 的 ResidualLM 为 8 层，层号 7 会同时命中两者。层过滤不会排除已入选的顶层投影。
-- `VOXCPM_DIT_FMLAL=off` 单独关闭 [F16 五列矩阵乘法](../inference/README.md#dit-五列矩阵乘法)，不改变影子精度。
-- `VOXCPM_DIT_ROW_SPLIT` 只控制五列内核的[输出行分配](../inference/README.md#输出行按核加权voxcpm_dit_row_split)，影响耗时，不改变数值和影子精度。
+- `VOXCPM_DIT_FMLAL=off` 关闭五列与九列 F16 内核，九列 I8MM 由 [VOXCPM_DIT_MATMUL9](../inference/README.md#dit-九列矩阵乘法) 独立选择，不改变影子精度。
+- `VOXCPM_DIT_ROW_SPLIT` 控制五列与九列内核的[输出行分配](../inference/README.md#输出行按核加权voxcpm_dit_row_split)，影响耗时，不改变数值和影子精度。
 
 ## 蒸馏 DiT 的精度保护
 

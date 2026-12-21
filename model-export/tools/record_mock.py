@@ -13,26 +13,22 @@ voxcpm 实现经 sys.path 首位取自原仓，文本/超参以 main.py 为准�
    → 记录末位置 hidden（enc_last / res_last），作 AR 循环初始 lm_hidden /
    residual_hidden（末位为音频段，lm_hidden_0 = fsq(enc_last) 由重放侧计算）；
    并录全序列输入/输出（prefill_base_in / prefill_base_out / prefill_res_in /
-   prefill_res_out，阶段⑤' 真实 prefill golden）
+   prefill_res_out，真实 prefill golden）
 4. base_lm / residual_lm 的 kv_cache.fill_caches
    → prefill 后快照截断 KV buffer（[2,L,1,2,T_prefill,64]）与 current_length，
-   供 M4 串联灌入静态 cache 从真实状态续跑
+   供单步回放恢复真实 KV 状态
 5. base_lm.forward_step / residual_lm.forward_step（AR 每步）
    → 逐步记录 input_embed / raw_hidden / res_in / residual_hidden（真实
-   curr_embed 输入，M4 串联 ③④ 每帧输入，不 mock）
+   curr_embed 输入，供双 LM 单步回放）
 6. feat_encoder / enc_to_lm_proj（AR 每步 T==1 → lm_steps；prefill T>1 →
-   feat_encoder_out / feat_embed，阶段⑤' golden）
+   feat_encoder_out / feat_embed，golden）
 7. _inference 入口（实例属性遮蔽）+ fsq_layer.forward（dim==3）
    → prefill 输入 text_token / text_mask / feat / feat_mask / 超参 与
    fsq 全序列输出 fsq_raw，落盘 prefill.npz（含 prompt_feat 参考音色
-   latent 资产，tts.py 的文本→语音链路直接消费）
+   latent，供参考音色自检）
 
-夹具固定种子（FIXTURE_SEED）：runpy 执行 main.py 前注入全局 RNG seed
-（torch CPU/CUDA、numpy、random），main.py 本身不传 seed。背景（2026-09-20
-QA 事故）：此前每次录制 RNG 状态不同，夹具在重录间漂移，而 L1 主验收轨的
-lm_hidden 门槛是 1024 维单通道绝对极值统计，对夹具抽取敏感——重录后在 2.0e-2
-门槛附近变成掷硬币。钉住 seed 后重录间可复现，门槛校准基准
-（docs/quantization-qa.md §6.1）随之固定。
+录制前固定全局 RNG，并在 main.py 中显式传入同一 FIXTURE_SEED。
+VoxCPM1.5 在 seed=None 时会调用 torch.seed()，覆盖预设的生成种子。
 reference.wav 为 main.py 输出的逐字节拷贝。
 
 运行方式（本仓 .venv，工作目录 = model-export/）：
@@ -56,7 +52,15 @@ import numpy as np
 import soundfile as sf
 import torch
 
-from tools.common import CAPTURES_DIR, MANIFEST_PATH, MOCK_DIR, VOXCPM_REPO, write_manifest
+from tools.common import (
+    CAPTURES_DIR,
+    FIXTURE_SEED,
+    MANIFEST_PATH,
+    MOCK_DIR,
+    VOXCPM_REPO,
+    validate_prompt,
+    write_manifest,
+)
 
 LOCAL_ROOT = Path(__file__).resolve().parent.parent  # model-export/（main.py 与 assets 所在）
 LOCAL_MAIN = LOCAL_ROOT / "main.py"
@@ -65,10 +69,6 @@ REFERENCE_WAV = MOCK_DIR / "reference.wav"
 LM_INIT_NPZ = MOCK_DIR / "lm_init.npz"
 LM_STEPS_NPZ = MOCK_DIR / "lm_steps.npz"
 PREFILL_NPZ = MOCK_DIR / "prefill.npz"
-
-# 夹具固定种子：runpy 前注入全局 RNG（见模块 docstring「夹具固定种子」节）。
-# 取值 = 首次钉住日期，便于在 manifest 与决策记录中对照。
-FIXTURE_SEED = 20260920
 
 # AR 循环停止条件（voxcpm core.py _generate 默认）：i > min_len 且 stop_flag == 1
 MIN_LEN = 2
@@ -83,7 +83,7 @@ def main() -> None:
     CAPTURES_DIR.mkdir(parents=True, exist_ok=True)
     for stale in CAPTURES_DIR.glob("*.npz"):
         stale.unlink()
-    for stale_name in ("reference.wav", "reference_streaming.wav",  # 后者为阶段①旧格式
+    for stale_name in ("reference.wav", "reference_streaming.wav",  # 后者为旧格式
                        "lm_init.npz", "lm_steps.npz", "prefill.npz"):
         stale = MOCK_DIR / stale_name
         if stale.is_symlink() or stale.exists():  # is_symlink 兼容悬空软链（exists 对其为 False）
@@ -105,21 +105,13 @@ def main() -> None:
         "curr_embed": [],    # enc_to_lm_proj 输出 = curr_embed [N,1024]
     }
     lm_init: dict[str, np.ndarray | int] = {}
-    prefill: dict[str, np.ndarray | int | float] = {}  # 钩子 0/3/6/7 填充（阶段⑤' golden）
+    prefill: dict[str, np.ndarray | int | float] = {}  # 钩子 0/3/6/7 填充（golden）
 
     def _cpu(t: torch.Tensor) -> np.ndarray:
         return t.detach().float().cpu().numpy()
 
     # ---- 钩子 1：录制 UnifiedCFM 每次采样的完整输入/输出 --------------------
-    # 1.5 原仓 unified_cfm.forward 以关键字 x=/t_span=/mu=/cond= 调用 solve_euler
-    # （0.5B 原仓形参名为 state/time_steps/condition/audio_condition）；
-    # 按位置序一致映射，多余关键字透传丢弃
-    def recording_solve_euler(x=None, t_span=None, mu=None, cond=None, cfg_value=1.0,
-                              use_cfg_zero_star=True, **kwargs):
-        x = x if x is not None else kwargs.get("state")
-        t_span = t_span if t_span is not None else kwargs.get("time_steps")
-        mu = mu if mu is not None else kwargs.get("condition")
-        cond = cond if cond is not None else kwargs.get("audio_condition")
+    def recording_solve_euler(x, t_span, mu, cond, cfg_value=1.0, use_cfg_zero_star=True):
         latent = meta["orig_solve_euler"](
             x=x, t_span=t_span, mu=mu, cond=cond,
             cfg_value=cfg_value, use_cfg_zero_star=use_cfg_zero_star,
@@ -156,7 +148,7 @@ def main() -> None:
         return meta["orig_decode"](z)
 
     # ---- 钩子 3：prefill 全序列末位置 hidden（AR 循环初始 lm/residual hidden）
-    #      + 全序列输入/输出（阶段⑤' prefill golden）
+    #      + 全序列输入/输出（prefill golden）
     def make_recording_full_forward(attr: str, key: str, in_key: str | None = None, full_key: str | None = None):
         def recording_full_forward(*args, **kwargs):
             if in_key is not None:
@@ -188,7 +180,7 @@ def main() -> None:
         return out
 
     # ---- 钩子 6：AR 每步 feat_encoder / enc_to_lm_proj（真实 pred_feat→curr_embed）
-    #      prefill 预填口径（T>1）另录 feat_encoder_out / feat_embed（阶段⑤' golden）
+    #      prefill 预填口径（T>1）另录 feat_encoder_out / feat_embed（golden）
     def recording_feat_encoder(x, *args, **kwargs):
         out = meta["orig_feat_encoder"](x, *args, **kwargs)
         if x.dim() == 4 and x.shape[1] == 1:  # AR 单步口径 [b,1,P,D]；prefill 为 T>1
@@ -241,7 +233,7 @@ def main() -> None:
         tts.audio_vae.decode = recording_decode
 
         # 钩子 3：prefill 全序列输出（AR 循环初始 lm/residual hidden 的真实来源）
-        #          + 全序列输入/输出 golden（阶段⑤'）
+        #          + 全序列输入/输出 golden
         meta["orig_base_forward"] = tts.base_lm.forward
         meta["orig_res_forward"] = tts.residual_lm.forward
         tts.base_lm.forward = make_recording_full_forward(
@@ -257,7 +249,7 @@ def main() -> None:
         tts._inference = recording_inference
         tts.fsq_layer.forward = recording_fsq
 
-        # 钩子 4：prefill 后快照截断 KV buffer（M4 串联真实种子）
+        # 钩子 4：prefill 后快照截断 KV buffer（单步回放真实种子）
         def wrap_fill(orig_fill, holder, out_key: str):
             def recording_fill_caches(kv_caches):
                 orig_fill(kv_caches)
@@ -273,7 +265,7 @@ def main() -> None:
             tts.residual_lm.kv_cache.fill_caches, tts.residual_lm.kv_cache, "res_kv"
         )
 
-        # 钩子 5/6：AR 每步 ③④ 输入输出与 ⑤ 真实数据（M4 串联输入 / 开环校验）
+        # 钩子 5/6：AR 每步双 LM 输入输出与特征编码器输出（单步回放输入 / 开环校验）
         meta["orig_base_step"] = tts.base_lm.forward_step
         meta["orig_residual_step"] = tts.residual_lm.forward_step
         meta["orig_feat_encoder"] = tts.feat_encoder.forward
@@ -287,13 +279,13 @@ def main() -> None:
     VoxCPM.from_pretrained = classmethod(patched_from_pretrained)
 
     # ---- 执行本仓 main.py（prompt 相对仓库根 assets/，输出 wav 相对本目录）--
-    # 固定夹具随机性：在 runpy 之前注入全局 seed（main.py 不改动，保持与原仓零差异）
+    # 固定夹具随机性：在 runpy 之前注入全局 seed
     random.seed(FIXTURE_SEED)
     np.random.seed(FIXTURE_SEED % (2 ** 32))
     torch.manual_seed(FIXTURE_SEED)
     if torch.cuda.is_available():
         torch.cuda.manual_seed_all(FIXTURE_SEED)
-    print(f"夹具固定种子 FIXTURE_SEED={FIXTURE_SEED}（torch/{np}/random 全局 RNG）")
+    print(f"夹具固定种子 FIXTURE_SEED={FIXTURE_SEED}（torch/numpy/random 全局 RNG）")
     print(f"执行 {LOCAL_MAIN}（录制 UnifiedCFM 输入 + VAE 解码窗口 + LM 状态）…")
     cwd = os.getcwd()
     os.chdir(LOCAL_ROOT)
@@ -317,7 +309,7 @@ def main() -> None:
     print(f"LM 状态: prefill T={lm_init['base_kv_t_prefill']}，AR 步数={n_steps} "
           f"→ {LM_INIT_NPZ.name} / {LM_STEPS_NPZ.name}")
 
-    # ---- Prefill 状态落盘（阶段⑤'：输入 + 全序列 golden + 参考音色 latent）--
+    # ---- Prefill 状态落盘（输入 + 全序列 golden + 参考音色 latent）--
     for required in ("text_token", "text_mask", "feat", "feat_mask", "feat_embed",
                      "prefill_base_in", "prefill_base_out", "fsq_raw",
                      "prefill_res_in", "prefill_res_out"):
@@ -330,7 +322,6 @@ def main() -> None:
     prefill["audio_length"] = audio_length
     prefill["t_prefill"] = t_prefill
     # 参考音色 latent 资产（原仓 1.5 不降噪，sf.read + soxr 重采样后的真实 prompt patch）：
-    # tts.py 文本→语音链路消费
     prefill["prompt_feat"] = prefill["feat"][text_length:]
     assert text_length + audio_length == t_prefill, (
         f"mask 长度不自洽：{text_length}+{audio_length} != {t_prefill}"
@@ -338,14 +329,10 @@ def main() -> None:
     assert int(lm_init["base_kv_t_prefill"]) == t_prefill, (
         f"prefill T 不一致：feat {t_prefill} vs base_kv {int(lm_init['base_kv_t_prefill'])}"
     )
-    np.savez(PREFILL_NPZ, **prefill)
-    print(f"Prefill 状态: T={t_prefill}（text={text_length} / audio={audio_length}）"
-          f"→ {PREFILL_NPZ.name}")
-
     manifest = {
         "torch_version": torch.__version__,
         "source": f"{LOCAL_MAIN} 字面执行（runpy，voxcpm 实现取自原仓）+ from_pretrained 录制钩子",
-        "seed": FIXTURE_SEED,  # 夹具固定种子（runpy 前注入全局 RNG，main.py 不传 seed）
+        "seed": FIXTURE_SEED,
         "text": main_ns["text"],
         "prompt_text": main_ns["PROMPT_TEXT"],
         "sample_rate": meta.get("sample_rate"),
@@ -376,6 +363,11 @@ def main() -> None:
         "frames": frames,
         "windows": windows,
     }
+    validate_prompt(torch.from_numpy(prefill["prompt_feat"]), manifest)
+    np.savez(PREFILL_NPZ, **prefill)
+    print(f"Prefill 状态: T={t_prefill}（text={text_length} / audio={audio_length}）"
+          f"→ {PREFILL_NPZ.name}")
+
     write_manifest(manifest)
 
     sample_rate = manifest["sample_rate"]

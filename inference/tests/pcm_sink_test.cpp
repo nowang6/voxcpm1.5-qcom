@@ -45,7 +45,7 @@ int main(int argc, char** argv) {
     int sink_rate = 0;  // 由引擎按 GGUF 推导；写盘须用同一采样率才能与引擎 WAV 逐字节比对
     PcmSink sink;
     sink.write = [&](const float* pcm, size_t samples, int rate) {
-        // VoxCPM1.5 输出 44.1 kHz（VoxCPM-0.5B 为 16 kHz）：断言 GGUF 推导的采样率已传递到 sink
+        // VoxCPM1.5 输出 44.1 kHz：断言 GGUF 推导的采样率已传递到 sink
         if (rate != 44100 || samples == 0 || ends != 0) return false;
         sink_rate = rate;
         ++writes;

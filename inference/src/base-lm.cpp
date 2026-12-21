@@ -37,6 +37,7 @@
 #include "models/llama-model-loader.h"
 #include "models/models.h"
 #include "voxcpm/backend.h"
+#include "voxcpm/fsq.h"
 #include "voxcpm/seq-qc.h"
 #include "voxcpm/weight-store.h"
 
@@ -85,16 +86,15 @@ void BaseLMConfig::load_from_store(const VoxCPMWeightStore& s) {
 // FSQ 量化自定义算子（ggml_map_custom1 回调）
 // =============================================================================
 
-// round(tanh(x) * scale) / scale：19 电平（-1, -8/9, …, 1）
-// torch.round 是 round-half-to-even，rintf 在默认舍入模式下精确匹配；
-// 不能用 floorf(x+0.5)（±0.5 格点差一个网格）。
+// round(tanh(x) * scale) / scale：19 电平（-1, -8/9, …, 1），实现见 voxcpm/fsq.h
+// （rintf 匹配 torch.round 的 half-to-even；tests/fsq_test.cpp 对同一实现取参考值）。
 static void fsq_quant_cb(ggml_tensor* dst, const ggml_tensor* a, int /*ith*/, int /*nth*/, void* userdata) {
     const float scale = *static_cast<const float*>(userdata);
     const float* x = static_cast<const float*>(a->data);
     float* y = static_cast<float*>(dst->data);
     const int64_t n = ggml_nelements(a);
     for (int64_t i = 0; i < n; ++i) {
-        y[i] = rintf(tanhf(x[i]) * scale) / scale;
+        y[i] = fsq_quantize(x[i], scale);
     }
 }
 
@@ -181,6 +181,29 @@ bool BaseLMModel::load_from_store(const std::shared_ptr<VoxCPMWeightStore>& stor
     }
     model->load_arch_hparams(ml);
     model->load_arch_tensors(ml);
+    // 必填槽位校验：llm_tensor_loader 对缺失张量只记日志并返回 nullptr（upstream 口径），
+    // 此处统一拒绝，避免 nullptr 权重在首次建图时才以 GGML_ASSERT 中止（tests/weight_store_test.cpp）。
+    {
+        auto require = [](ggml_tensor* t, const std::string& name) {
+            if (t != nullptr) return true;
+            std::fprintf(stderr, "[BaseLM] 缺失权重: %s\n", name.c_str());
+            return false;
+        };
+        if (!require(model->output_norm, "base_lm.norm.weight")) return false;
+        for (uint32_t i = 0; i < model->hparams.n_layer; ++i) {
+            const llama_layer& lw = model->layers[i];
+            if (!require(lw.attn_norm, "base_lm.layers." + std::to_string(i) + ".input_layernorm.weight") ||
+                !require(lw.ffn_norm, "base_lm.layers." + std::to_string(i) + ".post_attention_layernorm.weight") ||
+                !require(lw.wq, "base_lm.layers." + std::to_string(i) + ".self_attn.q_proj.weight") ||
+                !require(lw.wk, "base_lm.layers." + std::to_string(i) + ".self_attn.k_proj.weight") ||
+                !require(lw.wv, "base_lm.layers." + std::to_string(i) + ".self_attn.v_proj.weight") ||
+                !require(lw.wo, "base_lm.layers." + std::to_string(i) + ".self_attn.o_proj.weight") ||
+                !require(lw.ffn_gate, "base_lm.layers." + std::to_string(i) + ".mlp.gate_proj.weight") ||
+                !require(lw.ffn_up, "base_lm.layers." + std::to_string(i) + ".mlp.up_proj.weight") ||
+                !require(lw.ffn_down, "base_lm.layers." + std::to_string(i) + ".mlp.down_proj.weight"))
+                return false;
+        }
+    }
 
     // KV 容量运行时压小：config_ 与 hp.n_ctx 双源同覆盖（下方交叉校验仍成立）
     {
