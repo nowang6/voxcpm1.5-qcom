@@ -75,8 +75,10 @@ python -m dit_qat.train --layout A --act_mode ggml --save_path runs/A-QAT-1 --lr
     --step0_baseline runs/ptq/A-act/step0_lv.json --num_iters auto --phase1_frac 1.0 --lambda_traj 0 --stop_after 2000 --val_every 200
 python -m dit_qat.calib --layout A --act_mode ggml --out runs/ptq/A-act/ltraj_bounds.json   # 进轨迹阶段时才需要
 # 仅权重训练 + 按含激活路径选模（§0.8 结论）：训练路径 none，best/ 取 alt（ggml）的终点 p1
+# --snapshot_steps 另存中间快照 step_XXXXXXX/（须为 --val_every 的倍数且小于总步数），供比较训练时长的影响
 python -m dit_qat.train --layout P --save_path runs/P-full --lr 1e-7 --fix_block_scale --select_path alt \
-    --step0_baseline runs/ptq/P/step0_lv.json --num_iters auto --phase1_frac 1.0 --lambda_traj 0 --val_every 500
+    --step0_baseline runs/ptq/P/step0_lv.json --num_iters auto --phase1_frac 1.0 --lambda_traj 0 --val_every 500 \
+    --snapshot_steps 2000,5000,10000
 
 # 导出核对：step_0000000 与检查点等价，应与同布局 GGUF 逐字节一致；final 只记录（训练后自然不同）
 python -m dit_qat.export --ckpt runs/smoke/P/step_0000000/model.safetensors --layout P \
@@ -92,7 +94,7 @@ python -m dit_qat.report runs/B1 runs/B2 runs/C1 runs/F1
 
 `ptq_replay` 产物（`--out`，默认 `runs/ptq/<layout>`，`--act_mode ggml` 为 `runs/ptq/<layout>-act`）：`openloop.csv`（每帧每步 cos / rel_l2 / max_abs，vs 本进程教师与 vs `latent_ref`）、`summary.json`（恒等检查、`act_mode`、终点 cos mean/p1/min、worst_idx、index_13、逐步 vs 教师、首个低于 0.9999/0.999/0.99 的步）、`step0_lv.json`（固定 dev 批次与种子的第零步 Lv，含批次内容摘要与 `act_mode`，train.py 两者都核对）、`byte_parity.json`、`latents.npz`（师生 11 步轨迹）、`dev_eval.json`（`--dev_eval`：`none` / `ggml` 两条激活路径的全开发集 `DevEvaluator` 全指标，z 种子与 `train --seed 42` 一致）。退出码 1 表示恒等失败、非有限值或同类型字节不一致。
 
-`train` 产物（`--save_path`）：`manifest.json`（提交、args、`act_mode`、逐张量 {target, trainable, shape}、冻结哈希、数据指纹、`n_optimizer_params`、`guard`、`fix_block_scale`）、`train.log`（JSONL，含窗口、裁剪、ips）、`latest.pt`（模型 / 优化器 / 调度器 / 步 / epoch / 批位置 / num_iters / `act_mode` / 可训练集合 / 冻结哈希 / 最佳 / 评估历史 / 保护基准与越界计数 / RNG）、`ltraj_bounds.json`（现算时，含 `act_mode`）、`block_scale.pt`（F1）、`step_0000000/`、`best/`（按训练激活路径的终点 cos p1 选模）与 `final/`（各含 `val.json`）、`val_history.json`（含 `act_mode`、`alt`（另一条激活路径的 terminal / per_step）、`encode_change`、`vel_on_traj`、`block_scale`）、`diverged/`。退出码 0 成功、3 非有限值 / Lv 越界 / 同窗口 Ltraj 连续越界、4 预检失败（含 `--act_mode` 与 latest.pt、step0 基线或 Ltraj 校准不一致）。
+`train` 产物（`--save_path`）：`manifest.json`（提交、args、`act_mode`、逐张量 {target, trainable, shape}、冻结哈希、数据指纹、`n_optimizer_params`、`guard`、`fix_block_scale`）、`train.log`（JSONL，含窗口、裁剪、ips）、`latest.pt`（模型 / 优化器 / 调度器 / 步 / epoch / 批位置 / num_iters / `act_mode` / 可训练集合 / 冻结哈希 / 最佳 / 评估历史 / 保护基准与越界计数 / RNG）、`ltraj_bounds.json`（现算时，含 `act_mode`）、`block_scale.pt`（F1）、`step_0000000/`、`best/`（按训练激活路径的终点 cos p1 选模）与 `final/`（各含 `val.json`）、`--snapshot_steps` 指定的 `step_XXXXXXX/`（中间快照，含 `val.json`）、`val_history.json`（含 `act_mode`、`alt`（另一条激活路径的 terminal / per_step）、`encode_change`、`vel_on_traj`、`block_scale`）、`diverged/`。退出码 0 成功、3 非有限值 / Lv 越界 / 同窗口 Ltraj 连续越界、4 预检失败（含 `--act_mode` 与 latest.pt、step0 基线或 Ltraj 校准不一致）。
 
 ### 0.3 与设计正文的差异及依据
 
