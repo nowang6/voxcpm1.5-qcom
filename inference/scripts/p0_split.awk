@@ -1,8 +1,7 @@
-# 全 F16 DiT 使用四种形状，P-smoke 再加两种 Q8 形状。按预设校验，禁止按日志降级。
+# 按预设声明的形状（load_profile 的 dit_shapes）校验 [dit-split]，禁止按日志降级。
+# 全 F16 DiT 使用四种形状，P 布局再加两种 Q8 形状。
 BEGIN {
-    if (profile == "") { print "请指定 -v profile=deploy 或实际 P-smoke 组名（如 P1A）" > "/dev/stderr"; bad=1; exit 2 }
-    shapes = "1024x1024 1024x128 1024x4096 4096x1024"
-    if (profile != "deploy") shapes = shapes " 32x1024 128x256"
+    if (shapes == "") { print "请指定 -v shapes=（load_profile 的 dit_shapes）" > "/dev/stderr"; bad=1; exit 2 }
     n = split(shapes, expected)
     for (i in expected) needed[expected[i]] = 1
 }

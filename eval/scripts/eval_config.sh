@@ -5,7 +5,7 @@ set -uo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/../../config/model-defaults.env" || return 1
 
 MODEL=${MODEL:-$CFG_DEPLOY}
-DIT_QC=${DIT_QC:-${VOXCPM_DIT_QC:-off}}
+# DiT 影子的模型默认值由 qc_env.sh 的 eval 模式决定：部署产物重排 MLP，其余关闭。
 PREFILL_QC=${PREFILL_QC:-${VOXCPM_PREFILL_QC:-off}}
 LM_QC=${LM_QC:-${VOXCPM_LM_QC:-off}}
 TIMESTEPS=${TIMESTEPS:-10}

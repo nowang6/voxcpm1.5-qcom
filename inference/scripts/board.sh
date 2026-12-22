@@ -24,7 +24,8 @@ case "$action" in
 esac
 select_profiles "$@"
 reference=R0
-if [[ $group == deploy ]]; then reference=deploy; fi
+# 部署候选没有 R0 对照，自身即数值基准。
+[[ $full_acceptance == 1 ]] || reference=$group
 # 每次从数值对照开始，用户选择的顺序只影响计时。
 checks=("$reference")
 for name in "${profiles[@]}"; do
@@ -46,15 +47,15 @@ case "$action" in
     printf '%s\n' "$short" >"$dir/output.txt"
     synthesize_clone "$short" output
     grep -F 'stop=1' "$dir/output.log"
-    awk -v profile="$group" -f scripts/p0_split.awk "$dir/output.log" >"$dir/output.split"
+    awk -v shapes="$dit_shapes" -f scripts/p0_split.awk "$dir/output.log" >"$dir/output.split"
     ;;
   bench)
-    if [[ $reference == deploy ]]; then
+    if [[ $reference != R0 ]]; then
       synthesize_clone "$short" short
       synthesize_clone "$long" long
       for sample in short long; do
         grep -F 'stop=1' "$dir/$sample.log"
-        awk -v profile="$group" -f scripts/p0_split.awk "$dir/$sample.log" >"$dir/$sample.split"
+        awk -v shapes="$dit_shapes" -f scripts/p0_split.awk "$dir/$sample.log" >"$dir/$sample.split"
       done
     fi
     benchmark_profiles "${profiles[@]}"

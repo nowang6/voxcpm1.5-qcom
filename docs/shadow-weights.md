@@ -6,15 +6,15 @@
 VoxCPM1.5 CFG 单分支模型在 P 布局下保留 44 个 F16 矩阵，仅重排第 1～7 层已有的 21 个 Q8_0 矩阵。QCS8550 已于 2026-12-20 核对 `q8_copy=21` 且转精度计数全零。
 见 [QCS8550 双 LM 单步同精度重排实验](lm-repack-results.md)。两种实验范围均改变了闭环输出，P1-A 继续关闭 LM 影子。
 
-**FP16 和保留 F16 分组的候选默认三开关全关。** 必须显式设置 `VOXCPM_PREFILL_QC=off VOXCPM_LM_QC=off`，避免重新量化。DiT 全 F16 时必须设置 `VOXCPM_DIT_QC=off`。仅上游保留 F16、CFG 单分支 DiT 仍为 P 布局的候选（如 QAT `fsq_lm10`）可单独启用 `VOXCPM_DIT_QC=cpu_q4 VOXCPM_DIT_QC_SCOPE=mlp`，须核对 `q8_copy=21`、转精度计数全零并复验同配置 L4 和开环。
+**除已验收的 P-full + A12 外，FP16 和保留 F16 分组的候选默认三开关全关。** 必须显式设置 `VOXCPM_PREFILL_QC=off VOXCPM_LM_QC=off`，避免重新量化。DiT 全 F16 时必须设置 `VOXCPM_DIT_QC=off`。仅上游保留 F16、CFG 单分支 DiT 仍为 P 布局的候选（如 QAT `fsq_lm10`）可单独启用 `VOXCPM_DIT_QC=cpu_q4 VOXCPM_DIT_QC_SCOPE=mlp`，须核对 `q8_copy=21`、转精度计数全零并复验同配置 L4 和开环。
 VoxCPM1.5 官方 DiT 不走 CFG 单分支模型的精度保护，同样的参数会把全部 MLP 降为 Q4_0，官方版用 `VOXCPM_DIT_QC=off`。
 
 ## 在役配置与日志
 
-[常规部署示例](../inference/README.md#准备输入)使用 `dit_fsq_mat19_gptq149_a12`，运行 L4、合成与测速时在目标设备显式设置如下变量。
+[常规部署示例](../inference/README.md#准备输入)使用 `pfull-a12`，运行 L4、合成与测速时在目标设备显式设置如下变量。
 
 ```bash
-export VOXCPM_PREFILL_QC=off VOXCPM_LM_QC=off VOXCPM_DIT_QC=off
+export VOXCPM_PREFILL_QC=off VOXCPM_LM_QC=off VOXCPM_DIT_QC=cpu_q4 VOXCPM_DIT_QC_SCOPE=mlp
 ```
 
 下面的配置仅用于复验默认 CFG-PTQ `q4_0` 的影子派生。先在独立会话执行 L2，避免继承 prefill 影子设置。未通过 L4 时不得用该配置合成或测速。
@@ -40,17 +40,17 @@ export VOXCPM_DIT_QC=cpu_q4 VOXCPM_DIT_QC_SCOPE=mlp   # 官方 DiT 改为 off，
 
 ## 开关与范围
 
-[合成入口](../inference/tts/tts_cli.h)和[运行时](../inference/src/seq-qc.cpp)共同决定下表基础 `q4_0` 模型的默认值。默认部署文件 GPTQ149-A12 的三项 QC 均为 `off`。显式设置优先。`off` 仅关闭对应阶段的副本，计算仍使用 GGUF 中的权重。
+[合成入口](../inference/tts/tts_cli.h)只为默认部署产物 P-full + A12 开启 DiT MLP 重排（`cpu_q4 + mlp`）；其他模型——包括基础 `q4_0`、官方版、保留 F16 的候选和改名副本——三项 QC 均为 `off`，复验时按[在役配置](#在役配置与日志)显式开启。[运行时](../inference/src/seq-qc.cpp)决定开关显式开启后的范围默认值。显式设置优先。`off` 仅关闭对应阶段的副本，计算仍使用 GGUF 中的权重。
 
-| 环境变量 | 可选值 | `q4_0` 的默认值 |
+| 环境变量 | 可选值 | `tts-bin` 默认值 |
 |---|---|---|
-| `VOXCPM_PREFILL_QC` | `off` / `cpu_q8` / `repack_only` | `cpu_q8` |
+| `VOXCPM_PREFILL_QC` | `off` / `cpu_q8` / `repack_only` | `off` |
 | `VOXCPM_PREFILL_QC_SCOPE` | `all` / `attn` / `mlp` / `enc` / `no_enc` | `all` |
 | `VOXCPM_PREFILL_QC_LAYERS` | 如 `0,1,3` | 全层 |
-| `VOXCPM_LM_QC` | `off` / `cpu_q4` / `cpu_q8` | `cpu_q4` |
+| `VOXCPM_LM_QC` | `off` / `cpu_q4` / `cpu_q8` | `off` |
 | `VOXCPM_LM_QC_SCOPE` | `all` / `attn` / `mlp` | `mlp` |
 | `VOXCPM_LM_QC_LAYERS` | 如 `0,1,7` | 全层 |
-| `VOXCPM_DIT_QC` | `off` / `cpu_q4` / `cpu_q8` | `cpu_q4` |
+| `VOXCPM_DIT_QC` | `off` / `cpu_q4` / `cpu_q8` | `off`（默认部署产物为 `cpu_q4`） |
 | `VOXCPM_DIT_QC_SCOPE` | `all` / `attn` / `mlp` | `mlp` |
 | `VOXCPM_DIT_QC_LAYERS` | 如 `1,2,3` | 全层 |
 

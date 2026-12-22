@@ -40,11 +40,8 @@ deploy_and_run() {
   local remote out expected actual rc=0
   local -a binaries
   profile_binaries
-  expected=off
-  if [[ $group != deploy ]]; then
-    expected=dit-only
-    test -s ../assets/out/p0/smoke.npz || { echo '缺少同源参考 assets/out/p0/smoke.npz' >&2; return 1; }
-  fi
+  expected=$expect_profile
+  if [[ -n $replay_ref && ! -s $replay_ref ]]; then echo "缺少同源参考 $replay_ref" >&2; return 1; fi
   actual=$(cd ../model-export && source .venv/bin/activate && python ../inference/scripts/qc_model.py "$model")
   [[ $actual == "$expected" ]] || { echo "GGUF 策略异常 $actual" >&2; return 1; }
   remote=$(ssh qu 'mkdir -p code/voxcpm1.5-qcom && mktemp -d code/voxcpm1.5-qcom/profiles-XXXXXXXX')
@@ -68,7 +65,6 @@ deploy_and_run() {
       inference/build-qcs8550/ggml/src/libggml*.so* \
       inference/scripts/{profile.sh,board.sh,p0_qcs8550.sh,lib,rtf.awk,p0_split.awk} "qu:$remote/"
   )
-  if [[ $group != deploy ]]; then rsync -a ../assets/out/p0/smoke.npz "qu:$remote/assets/"; fi
   if [[ -n ${text:-} ]]; then printf '%s' "$text" | ssh qu "cat >'$remote/assets/text.txt'"; fi
   ssh qu "cd '$remote/inference' && REUSE_VERIFY='$reuse' bash scripts/board.sh $action $rounds ${profiles[*]}" \
     2>&1 | tee "$out/run.log" || rc=$?

@@ -7,7 +7,7 @@
 #
 # 环境变量:
 #   EVAL_LANGS  子集列表，空格分隔（默认 "hard_zh hard_en zh en"，难集先跑便于早出结论）
-#   MODEL       models/ 下的 gguf 文件名（默认 dit_fsq_mat19_gptq149_a12，三组影子关闭）
+#   MODEL       models/ 下的 gguf 文件名（默认 pfull-a12，仅重排 DiT MLP）
 #   ASR_NJOBS   ASR 并行进程数，每进程一张 GPU（默认 2）
 #   RUNNERS     设备端并行 runner 数（默认 1）。>1 时 manifest 轮转拆 N 份，所有 runner 共享
 #               CPU5～7，输出到 out_i/，完成标记 ALL_DONE_i。

@@ -264,7 +264,7 @@ def test_archive_names_and_override(tmp_path, monkeypatch):
     for folder, distill, expected in (
         ("official", False, "Unified"),
         ("cfg/k12_single_v1", True, "Distill-Unified"),
-        ("cfg-qat/P-smoke", True, "Distill-QAT-P-smoke"),
+        ("cfg-qat/P-full", True, "Distill-QAT-P-full"),
     ):
         weights = tmp_path / folder
         weights.mkdir(parents=True)

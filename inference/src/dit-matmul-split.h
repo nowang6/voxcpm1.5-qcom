@@ -94,7 +94,7 @@ void dit_row_split_configure(DitRowSplitMode mode, bool pin_requested);
 // 递增。输入无效返回 false。
 bool dit_row_split_bounds(int64_t n, const double* ns_per_row, int nth, int64_t* bounds);
 
-// ---- 以下两个仅供 dit_mul_mat 的 custom op task 调用 ----
+// ---- 仅供矩阵乘法的 custom op task 调用 ----
 struct DitRowSplitEntry;
 
 // acquire 始终返回线程 ith 的 [begin, end)；entry 非空表示本次调用参与测量，
@@ -108,6 +108,8 @@ struct DitRowSplitLease {
     uint64_t t0 = 0;
 };
 DitRowSplitLease dit_row_split_acquire(int k, int64_t n, int ith, int nth);
+// FeatEncoder 仅借用同形状已定稿的行区间，不参与 DiT 测量。
+DitRowSplitLease dit_row_split_reuse(int k, int64_t n, int ith, int nth);
 void dit_row_split_release(const DitRowSplitLease& lease);
 
 // 诊断：各形状的分配结果与保持均分的原因，每条一行。图空闲时调用。

@@ -153,7 +153,7 @@ python -m tools.record_distill_dit --gguf ../models/voxcpm1.5-0.5b-cfg-k12_singl
 
 [dit-qat-distill](../dit-qat-distill/README.md) 的学生检查点为含 91 个裸名键的 FP32 safetensors。显式指定其他检查点时执行结构校验，跳过默认检查点的 SHA256 比对。为每个实验使用独立目录和文件名，避免覆盖默认权重、GGUF 和开环参考。
 
-官方和 CFG 学生的实验权重都须用 `--output` 指定独立路径。导出器按来源设置 GGUF 的 `general.name`，移动或改名不改变该字段。官方默认值为 `VoxCPM1.5-0.5B-Unified-fp16`，CFG 学生为 `VoxCPM1.5-0.5B-Distill-Unified-fp16`。从 `cfg-qat/<实验名>/` 导出时使用 `VoxCPM1.5-0.5B-Distill-QAT-<实验名>-fp16`。复现归档时可用 `--model-name` 显式指定原值，例如 P-smoke 为 `VoxCPM1.5-0.5B-Distill-QAT-P-smoke-fp16`。量化会复制此字段，改值会改变文件哈希。
+官方和 CFG 学生的实验权重都须用 `--output` 指定独立路径。导出器按来源设置 GGUF 的 `general.name`，移动或改名不改变该字段。官方默认值为 `VoxCPM1.5-0.5B-Unified-fp16`，CFG 学生为 `VoxCPM1.5-0.5B-Distill-Unified-fp16`。从 `cfg-qat/<实验名>/` 导出时使用 `VoxCPM1.5-0.5B-Distill-QAT-<实验名>-fp16`。复现归档时可用 `--model-name` 显式指定原值，例如 P-full 为 `VoxCPM1.5-0.5B-Distill-QAT-P-full-fp16`。量化会复制此字段，改值会改变文件哈希。
 
 以下示例使用已验证导出链路的短程实验 `P-W`，按实际运行目录修改 `EXP`。
 

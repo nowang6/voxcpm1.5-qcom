@@ -9,14 +9,20 @@ source scripts/lib/metrics.sh
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
+load_profile P1-C
+[[ $group == P1C && $VOXCPM_DIT_F16_PACK9 == on && $VOXCPM_FEAT_MATMUL5 == on ]]
+load_profile P1-B
+[[ $group == P1B && $VOXCPM_FEAT_MATMUL5 == on && $VOXCPM_VAE_Q8_LANE == on ]]
 # 固定旧脚本的 12 个组合。刻意从 P1A 回退，检查环境不会串组。
 export VOXCPM_LM_QC=cpu_q4 VOXCPM_DIT_QC_LAYERS=3 VOXCPM_PROFILE_OPS=1
 while read -r name expected; do
   load_profile "$name"
+  [[ $VOXCPM_FEAT_MATMUL5 == off ]]
   [[ ! -v VOXCPM_PROFILE_OPS && ! -v VOXCPM_DIT_QC_LAYERS ]]
   [[ $VOXCPM_LM_QC == off && $VOXCPM_DIT_QC == cpu_q4 && $VOXCPM_DIT_QC_SCOPE == mlp ]]
   [[ $VOXCPM_DIT_MATMUL9 == all && $VOXCPM_DIT_ROW_SPLIT == auto ]]
-  [[ $model == *-qat-P-smoke-fsq_lm10.gguf ]]
+  [[ $model == "../models/$CFG_DEPLOY" && $QAT_FULL_REF == assets/mock/references/cfg-qat/P-full/dit.npz ]]
+  [[ $CFG_TEACHER_REF == assets/mock/references/cfg/k12_single_v1/dit.npz ]]
   actual="$VOXCPM_PREFILL_QC $VOXCPM_PREFILL_FMLAL $VOXCPM_PREFILL_AUDIO_ONLY"
   actual+=" $VOXCPM_VAE_REPACK $VOXCPM_VAE_STREAM_DW $VOXCPM_VAE_FUSE $VOXCPM_VAE_Q8_LANE"
   [[ $actual == "$expected" ]]
@@ -35,7 +41,15 @@ B4 off off off all on on off
 AB repack_only on on all on on off
 CASES
 
+# 性能对照 R0 与默认部署使用相同模型和推理开关。
+load_profile R0
+profile_env >"$tmp/reference.env"
 parse_request run
+profile_env >"$tmp/default.env"
+cmp "$tmp/reference.env" "$tmp/default.env"
+[[ $model == *-cfg-qat-P-full-fsq_mat19_gptq149_a12.gguf ]]
+[[ $VOXCPM_DIT_QC == cpu_q4 && $VOXCPM_PREFILL_QC == off && $VOXCPM_LM_QC == off ]]
+parse_request run --profile a12
 [[ $model == *-cfg-k12_single_v1-dit_fsq_mat19_gptq149_a12.gguf ]]
 [[ $VOXCPM_DIT_QC == off && $VOXCPM_PREFILL_QC == off && $VOXCPM_LM_QC == off ]]
 parse_request bench
@@ -48,8 +62,14 @@ done
 for bad in 0 2 -1 01 x; do
   if parse_request bench --rounds "$bad"; then exit 1; fi
 done
-bash scripts/profile.sh --list | awk -F'\t' 'NR==1 && $3!="DIT_MATMUL9" {exit 1}
-  NF!=14 || seen[$1]++ {exit 1} END{if(NR!=14) exit 1}'
+bash scripts/profile.sh --list | awk -F'\t' 'NR==1 && ($3!="DIT_F16_PACK9" || $4!="DIT_MATMUL9") {exit 1}
+  NF!=16 || seen[$1]++ {exit 1} END{if(NR!=17) exit 1}'
+
+load_profile A2
+echo '[BaseLM] prefill_fmlal 1024x4096=4 1024x1024=2 1024x128=9 4096x1024=4 casts=17 T=58' >"$tmp/mat19"
+check_paths "$tmp/mat19" 58
+echo '[BaseLM] prefill_fmlal 1024x4096=20 1024x1024=20 1024x128=20 4096x1024=10 casts=40 T=58' >"$tmp/lm10"
+if check_paths "$tmp/lm10" 58; then exit 1; fi
 
 load_profile fast
 cat >"$tmp/good" <<'LOG'
@@ -65,10 +85,21 @@ for edit in '/prefix_cond/d' 's/0.999239/0.998999/' 's/stop=1/stop=0/' 's/copy=2
   sed "$edit" "$tmp/good" >"$tmp/bad"
   if check_l4 "$tmp/bad"; then exit 1; fi
 done
-load_profile deploy
+load_profile P1B
 if check_l4 "$tmp/good"; then exit 1; fi
-sed '/QC 影子派生/d; /I8MM/d' "$tmp/good" >"$tmp/deploy"
-check_l4 "$tmp/deploy"
+{ cat "$tmp/good"; echo "[FeatEnc] matmul5 q8=56 packs=32"; } >"$tmp/feat5"
+check_l4 "$tmp/feat5"
+load_profile P1C
+if check_l4 "$tmp/feat5"; then exit 1; fi
+echo "[LocDiT] F16x9 pack9=on" >>"$tmp/feat5"
+check_l4 "$tmp/feat5"
+load_profile deploy
+check_l4 "$tmp/good"
+cp "$tmp/good" "$tmp/deploy"
+load_profile a12
+if check_l4 "$tmp/good"; then exit 1; fi
+sed '/QC 影子派生/d; /I8MM/d' "$tmp/good" >"$tmp/a12"
+check_l4 "$tmp/a12"
 
 mkdir "$tmp/AB"
 for sample in short long; do
@@ -80,21 +111,34 @@ done
 summarize_results "$tmp" 3 AB
 awk -F'\t' 'NR>1 && ($3!="r2" || $6!=1900 || $8!=1.9){exit 1} END{if(NR!=3)exit 1}' "$tmp/summary.tsv"
 
-# 全 F16 只出现四种形状，不能按 P-smoke 检查，也不能让 P-smoke 缺两种仍通过。
-for profile in deploy P1A; do
-  shapes=(1024x1024 1024x128 1024x4096 4096x1024)
-  if [[ $profile == P1A ]]; then shapes+=(32x1024 128x256); fi
+# 声明表：部署候选只跑 L2/L4；a12 全 F16、无开环参考、无 Q8 形状；性能组对 P-full 参考并完整验收。
+load_profile deploy
+[[ $full_acceptance == 0 && $replay_ref == "../$CFG_TEACHER_REF" && $expect_profile == dit-only ]]
+[[ $model == ../models/$CFG_DEPLOY && $dit_shapes == '1024x1024 1024x128 1024x4096 4096x1024 32x1024 128x256' ]]
+deploy_shapes=$dit_shapes
+load_profile a12
+[[ $full_acceptance == 0 && -z $replay_ref && $expect_profile == off && $model == ../models/$CFG_A12 ]]
+[[ $dit_shapes == '1024x1024 1024x128 1024x4096 4096x1024' ]]
+a12_shapes=$dit_shapes
+load_profile P1A
+[[ $full_acceptance == 1 && $replay_ref == "../$QAT_FULL_REF" && $dit_shapes == "$deploy_shapes" ]]
+
+# 全 F16 只出现四种形状，不能按 P-full 检查，也不能让 P-full 缺两种仍通过。
+for profile in a12 deploy P1A; do
+  load_profile "$profile"
+  read -ra shapes <<<"$dit_shapes"
   {
     echo "[dit-split] mode=auto pin_requested=1 shapes=${#shapes[@]}"
     for shape in "${shapes[@]}"; do
       echo "[dit-split] k=${shape%x*} m=${shape#*x} nth=3 加权 bounds=0,32,64,${shape#*x} cpu=5,6,7"
     done
   } >"$tmp/$profile.split"
-  awk -v profile="$profile" -f scripts/p0_split.awk "$tmp/$profile.split"
-  if sed 's/cpu=5,6,7/cpu=5,5,7/' "$tmp/$profile.split" | awk -v profile="$profile" -f scripts/p0_split.awk; then exit 1; fi
+  awk -v shapes="$dit_shapes" -f scripts/p0_split.awk "$tmp/$profile.split"
+  if sed 's/cpu=5,6,7/cpu=5,5,7/' "$tmp/$profile.split" | awk -v shapes="$dit_shapes" -f scripts/p0_split.awk; then exit 1; fi
 done
 if awk -f scripts/p0_split.awk "$tmp/deploy.split"; then exit 1; fi
-if awk -v profile=deploy -f scripts/p0_split.awk "$tmp/P1A.split"; then exit 1; fi
+if awk -v shapes="$deploy_shapes" -f scripts/p0_split.awk "$tmp/a12.split"; then exit 1; fi
+if awk -v shapes="$a12_shapes" -f scripts/p0_split.awk "$tmp/deploy.split"; then exit 1; fi
 
 # 模拟板端命令，验证 L4 失败时进程退出并保留诊断，不进入克隆合成。
 mkdir -p "$tmp/inference" "$tmp/bin" "$tmp/assets/mock"
@@ -106,6 +150,8 @@ cat >"$tmp/bin/taskset" <<'STUB'
 set -euo pipefail
 if [[ -v VOXCPM_PREFILL_DUMP ]]; then
   echo mock >"$VOXCPM_PREFILL_DUMP"
+elif [[ $* == *voxcpm-dit-replay* ]]; then
+  cat "$HOME/deploy" >&2
 elif [[ -v VOXCPM_PIPELINE_TRACE ]]; then
   cat "$HOME/deploy" "$HOME/deploy.split"
 else

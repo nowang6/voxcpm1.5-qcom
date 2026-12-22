@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 import build_gptq149_a12 as a12
+import build_gptq149_a12_pfull as pfull
 
 
 class TestBuildA12(unittest.TestCase):
@@ -22,6 +23,27 @@ class TestBuildA12(unittest.TestCase):
         self.source.write_bytes(b"fp16")
         self.output = self.root / "deploy.gguf"
         self.run = self.enterContext(patch.object(a12.subprocess, "run"))
+
+    def test_pfull_cache_checked_before_source(self):
+        cache = self.root / "cache.gguf"
+        self.enterContext(patch.object(pfull, "OUTPUT_SHA256", hashlib.sha256(b"pfull").hexdigest()))
+        # FP16 摘要故意不匹配：缓存未命中时须在校验输入处失败，而不是静默重建。
+        cache.write_bytes(b"a12")
+        with self.assertRaisesRegex(ValueError, "实验权重不匹配"):
+            pfull.build(self.source, self.output, cache=cache, device="cpu", manifest=self.root)
+        self.assertFalse(self.output.exists())
+        with (
+            patch.object(pfull, "FP16_SHA256", hashlib.sha256(b"fp16").hexdigest()),
+            self.assertRaises(FileNotFoundError),
+        ):
+            pfull.build(self.source, self.output, cache=cache, device="cpu", manifest=self.root)
+        # 命中只认产物摘要，与输入无关：不再读 FP16，也不启动量化。
+        check = self.enterContext(patch.object(pfull.scale, "check_weight"))
+        cache.write_bytes(b"pfull")
+        pfull.build(self.source, self.output, cache=cache, device="cpu", manifest=self.root)
+        self.assertTrue(self.output.samefile(cache))
+        check.assert_not_called()
+        self.run.assert_not_called()
 
     def mock_calibration(self):
         def tensor(name, dtype):

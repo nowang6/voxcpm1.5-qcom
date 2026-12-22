@@ -4,20 +4,37 @@ source "$(dirname "$0")/qc_fixture.sh"
 (
   unset MODEL
   source scripts/qc_env.sh
-  [[ $MODEL == "$CFG_DEPLOY" && $QC_ARGS == *DIT_QC=off*PREFILL_QC=off*LM_QC=off* ]]
+  [[ $MODEL == "$CFG_DEPLOY" && $QC_ARGS == *DIT_QC=cpu_q4*PREFILL_QC=off*LM_QC=off* ]]
 )
-for override in DIT_QC=cpu_q4 PREFILL_QC=cpu_q8 LM_QC=cpu_q4; do
+for override in DIT_QC_SCOPE=all PREFILL_QC=cpu_q8 LM_QC=cpu_q4; do
   if (unset MODEL; export "${override?}"; source scripts/qc_env.sh); then exit 1; fi
 done
 (
   unset MODEL
   source "$ROOT/../eval/scripts/eval_config.sh"
-  [[ $MODEL == "$CFG_DEPLOY" && $QC_ARGS == *DIT_QC=off*PREFILL_QC=off*LM_QC=off* ]]
+  [[ $MODEL == "$CFG_DEPLOY" && $QC_ARGS == *DIT_QC=cpu_q4*PREFILL_QC=off*LM_QC=off* ]]
+)
+# 评测对非部署产物保守关闭 DiT 影子；部署产物的旧拼写仍识别为部署产物。
+(
+  MODEL=$CFG_Q4
+  source "$ROOT/../eval/scripts/eval_config.sh"
+  [[ $QC_ARGS == *DIT_QC=off*PREFILL_QC=off*LM_QC=off* ]]
+)
+(
+  MODEL=voxcpm1.5-0.5b-distill-qat-P-full-fsq_mat19_gptq149_a12.gguf
+  source "$ROOT/../eval/scripts/eval_config.sh"
+  [[ $QC_ARGS == *DIT_QC=cpu_q4*PREFILL_QC=off*LM_QC=off* ]]
+)
+(
+  export DIT_QC=cpu_q4
+  MODEL=$CFG_Q4
+  source "$ROOT/../eval/scripts/eval_config.sh"
+  [[ $QC_ARGS == *DIT_QC=cpu_q4* ]]
 )
 (
   source scripts/qc_env.sh
   [[ $QC_DIT == cpu_q4 && $QC_EXPECTED_COPIES == 21 ]]
-  MODEL=$CFG_DEPLOY
+  MODEL=$CFG_A12
   source scripts/qc_env.sh
   [[ $QC_ARGS == *DIT_QC=off*PREFILL_QC=off*LM_QC=off* && $QC_EXPECTED_COPIES == 0 ]]
   [[ ! -v DIT_QC && ! -v QC_ENV && ! -v DIT_Q8_COPY_EXPECT ]]
@@ -26,13 +43,25 @@ done
   source scripts/qc_env.sh
   [[ $QC_DIT == off && ! -v DIT_QC && $QC_ENV == VOXCPM_DIT_QC=off ]]
 )
-for legacy in distill-unified distill-qat-P-smoke cfg-qat-P-smoke; do
+for legacy in distill-unified distill-qat-P-fixture cfg-qat-P-fixture; do
   (
     MODEL=voxcpm1.5-0.5b-$legacy-q4_0.gguf
     source scripts/qc_env.sh
     [[ $QC_DIT == cpu_q4 && $QC_EXPECTED_COPIES == 21 ]]
   )
 done
+# 部署产物的迁移别名与带目录前缀拼写须与规范名得到同一组默认值（与 model_profile 同一规范化）。
+(
+  MODEL=voxcpm1.5-0.5b-distill-qat-P-full-fsq_mat19_gptq149_a12.gguf
+  source scripts/qc_env.sh
+  [[ $QC_DIT == cpu_q4 && $QC_EXPECTED_COPIES == 21 ]]
+  [[ $QC_ARGS == *DIT_QC=cpu_q4*PREFILL_QC=off*LM_QC=off* ]]
+)
+(
+  MODEL=../models/$CFG_DEPLOY
+  source scripts/qc_env.sh
+  [[ $QC_DIT == cpu_q4 && $QC_ARGS == *DIT_QC=cpu_q4* ]]
+)
 (
   source scripts/qc_env.sh
   [[ $QC_DIT == cpu_q4 ]]
@@ -79,11 +108,11 @@ if (MODEL=unknown-no-local-copy.gguf; source scripts/qc_env.sh); then exit 1; fi
 if (LM_QC=repack_only; source scripts/qc_env.sh); then exit 1; fi
 if (MODEL=${MODEL/q4_0/dit_fsq_lm10-f16-q4_0} PREFILL_QC=cpu_q8; source scripts/qc_env.sh); then exit 1; fi
 (
-  QC_ENV='VOXCPM_PREFILL_AUDIO_ONLY=on VOXCPM_VAE_REPACK=q8 VOXCPM_VAE_STREAM_DW=on VOXCPM_VAE_Q8_LANE=on'
+  QC_ENV='VOXCPM_PREFILL_AUDIO_ONLY=on VOXCPM_VAE_REPACK=q8 VOXCPM_VAE_STREAM_DW=on VOXCPM_VAE_Q8_LANE=on VOXCPM_FEAT_MATMUL5=on VOXCPM_DIT_F16_PACK9=on'
   source scripts/qc_env.sh
-  [[ $QC_ARGS == *PREFILL_AUDIO_ONLY=on*VAE_REPACK=q8*VAE_STREAM_DW=on*VAE_Q8_LANE=on* ]]
+  [[ $QC_ARGS == *PREFILL_AUDIO_ONLY=on*VAE_REPACK=q8*VAE_STREAM_DW=on*VAE_Q8_LANE=on*FEAT_MATMUL5=on*DIT_F16_PACK9=on* ]]
 )
-for invalid in VAE_Q8_LANE=yes VAE_FUSE=true VAE_REPACK=q88 UNKNOWN=on PREFILL_QC=xxx LM_QC_SCOPE=foo DIT_QC_LAYERS=1,,2; do
+for invalid in DIT_F16_PACK9=bad FEAT_MATMUL5=all VAE_Q8_LANE=yes VAE_FUSE=true VAE_REPACK=q88 UNKNOWN=on PREFILL_QC=xxx LM_QC_SCOPE=foo DIT_QC_LAYERS=1,,2; do
   if (QC_ENV="VOXCPM_$invalid"; source scripts/qc_env.sh); then exit 1; fi
 done
 for repack in off q4; do
@@ -91,7 +120,7 @@ for repack in off q4; do
 done
 
 # 无主机副本时，与 qc_model_test.sh 的 P 布局相同，须允许显式重排。
-for suffix in cfg-qat-P-smoke-fsq_lm10 distill-qat-P-smoke-fsq_lm10-f16-q4_0; do
+for suffix in cfg-qat-P-fixture-fsq_lm10 distill-qat-P-fixture-fsq_lm10-f16-q4_0; do
   (
     MODEL=voxcpm1.5-0.5b-$suffix.gguf
     source scripts/qc_env.sh

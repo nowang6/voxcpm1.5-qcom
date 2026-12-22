@@ -544,8 +544,9 @@ ggml_tensor* LocDiTModel::swiglu_mlp(ggml_context* ctx, ggml_tensor* x, const Lo
     // [inter,S,B] 全宽读写 + 一个节点同步（AR 循环每帧 36 组 MLP）。
     // 语义仍为 silu(src0)·src1（gate 走 silu），与分步 silu(gate)·up 一致。
     const bool student9 = config_.use_distill;
-    ggml_tensor* gate = dit_mul_mat(ctx, lw.gate_proj, x, student9, protected_q8_);
-    ggml_tensor* up = dit_mul_mat(ctx, lw.up_proj, x, student9, protected_q8_);
+    DitF16Input shared;
+    ggml_tensor* gate = dit_mul_mat(ctx, lw.gate_proj, x, student9, protected_q8_, &shared);
+    ggml_tensor* up = dit_mul_mat(ctx, lw.up_proj, x, student9, protected_q8_, &shared);
     return dit_mul_mat(ctx, lw.down_proj, ggml_swiglu_split(ctx, gate, up), student9, protected_q8_);
 }
 
@@ -580,9 +581,10 @@ ggml_tensor* LocDiTModel::gqa_attention(ggml_context* ctx, ggml_tensor* x, int s
 
     // mul_mat → q:[nH*D, S, B], k/v:[nKV*D, S, B]
     const bool student9 = config_.use_distill;
-    ggml_tensor* q = dit_mul_mat(ctx, lw.q_proj, x, student9);
-    ggml_tensor* k = dit_mul_mat(ctx, lw.k_proj, x, student9);
-    ggml_tensor* v = dit_mul_mat(ctx, lw.v_proj, x, student9);
+    DitF16Input shared;
+    ggml_tensor* q = dit_mul_mat(ctx, lw.q_proj, x, student9, false, &shared);
+    ggml_tensor* k = dit_mul_mat(ctx, lw.k_proj, x, student9, false, &shared);
+    ggml_tensor* v = dit_mul_mat(ctx, lw.v_proj, x, student9, false, &shared);
 
     // 先 reshape 到 [D, nH/nKV, S, B]：
     // col-major [nH*D, S, B] → col-major [D, nH, S, B] 是合法 reshape，

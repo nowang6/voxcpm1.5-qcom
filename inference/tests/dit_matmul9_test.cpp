@@ -8,11 +8,18 @@
 
 #include "../src/dit-matmul-split.h"
 #include "../src/dit-matmul.h"
+#include "../src/p0-options.h"
 #include "voxcpm/backend.h"
 #include "voxcpm/context.h"
 
 using namespace voxcpm;
 namespace {
+using Shape = std::pair<int, int>;
+// 蒸馏 DiT 的四种 F16 九列形状；Q8 内核只在其中两种 MLP 形状上启用。
+constexpr Shape kShapes[] = {{1024, 128}, {1024, 1024}, {1024, 4096}, {4096, 1024}};
+// 回退判定与 m 无关，省掉重复的 1024x1024。
+constexpr Shape kFallbackShapes[] = {{1024, 128}, {1024, 4096}, {4096, 1024}};
+
 bool check(int k, int m, bool q8, int threads) {
     VoxCPMBackend backend(threads);
     VoxCPMContext weights(ContextType::Graph, 64, 64), graph(ContextType::Graph, 128, 128);
@@ -55,7 +62,14 @@ bool check(int k, int m, bool q8, int threads) {
         if (dit_mul_mat(ctx, w, x, true, true)->op != (use ? GGML_OP_CUSTOM : GGML_OP_MUL_MAT)) return false;
     }
     auto* ref = ggml_mul_mat(ctx, w, x);
-    auto* fast = dit_mul_mat(ctx, w, x, true, true);
+    DitF16Input shared;
+    auto* fast = dit_mul_mat(ctx, w, x, true, true, &shared);
+    if (!q8 && supported && p0_enabled("VOXCPM_DIT_F16_PACK9")) {
+        auto* other = dit_mul_mat(ctx, w, x, true, true, &shared);
+        if (!shared.half || shared.half != fast->src[1] || shared.half != other->src[1] ||
+            shared.half->op != GGML_OP_CUSTOM)
+            return false;
+    }
     ggml_set_output(ref);
     ggml_set_output(fast);
     auto* g = graph.new_graph();
@@ -167,8 +181,9 @@ int main() {
     setenv("VOXCPM_DIT_MATMUL9", "all", 1);
     unsetenv("VOXCPM_DIT_FMLAL");
     std::fprintf(stderr, "FMLAL=%d I8MM=%d\n", dit9_f16_enabled(), dit9_q8_enabled());
+    unsetenv("VOXCPM_DIT_F16_PACK9");
     for (int threads : {1, 2, 3})
-        for (auto [k, m] : {std::pair{1024, 128}, {1024, 1024}, {1024, 4096}, {4096, 1024}})
+        for (auto [k, m] : kShapes)
             for (bool q8 : {false, true}) {
                 if (q8 && k != 4096 && m != 4096) continue;
                 if (!check(k, m, q8, threads)) {
@@ -176,7 +191,14 @@ int main() {
                     return 1;
                 }
             }
-    for (auto [k, m] : {std::pair{1024, 128}, {1024, 4096}, {4096, 1024}})
+    setenv("VOXCPM_DIT_F16_PACK9", "on", 1);
+    for (int threads : {1, 2, 3})
+        for (auto [k, m] : kShapes)
+            if (!check(k, m, false, threads)) {
+                std::fprintf(stderr, "FAIL pack9 k=%d m=%d threads=%d\n", k, m, threads);
+                return 1;
+            }
+    for (auto [k, m] : kFallbackShapes)
         for (bool q8 : {false, true}) {
             if (q8 && k != 4096 && m != 4096) continue;
             if (!check_ggml_fallback(k, m, q8)) {
@@ -184,5 +206,6 @@ int main() {
                 return 1;
             }
         }
-    std::fprintf(stderr, "dit9: 72 cases bitwise equal, ggml fallback shapes checked\n");
+    // 每个 check() 跑 4 组输入：基线 3 线程 × (4 F16 + 2 Q8) × 4 = 72，pack9 3 × 4 × 4 = 48。
+    std::fprintf(stderr, "dit9: 72 baseline + 48 pack9 cases bitwise equal, ggml fallback shapes checked\n");
 }

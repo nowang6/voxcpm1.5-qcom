@@ -4,7 +4,7 @@ VoxCPM1.5 在 Linux x86_64 主机上导出、量化和验证，在高通 ARM64 �
 VoxCPM1.5 官方 DiT 通过有条件、无条件两路计算 CFG。[CFG 蒸馏](../cfg-distill/README.md)学生 `k12_single_v1` 只算一路。默认 CFG-PTQ 产物 `q4_0` 的 L0 通过，L1 与主机 L2 未通过，详见[量化验收快照](../quantization/README.md#验收快照)。
 唯一合成入口 `tts-bin` 接收目标文本、参考音色特征和转写，输出 44.1 kHz PCM16 WAV。
 
-主机[日常测试](../inference/unit-test-plan.md)共 27 项。[GPTQ149-A12](../quantization/q8-gptq-refine-results.md) 关闭三个影子开关后通过主机与 QCS8550 L4；`dit_fsq_lm10` 已通过 SM6650 L4。评测特征和脚本已迁移，质量评分待实测。两端对照见[项目性能与验收](performance-and-acceptance.md)。
+主机[日常测试](../inference/unit-test-plan.md)共 27 项。默认 P-full + A12 仅开启 DiT MLP 重排，已通过主机与 QCS8550 L4。原版 [GPTQ149-A12](../quantization/q8-gptq-refine-results.md) 关闭三个影子开关后通过主机与 QCS8550 L4；`dit_fsq_lm10` 已通过 SM6650 L4。评测特征和脚本已迁移，质量评分待实测。两端对照见[项目性能与验收](performance-and-acceptance.md)。
 
 - 修改模型或量化策略时，先核对[产物契约](../model-export/README.md#产物契约)和[验收范围](#5-验证与误差归因)。
 - 修改推理代码时，先看[生成流程](#3-一次合成如何执行)和[运行时约束](#6-推理运行时)。
@@ -148,7 +148,7 @@ GQA 由 `flash_attn_ext` 直接处理不同的查询头和 KV 头数量，禁止
 [影子权重实现](../inference/src/seq-qc.cpp)为选中的矩阵分配同形副本，按需复制或重量化，写入 CPU REPACK 缓冲区供 I8MM 内核使用。
 原始 GGUF 保持不变。无 I8MM 的 x86 主机跳过派生，主机对拍无法代替设备复验。
 
-默认部署的 GPTQ149-A12 关闭三项影子。下表列出基础量化策略的复验配置。
+默认部署 P-full + A12 关闭 Prefill 和 LM 影子，仅重排 21 个 DiT Q8_0 矩阵。原版 A12 关闭三项影子。下表列出基础量化策略的复验配置。
 
 | 调用阶段 | `q4_0` 复验配置 | 影响范围 |
 |---|---|---|
@@ -271,6 +271,7 @@ D3～D7、D11 与模型规模相关。更新结论时追加新编号并保留原
 | D12 | CFG 单分支 DiT 的 QAT 只做权重伪量化训练，按含激活路径选模 | 端侧开环偏差主要来自 ggml 对量化权重矩阵乘输入的动态 Q8_0 激活量化（[退化分析 §7.4](../dit-qat-distill/docs/training-P-lr1e-6-degradation.md)），该口径的激活伪量化 STE 在 P、A 两种布局的 2,000 步对照中均未超过仅权重训练：含激活 rel_l2 P 为 1.542e-2 对 1.457e-2，A 为 2.496e-2 对 2.322e-2，训练 Lv 降幅 15%～18% 对 76%。激活量化误差是输入相关的零均值噪声，恒等 STE 下权重只能补偿其偏置部分；仅权重训练的收益会迁移到含激活路径（rel_l2 −24% / −23%）。P 布局配方为 lr 1e-7 + 固定块尺度 + 单步目标，`--select_path alt` |
 | D13 | 全部 decoder Q8 的 A 布局不投入训练，候选转向 M 或 Q/K 保留 F16 的保护布局 | 两路径 PTQ 的含激活 p1：P 0.9748、M 0.9649、A 0.9207，M→A 的 32 个注意力矩阵贡献主要退化（Lv@0.7 +92%），首层 MLP 代价温和（P→M p1 −0.010，与 D4 的旧模型结论不同）。A 经 2,000 步仅权重训练后含激活 rel_l2 2.32e-2，仍比未训练的 P 高 20%。A 的板端收益未测：量化器尚无 `--dit-layout`，端侧只允许重排 P 的 21 个 SwiGLU 矩阵 |
 | D14 | VAE 兼容 SDOT 内核的逐块乘加与 ggml `ggml_vec_dot_q8_0_q8_0` 同用 `vmlaq` 内建函数，并沿用 ggml-cpu 目标的编译器默认浮点收缩，不得为该文件单独关闭收缩 | 兼容内核靠复现 ggml 的归约顺序保持逐位。NDK clang 把 `vmlaq_n_f32`/`vmlaq_f32` 收缩为 FMLA，GCC 不收缩；原实现写成显式 `vmul`+`vadd`/`vfma` 并加 `-ffp-contract=off`，在 QCS8550（GCC）逐位，在 SM6650（clang）差 1 ulp：`prefill-matmul-test`、`vae-repack-test`、`vae-stream-kernel-test` 失败，B4 与 AB 的 WAV 与 R0 不逐位（max\|Δ\|=233/32768）。修复后三个测试在 SM6650 通过，B4、AB、P1-A 的 L4 与计时 WAV 恢复逐位；QCS8550 按 GCC 不收缩的性质数值不变，修复后未复测 |
+| D15 | 修正 D14 对 GCC 的推断。QCS8550 的 GCC 11 单行 SDOT 路径显式保留乘法舍入，双行继续用 `vmlaq_f32`，NDK clang 维持 D14 | 反汇编确认 ggml 单行 `vmlaq_n_f32` 生成 FMUL 和 FADD，双行 `vmlaq_f32` 生成 FMLA。兼容内核原先两者均为 FMLA，导致 `vae-repack-test full` 在 Q8_0 1024×128×16 三线程下相差 1 ulp。换编译器后须用同构建的测试和推理程序复验。 |
 
 ## 9. 代码检查与守卫
 

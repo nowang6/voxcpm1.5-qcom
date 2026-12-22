@@ -7,10 +7,10 @@
 | `official-fp16.gguf` | 官方双分支 | 全 F16 | 官方对拍 |
 | `cfg-k12_single_v1-fp16.gguf` | CFG 学生 | F | 第一阶段 FP16 基准 |
 | `cfg-k12_single_v1-q4_0.gguf` | CFG-PTQ | P | 默认量化，对拍未通过 |
-| `cfg-k12_single_v1-dit_fsq_mat19_gptq149_a12.gguf` | CFG-PTQ | F | 常规部署 GPTQ149-A12，三个影子开关全关 |
+| `cfg-k12_single_v1-dit_fsq_mat19_gptq149_a12.gguf` | CFG-PTQ | F | 回退预设 `a12`，原版 GPTQ149-A12，三个影子开关全关 |
 | `cfg-k12_single_v1-dit_fsq_lm10.gguf` | CFG-PTQ | F | 旧部署对照，三个影子开关全关 |
-| `cfg-qat-P-smoke-fp16.gguf` | CFG-QAT | F | P-smoke 自身的 FP16 基准 |
-| `cfg-qat-P-smoke-fsq_lm10.gguf` | CFG-QAT | P | 链路与性能实验 |
+| `cfg-qat-P-full-fp16.gguf` | CFG-QAT | F | P-full 同源 FP16 基准 |
+| `cfg-qat-P-full-fsq_mat19_gptq149_a12.gguf` | CFG-QAT | P | 默认 `deploy`（`pfull-a12`），与 R0、AB、P1-A 共用模型，DiT 仅重排 21 个 Q8_0 |
 
 `official`、`cfg`、`cfg-qat` 标记训练来源。后两类带检查点或实验名，最后一段标记量化策略。新实验使用独立名称，避免覆盖同名 QAT 产物。自定义文件名运行 `quantization/run_qa.sh` 时显式传入同源 `FP16_GGUF`。
 

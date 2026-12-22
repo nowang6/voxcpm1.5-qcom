@@ -10,12 +10,12 @@
 #   eval/scripts/device_eval.sh stop    # 终止设备端循环 + 恢复 governor
 #
 # 生成配置（run_device.sh.tmpl）：seed=42 cfg=2.0 threads=3 OMP_NUM_THREADS=3 taskset e0，--backend cpu；
-# 默认 DiT、prefill、LM 影子均关闭，timesteps=10，原速。
+# 默认部署产物仅重排 DiT MLP（cpu_q4 + mlp），prefill、LM 影子关闭；其他模型三影子均关闭。timesteps=10，原速。
 #
 # 可用环境变量覆盖：
 #   EVAL_LANG=<zh|en|hard_zh|hard_en>  评测子集（默认 zh；勿用 LANG，会撞 locale 变量）
 #   RESULTS_ROOT=<结果根>              默认 <eval>/results/<MODEL 去掉 gguf>
-#   MODEL=<models/ 下的 gguf 文件名>   默认 dit_fsq_mat19_gptq149_a12，三组影子关闭
+#   MODEL=<models/ 下的 gguf 文件名>   默认 pfull-a12，仅重排 DiT MLP
 #   REPO_ROOT=<仓库根>                 默认脚本所在 eval/ 的上一级
 #   DIT_QC / DIT_QC_SCOPE / DIT_QC_LAYERS / PREFILL_QC / LM_QC / TIMESTEPS
 #                                    空值使用默认配置。

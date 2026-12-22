@@ -12,8 +12,10 @@
 #include <cstring>
 #include <vector>
 
+#include "feat-matmul.h"
 #include "ggml-backend.h"
 #include "ggml-cpu.h"
+#include "p0-options.h"
 #include "voxcpm/backend.h"
 #include "voxcpm/seq-qc.h"
 #include "voxcpm/weight-store.h"
@@ -245,21 +247,22 @@ ggml_tensor* FeatEncoderModel::linear_bias(ggml_context* ctx, ggml_tensor* w, gg
     return ggml_add(ctx, y, to_f32(ctx, b));
 }
 
-ggml_tensor* FeatEncoderModel::swiglu_mlp(ggml_context* ctx, ggml_tensor* x, const FeatEncoderLayerWeights& lw) const {
+ggml_tensor* FeatEncoderModel::swiglu_mlp(ggml_context* ctx, ggml_tensor* x, const FeatEncoderLayerWeights& lw,
+                                          FeatMatmul& mat) const {
     // SwiGLU 融合（GGML_OP_GLU）：与 base-lm/residual-lm 同款，省一次全宽读写
     // B>1 时 x 是 [H, S, B] 3D：mul_mat 会按 batch 拆成 B 次 [·, S] 微 GEMM，
     // 2D 化为 [H, S*B]（列主序块布局等价，单次大 GEMM）；出参由调用方按需
     // reshape 回 3D
     const bool is_3d = ggml_n_dims(x) >= 3;
     ggml_tensor* x2 = is_3d ? ggml_reshape_2d(ctx, x, x->ne[0], x->ne[1] * x->ne[2]) : x;
-    ggml_tensor* gate = ggml_mul_mat(ctx, lw.gate_proj, x2);
-    ggml_tensor* up = ggml_mul_mat(ctx, lw.up_proj, x2);
+    ggml_tensor* gate = mat.project(ctx, lw.gate_proj, x2);
+    ggml_tensor* up = mat.project(ctx, lw.up_proj, x2);
     ggml_tensor* h = ggml_swiglu_split(ctx, gate, up);
     if (is_3d) {
         // h 首维是 inter（与 x 的 H 不同），batch 维结构沿用 x 的 ne[1]/ne[2]
         h = ggml_reshape_3d(ctx, h, h->ne[0], x->ne[1], x->ne[2]);
     }
-    return ggml_mul_mat(ctx, lw.down_proj, h);
+    return mat.project(ctx, lw.down_proj, h);
 }
 
 ggml_tensor* FeatEncoderModel::apply_rope(ggml_context* ctx, ggml_tensor* x, int seq_len) const {
@@ -278,7 +281,7 @@ ggml_tensor* FeatEncoderModel::apply_rope(ggml_context* ctx, ggml_tensor* x, int
 }
 
 ggml_tensor* FeatEncoderModel::gqa_attention(ggml_context* ctx, ggml_tensor* x, int seq_len,
-                                             const FeatEncoderLayerWeights& lw) const {
+                                             const FeatEncoderLayerWeights& lw, FeatMatmul& mat) const {
     const int D = config_.head_dim;
     const int nH = config_.n_heads;
     const int nKV = config_.n_kv_heads;
@@ -290,9 +293,9 @@ ggml_tensor* FeatEncoderModel::gqa_attention(ggml_context* ctx, ggml_tensor* x, 
     // 2D 化（[H, S*B] 列主序块布局等价）：3D src1 会被 mul_mat 按 batch 拆成
     // B 次 [·, S] 微 GEMM，单次大 GEMM 才能吃满算力（prefill B=130 时的关键）
     ggml_tensor* x2 = ggml_reshape_2d(ctx, x, x->ne[0], x->ne[1] * B);
-    ggml_tensor* q = ggml_mul_mat(ctx, lw.q_proj, x2);
-    ggml_tensor* k = ggml_mul_mat(ctx, lw.k_proj, x2);
-    ggml_tensor* v = ggml_mul_mat(ctx, lw.v_proj, x2);
+    ggml_tensor* q = mat.project(ctx, lw.q_proj, x2);
+    ggml_tensor* k = mat.project(ctx, lw.k_proj, x2);
+    ggml_tensor* v = mat.project(ctx, lw.v_proj, x2);
 
     // [nH*D, S, B] → [D, nH, S, B]（col-major 合法 reshape，(d,h) ↔ head=h）
     q = ggml_reshape_4d(ctx, q, D, nH, seq_len, B);
@@ -319,20 +322,20 @@ ggml_tensor* FeatEncoderModel::gqa_attention(ggml_context* ctx, ggml_tensor* x, 
     attn = ggml_reshape_3d(ctx, attn, nH * D, seq_len, B);
     // o_proj 同 q/k/v 的 2D 化（单次大 GEMM），出参 reshape 回 [H, S, B]
     attn = ggml_reshape_2d(ctx, attn, nH * D, seq_len * B);
-    attn = ggml_mul_mat(ctx, lw.o_proj, attn);  // [H, S*B]
+    attn = mat.project(ctx, lw.o_proj, attn);  // [H, S*B]
     return ggml_reshape_3d(ctx, attn, config_.hidden_size, seq_len, B);
 }
 
 ggml_tensor* FeatEncoderModel::decoder_layer(ggml_context* ctx, ggml_tensor* x, int seq_len,
-                                             const FeatEncoderLayerWeights& lw) const {
+                                             const FeatEncoderLayerWeights& lw, FeatMatmul& mat) const {
     ggml_tensor* res = x;
     ggml_tensor* n = rms_norm(ctx, x, lw.input_layernorm);
-    ggml_tensor* attn = gqa_attention(ctx, n, seq_len, lw);
+    ggml_tensor* attn = gqa_attention(ctx, n, seq_len, lw, mat);
     ggml_tensor* h = ggml_add(ctx, res, attn);
 
     res = h;
     n = rms_norm(ctx, h, lw.post_attention_layernorm);
-    ggml_tensor* mlp = swiglu_mlp(ctx, n, lw);
+    ggml_tensor* mlp = swiglu_mlp(ctx, n, lw, mat);
     return ggml_add(ctx, res, mlp);
 }
 
@@ -347,7 +350,7 @@ FeatEncoderOutputs FeatEncoderModel::forward_step(VoxCPMContext& vctx, ggml_tens
     VOXCPM_ASSERT(pred_feat->ne[0] == config_.in_dim);
     VOXCPM_ASSERT(ggml_n_dims(pred_feat) >= 2);
 
-    const int P = static_cast<int>(pred_feat->ne[1]);  // patch 内帧数（AR 单步=2）
+    const int P = static_cast<int>(pred_feat->ne[1]);  // patch 内帧数（AR 单步=4）
     const int S = P + 1;                               // 拼 special_token 后序列长
     const int H = config_.hidden_size;
     const int B = static_cast<int>(std::max<int64_t>(1, pred_feat->ne[2]));
@@ -396,13 +399,15 @@ FeatEncoderOutputs FeatEncoderModel::forward_step(VoxCPMContext& vctx, ggml_tens
                      : use_layers ? "paired"
                                   : "fallback-reduction",
                      S % 2 ? "fallback-reduction" : "paired");
+    FeatMatmul mat{!sequence && B == 1 && S == 5 && p0_enabled("VOXCPM_FEAT_MATMUL5")};
     // 各层均在 patch 内执行非因果注意力
     for (int i = 0; i < config_.n_layer; ++i) {
         auto layer = use_layers ? seq_layers_[i] : weights_.layers[i];
         // down 的激活是 [K,S,B]，ggml 按 S 判断单双行。
         if (repack_only_ && S % 2) layer.down_proj = weights_.layers[i].down_proj;
-        x = decoder_layer(ctx, x, S, layer);
+        x = decoder_layer(ctx, x, S, layer, mat);
     }
+    if (mat.enabled) std::fprintf(stderr, "[FeatEnc] matmul5 q8=%d packs=%d\n", mat.hits, mat.packs);
     x = rms_norm(ctx, x, weights_.norm_weight);  // [H, S, B]
 
     // 取 position 0（special token 位）：B==1 → [H]（历史契约）；B>1 →

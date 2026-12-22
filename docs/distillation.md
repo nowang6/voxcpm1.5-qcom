@@ -15,7 +15,7 @@
 
 在 [cfg-distill](../cfg-distill/README.md) 中冻结官方教师，训练学生用一次前向预测教师有条件、无条件两路合成的速度场。每步从 2 × 9 行降为 9 行。学生增加零初始化的 `cfg_mlp`，训练和推理都使用 `w = 2.0`，关闭 dt 嵌入。
 
-当前学生是 K12 单音色的 `k12_single_v1/final`。训练复现时先核对[首步 loss](../cfg-distill/README.md#首步-loss-基准)。常规部署从该检查点直接导出并量化为 `dit_fsq_mat19_gptq149_a12`，跳过第二阶段。
+当前学生是 K12 单音色的 `k12_single_v1/final`。训练复现时先核对[首步 loss](../cfg-distill/README.md#首步-loss-基准)。该检查点作为冻结的 QAT 教师。默认部署使用第二阶段 QAT 学生 `P-full/final` 和 GPTQ149-A12 上游。直接量化的 CFG-PTQ 原版 A12 保留为回退。
 
 ## 第二阶段 · DiT 量化感知蒸馏
 
@@ -23,7 +23,7 @@
 
 - [单步损失 Lv](../dit-qat-distill/dit_qat/losses.py) 在相同输入上比较速度场。可选的轨迹损失 Ltraj 从教师状态起步，比较学生连续求解的轨迹。
 - [布局表](../config/dit_layouts.json) 指定量化哪些矩阵。当前 P 配方只对第 1～7 层的 21 个 SwiGLU 矩阵做权重伪量化，固定块尺度，学习率为 `1e-7`，用 `--select_path alt` 按含激活量化的路径选模。实验依据见 [W8A8 方案 §6](../dit-qat-distill/docs/qat-w8a8-plan.md)。
-- 学生导出为 91 键 FP32 主权重。按[实验检查点流程](../model-export/README.md#实验检查点)生成 FP16 GGUF，再用量化器实现目标布局。P-smoke 只验证链路和性能，完整训练及语音质量仍待验收。
+- 学生导出为 91 键 FP32 主权重。按[实验检查点流程](../model-export/README.md#实验检查点)生成 FP16 GGUF，再用量化器实现目标布局。P-full 已完成 28,620 步训练，常规部署和性能预设共用 P-full + A12。客观质量评分仍待实测。
 
 ## 交接和验收
 
@@ -36,4 +36,4 @@
 | 导出和执行是否正确 | 每个候选与自身检查点做单步、轨迹和[同源开环](quantization-qa.md#41-cfg-单分支-dit-开环对拍)，复核 GGUF 类型和字节 |
 | 能否部署 | 按[量化 QA](quantization-qa.md)和[推理说明](../inference/README.md)执行 L0～L4，使用相同影子配置测质量与 RTF |
 
-`dit_fsq_mat19_gptq149_a12` 保留 DiT 全 F16，P-smoke 的 `fsq_lm10` 使用 P 布局。两者直接比较会同时改变训练来源和 DiT 精度。路径、来源和实验名见[模型变体](model-variants.md)。
+`dit_fsq_mat19_gptq149_a12` 保留 DiT 全 F16，P-full + A12 使用 P 布局。两者直接比较会同时改变训练来源和 DiT 精度。路径、来源和实验名见[模型变体](model-variants.md)。

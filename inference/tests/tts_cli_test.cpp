@@ -19,13 +19,17 @@ int main(int, char** argv) {
     unsetenv("VOXCPM_DIT_QC_SCOPE");
     unsetenv("VOXCPM_PREFILL_QC");
     unsetenv("VOXCPM_DIT_FMLAL");
+    // 测试程序自身不是部署产物：三影子全关，须显式开启。
     apply_tts_qc_defaults(live.model_path);
-    if (std::string(std::getenv("VOXCPM_DIT_QC")) != "cpu_q4" ||
-        std::string(std::getenv("VOXCPM_DIT_QC_SCOPE")) != "mlp" || !voxcpm::seq_qc_spec_from_env().enable)
+    if (std::string(std::getenv("VOXCPM_DIT_QC")) != "off" ||
+        std::string(std::getenv("VOXCPM_DIT_QC_SCOPE")) != "mlp" || voxcpm::seq_qc_spec_from_env().enable ||
+        voxcpm::lm_qc_spec_from_env().enable || std::getenv("VOXCPM_DIT_FMLAL"))
         return 3;
-    if (!voxcpm::dit_preserve_precision(true, std::string(std::getenv("VOXCPM_DIT_QC")) == "cpu_q4",
-                                        std::getenv("VOXCPM_DIT_QC_SCOPE")) ||
-        std::getenv("VOXCPM_DIT_FMLAL"))
+    // 显式开启仍受单分支精度保护。
+    setenv("VOXCPM_DIT_QC", "cpu_q4", 1);
+    apply_tts_qc_defaults(live.model_path);
+    if (std::string(std::getenv("VOXCPM_DIT_QC")) != "cpu_q4" || voxcpm::seq_qc_spec_from_env().enable ||
+        !voxcpm::dit_preserve_precision(true, true, std::getenv("VOXCPM_DIT_QC_SCOPE")))
         return 8;
 
     setenv("VOXCPM_DIT_QC", "off", 1);
@@ -44,7 +48,18 @@ int main(int, char** argv) {
     unsetenv("VOXCPM_DIT_QC");
     unsetenv("VOXCPM_PREFILL_QC");
     unsetenv("VOXCPM_LM_QC");
+    unsetenv("VOXCPM_DIT_QC_SCOPE");
+    // 默认部署产物：仅重排 DiT MLP，Prefill 与 LM 关闭。
     apply_tts_qc_defaults(std::filesystem::path(Options{}.model_path).filename());
+    if (std::string(std::getenv("VOXCPM_DIT_QC")) != "cpu_q4" ||
+        std::string(std::getenv("VOXCPM_DIT_QC_SCOPE")) != "mlp" || voxcpm::seq_qc_spec_from_env().enable ||
+        voxcpm::lm_qc_spec_from_env().enable)
+        return 10;
+    unsetenv("VOXCPM_DIT_QC");
+    unsetenv("VOXCPM_PREFILL_QC");
+    unsetenv("VOXCPM_LM_QC");
+    // 改名或复制的部署产物按文件名不再识别，同样全关，不会静默派生 prefill/LM 副本。
+    apply_tts_qc_defaults("copy-" + std::filesystem::path(Options{}.model_path).filename().string());
     if (std::string(std::getenv("VOXCPM_DIT_QC")) != "off" || voxcpm::seq_qc_spec_from_env().enable ||
         voxcpm::lm_qc_spec_from_env().enable)
         return 9;

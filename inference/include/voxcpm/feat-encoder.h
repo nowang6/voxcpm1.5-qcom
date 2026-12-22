@@ -19,6 +19,7 @@
 #include "voxcpm/context.h"
 
 namespace voxcpm {
+struct FeatMatmul;
 
 class VoxCPMBackend;
 class VoxCPMWeightStore;
@@ -150,10 +151,13 @@ class FeatEncoderModel {
    private:
     ggml_tensor* rms_norm(ggml_context* ctx, ggml_tensor* x, ggml_tensor* weight) const;
     ggml_tensor* linear_bias(ggml_context* ctx, ggml_tensor* w, ggml_tensor* b, ggml_tensor* x) const;
-    ggml_tensor* swiglu_mlp(ggml_context* ctx, ggml_tensor* x, const FeatEncoderLayerWeights& lw) const;
+    ggml_tensor* swiglu_mlp(ggml_context* ctx, ggml_tensor* x, const FeatEncoderLayerWeights& lw,
+                            FeatMatmul& mat) const;
     ggml_tensor* apply_rope(ggml_context* ctx, ggml_tensor* x, int seq_len) const;
-    ggml_tensor* gqa_attention(ggml_context* ctx, ggml_tensor* x, int seq_len, const FeatEncoderLayerWeights& lw) const;
-    ggml_tensor* decoder_layer(ggml_context* ctx, ggml_tensor* x, int seq_len, const FeatEncoderLayerWeights& lw) const;
+    ggml_tensor* gqa_attention(ggml_context* ctx, ggml_tensor* x, int seq_len, const FeatEncoderLayerWeights& lw,
+                               FeatMatmul& mat) const;
+    ggml_tensor* decoder_layer(ggml_context* ctx, ggml_tensor* x, int seq_len, const FeatEncoderLayerWeights& lw,
+                               FeatMatmul& mat) const;
 
     FeatEncoderConfig config_;
     FeatEncoderWeights weights_;

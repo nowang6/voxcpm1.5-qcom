@@ -25,16 +25,17 @@ x86_64 Linux 上安装 AArch64 交叉工具链和 QEMU 用户态模拟器（`qem
 | unit | `prompt-feat`、`vae-stream-layout`、`vae-pipeline`、`timestretch` | 参考特征布局、历史帧、尾包、队列与变速 |
 | unit | `tokenizer`、`model-config`、`weight-store`、`io-utils` | 分词、采样率和步长、权重加载、输入输出与异常处理 |
 | graph | `backend`、`kv-cache`、`fsq`、`cfm` | 图内存复用、缓存写入、量化边界、Euler 与 CFG |
-| graph | `f16-qo`、`dit-matmul9` | F16 投影、九列矩阵乘与 ggml 回退 |
+| graph | `f16-qo`、`dit-matmul9` | F16 投影、九列矩阵乘与 ggml 回退。P1-C 增加四种 F16 形状、1～3 线程、四种输入的 48 组逐位对照，同时检查共享打包 |
+| graph | `feat-matmul5` | FeatEncoder 四种投影、1～3 线程、零值与量化边界、共享打包、非连续和批量输入回退。ARM DotProd 上逐位比较 ggml，x86 检查回退 |
 | graph | `prefill-audio-only`、`repack-only`、`prefill-matmul`、`vae-repack`、`vae-stream-kernel` | [P0 优化路径](README.md#prefill-和-audiovae-实验开关)与参考实现对照 |
 
 ## 真实模型与音频
 
-准备[候选模型、分词器、参考音色和转写](README.md#准备输入)。音频测试默认使用 `dit_fsq_mat19_gptq149_a12`，三个影子开关全关。可用 `PCM_TEST_MODEL` 指定其他同版本 GGUF 的绝对路径。
+准备[候选模型、分词器、参考音色和转写](README.md#准备输入)。音频测试默认使用 `pfull-a12`，三个影子开关全关。可用 `PCM_TEST_MODEL` 指定其他同版本 GGUF 的绝对路径。
 
 - [pcm-sink](tests/pcm_sink_integration_test.sh) 固定生成 1、2、3、4、7 个 patch，逐次核对实际帧数和每个 patch 的 7056 个采样点。检查回调取消、异常和 PCM 与 WAV 一致性，并逐字节比较 7 个 patch 的串行与并行 WAV。
 - [vae-stream-equivalence](tests/vae_stream_integration_test.sh) 使用固定 latent，逐位比较每批 1、2、3、5 个 patch 的拼接音频，并在对应边界核对 21 处流式状态。完整输出为 7 × 7056 = 49,392 个采样点。
-- [qc-model](tests/qc_model_test.sh) 使用 `model-export/.venv` 读取 GGUF 元数据，检查别名识别与 QAT 重排限制。需要 `models/` 下的 `voxcpm1.5-0.5b-cfg-k12_single_v1-q4_0.gguf` 和 `voxcpm1.5-0.5b-cfg-qat-P-smoke-fsq_lm10.gguf`。缺少依赖时该项失败。
+- [qc-model](tests/qc_model_test.sh) 使用 `model-export/.venv` 读取 GGUF 元数据，检查别名识别与 QAT 重排限制。需要 `models/` 下的 `voxcpm1.5-0.5b-cfg-k12_single_v1-q4_0.gguf` 和 `voxcpm1.5-0.5b-cfg-qat-P-full-fsq_mat19_gptq149_a12.gguf`。缺少依赖时该项失败。
 
 ## 数值与设备验收
 

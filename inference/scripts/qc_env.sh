@@ -6,15 +6,18 @@ MODEL=${MODEL:-$CFG_DEPLOY}
 
 # 由主机和 ADB 脚本 source。优先级为 QC_ENV、短变量名、VOXCPM_*、模型默认值。
 # 只接受可直接传给 adb shell 的赋值，避免在远端解释任意 shell 语法。
+# "哪个模型默认开哪组影子"只在这里和 tts_cli.h 决定，二者都以部署产物 CFG_DEPLOY 为键。
 configure_qc() {
   local dit=cpu_q4 prefill=cpu_q8 lm=cpu_q4 item key value full
   local -a overrides
   local -A supplied=()
   local resolved="" expected=0
   local vae_repack=off vae_lane=off
-  local root model profile
+  local root model profile name
   root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd) || return 1
   model="$root/models/$MODEL"
+  # 与 model_profile 走同一规范化：迁移前的旧拼写或带目录前缀时仍是部署产物。
+  name=$(canonical_model_name "${MODEL##*/}") || return 1
   if [[ -f $model ]]; then
     profile=$(
       cd "$root/model-export" || exit 1
@@ -29,8 +32,14 @@ configure_qc() {
   case "$profile" in
     off) dit=off; prefill=off; lm=off ;;
     official) dit=off ;;
-    dit-only) dit=off; prefill=off; lm=off; expected=21 ;;
-    distill-21) expected=21 ;;
+    dit-only)
+      dit=off
+      if [[ $name == "$CFG_DEPLOY" ]]; then dit=cpu_q4; fi
+      prefill=off; lm=off; expected=21 ;;
+    distill-21)
+      expected=21
+      # 评测对其余模型保守：只复验默认部署产物的 DiT 重排。
+      if [[ ${1:-} == eval && $name != "$CFG_DEPLOY" ]]; then dit=off; fi ;;
     *) return 1 ;;
   esac
 

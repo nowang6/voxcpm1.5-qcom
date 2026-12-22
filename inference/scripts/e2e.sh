@@ -34,7 +34,7 @@ step "1. 编译"
   && cmake --build build-host -j"$(nproc)" )
 
 # 发布前先用本次构建和同一 GGUF 验证 L2（L2 工具不读取影子开关），失败时不清理设备目录。
-# 常规部署使用 GPTQ149-A12，显式选择的 q4_0 仍须按原门槛验收。
+# 常规部署使用 P-full + A12，显式选择的 q4_0 仍须按原门槛验收。
 ( cd "$BASE" && \
   ./build-host/examples/voxcpm-prefill-forward --threads 3 --model "../models/$MODEL" )
 

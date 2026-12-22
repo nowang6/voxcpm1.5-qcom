@@ -46,7 +46,7 @@ benchmark_profiles() {
           short) check_paths "$dir/$stem.log" 58 ;;
           long) check_paths "$dir/$stem.log" 102 ;;
         esac
-        if ! awk -v profile="$group" -f scripts/p0_split.awk "$dir/$stem.log" >"$dir/$stem.split"; then
+        if ! awk -v shapes="$dit_shapes" -f scripts/p0_split.awk "$dir/$stem.log" >"$dir/$stem.split"; then
           awk -f scripts/rtf.awk "$dir/$stem.log" >"$dir/$stem.excluded"
           echo "${dir##*/} $stem 行分配未通过，单列于 $dir/$stem.excluded，请检查 $dir/$stem.split 并重测" >&2
           exit 1

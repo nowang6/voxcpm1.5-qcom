@@ -73,6 +73,7 @@ add_library(voxcpm STATIC
     src/dit-matmul-trace.cpp
     src/dit-requantize.cpp
     src/feat-encoder.cpp
+    src/feat-matmul.cpp
     src/prefill.cpp
     src/residual-lm.cpp
     src/seq-qc.cpp
@@ -85,13 +86,14 @@ add_library(voxcpm STATIC
     src/models/minicpm.cpp
 )
 
-# 仅为 DiT 内核启用对应指令，运行时再检查 HWCAP。
+# 仅为专用内核启用对应指令，运行时再检查 HWCAP。
 # vae-repack.cpp 的逐块乘加与 ggml_vec_dot_q8_0_q8_0 同用 vmlaq 内建函数，浮点收缩策略
 # 须与 ggml-cpu 目标一致（编译器默认），不能单独加 -ffp-contract=off：NDK clang 会把
 # ggml 的 vmla 融合为 FMLA，关闭收缩会使兼容 SDOT 与 ggml 差 1 ulp。
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)$" AND (ANDROID OR CMAKE_SYSTEM_NAME STREQUAL "Linux"))
     set_source_files_properties(src/dit-matmul-q8.cpp src/vae-repack.cpp PROPERTIES COMPILE_OPTIONS "-march=armv8.6-a+dotprod+i8mm")
     set_source_files_properties(src/dit-matmul.cpp src/prefill-matmul.cpp PROPERTIES COMPILE_OPTIONS "-march=armv8.2-a+fp16fml")
+    set_source_files_properties(src/feat-matmul.cpp PROPERTIES COMPILE_OPTIONS "-march=armv8.2-a+dotprod")
 endif()
 
 target_include_directories(voxcpm
@@ -130,6 +132,7 @@ set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/examples)
 # =============================================================================
 
 # 与脚本、导出和 QA 共用默认候选，配置变更后自动重新生成。
+# tts-bin 只对这一个产物默认开启 DiT MLP 重排，其余模型三影子全关（见 tts_cli.h）。
 set(model_defaults "${CMAKE_CURRENT_SOURCE_DIR}/../config/model-defaults.env")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${model_defaults}")
 file(STRINGS "${model_defaults}" cfg_deploy REGEX "^CFG_DEPLOY=")
@@ -210,6 +213,11 @@ if(VOXCPM_BUILD_TESTS)
     target_link_libraries(dit-qc-test PRIVATE voxcpm)
     add_test(NAME dit-qc COMMAND dit-qc-test)
     set_tests_properties(dit-qc PROPERTIES LABELS unit)
+    add_executable(feat-matmul5-test tests/feat_matmul5_test.cpp)
+    target_link_libraries(feat-matmul5-test PRIVATE voxcpm)
+    add_test(NAME feat-matmul5 COMMAND feat-matmul5-test)
+    set_tests_properties(feat-matmul5 PROPERTIES LABELS graph)
+
     add_executable(dit-matmul9-test tests/dit_matmul9_test.cpp)
     target_link_libraries(dit-matmul9-test PRIVATE voxcpm)
     add_test(NAME dit-matmul9 COMMAND dit-matmul9-test)

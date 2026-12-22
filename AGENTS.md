@@ -2,13 +2,13 @@
 
 使用简体中文。先读 [架构与决策](docs/architecture.md)，再读相关子工程的 README。Python 仅用各子工程的 uv 环境，先 `source .venv/bin/activate`，禁用全局 Python。
 
-**当前状态（2026-12-22）** VoxCPM1.5 输出 44.1 kHz，每轮生成 4 个 latent 帧。默认 `q4_0` 未通过 L1、主机 L2 和默认配置 L4。常规部署使用 GPTQ149-A12（`dit_fsq_mat19_gptq149_a12`），三个影子开关全关，已通过主机及 QCS8550 L4；SM6650 复测以 `dit_fsq_lm10` 通过 L2/L4，A12 端侧验收待做。评测特征和脚本已迁移，质量评分待实测。详见[验收快照](quantization/README.md#验收快照)与[推理测试](inference/unit-test-plan.md)。
+**当前状态（2026-12-22）** VoxCPM1.5 输出 44.1 kHz，每轮生成 4 个 latent 帧。默认 `q4_0` 未通过 L1、主机 L2 和默认配置 L4。常规部署使用 CFG-QAT P-full + A12（`cfg-qat-P-full-fsq_mat19_gptq149_a12`），仅开启 DiT MLP 重排，已通过主机及 QCS8550 L4；SM6650 复测以 `dit_fsq_lm10` 通过 L2/L4，P-full + A12 在 SM6650 待验收。评测特征和脚本已迁移，质量评分待实测。详见[验收快照](quantization/README.md#验收快照)与[推理测试](inference/unit-test-plan.md)。
 
-[第二阶段 DiT 量化感知蒸馏](dit-qat-distill/README.md) 的 P-smoke 只用于链路和性能验证。激活伪量化训练已实现（`--act_mode ggml`）；P/M/A 两路径 PTQ 与六组 2,000 步对照显示激活 STE 在 P、A 上均无增益，仅权重训练的收益迁移到含激活路径，A 训练后仍不及 P。P 完整训练配方定为仅权重 + lr 1e-7 + 固定块尺度 + 按含激活路径选模（`--select_path alt`），A 不投入长训；量化器 M/A/B 支持与端侧验收待做。见 [W8A8 方案](dit-qat-distill/docs/qat-w8a8-plan.md) §6 与[退化分析](dit-qat-distill/docs/training-P-lr1e-6-degradation.md)。
+[第二阶段 DiT 量化感知蒸馏](dit-qat-distill/README.md) 的 P-smoke 已退役，仅保留历史实验记录。部署、性能组和回归使用 P-full + A12，性能组开环使用 `assets/mock/references/cfg-qat/P-full/dit.npz`。激活伪量化训练已实现（`--act_mode ggml`）；P/M/A 两路径 PTQ 与六组 2,000 步对照显示激活 STE 在 P、A 上均无增益，仅权重训练的收益迁移到含激活路径，A 训练后仍不及 P。P 完整训练配方定为仅权重 + lr 1e-7 + 固定块尺度 + 按含激活路径选模（`--select_path alt`），A 不投入长训；量化器 M/A/B 支持与端侧验收待做。P 完整训练 `runs/P-full`（28,620 步）已完成并部署验收：DiT 走 P 布局，板端 RTF 比原版 A12 低约三成、模型小 78.71 MiB，默认版本克隆样音试听认可，客观评分和多文本停止行为待实测。见 [P-full 部署记录](dit-qat-distill/README.md#09-p-full-完整训练与部署2026-12-22) 与[性能对比](docs/performance-and-acceptance.md#p-full-部署候选2026-12-22)。另见 [W8A8 方案](dit-qat-distill/docs/qat-w8a8-plan.md) §6 与[退化分析](dit-qat-distill/docs/training-P-lr1e-6-degradation.md)。
 
-**QCS8550 性能基线（2026-12-22）** 保留 [P-smoke 九列双内核 + P0 联合优化 AB](docs/performance-and-acceptance.md#p0-性能基线)，短句和长句五轮 RTF 中位数分别为 1.138300 和 1.095914。后续内核优化与 AB 同条件比较，保留 R0 做数值对照。P0 开关继续默认关闭，常规部署使用 GPTQ149-A12。已测 WAV 与 R0 逐字节一致，量化模型的语音质量待验收。
+**QCS8550 性能基线（2026-12-22）** [P-full + A12 九列双内核 + P0 联合优化 AB](docs/performance-and-acceptance.md#p0-性能基线) 的短句和长句五轮 RTF 中位数为 1.129733 和 1.075367。R0（默认部署开关）为 1.329817 和 1.235056，P1-A 为 1.101347 和 1.047340。后续优化与同构建 AB 交错比较，R0 作数值对照。30 份 WAV 逐字节一致。P0 和 Q8 Lane 默认关闭。GCC 11 单行 SDOT 保留乘法舍入（[D15](docs/architecture.md#8-设计决策记录)）。
 
-**SM6650 性能（2026-12-22）** 常规部署 `dit_fsq_lm10`（九列 `off`、P0 关闭）短句和长句三轮 RTF 中位数为 9.839279 和 9.598309；显式 `VOXCPM_DIT_MATMUL9=f16` 后为 2.536036 和 2.302113，叠加 A4 为 2.218247 和 2.132443。七组 L4 通过，27 份 WAV 与 R0 逐字节一致。Android 默认仍为九列 `off`，SM6650 使用时须显式开启。VAE 兼容 SDOT 内核须与 ggml 同用 `vmlaq` 并沿用编译器默认收缩（[D14](docs/architecture.md#8-设计决策记录)），否则 NDK 构建下 B4、AB、P1-A 不逐位。见 [SM6650 复测](docs/performance-and-acceptance.md#sm6650-复测2026-12-22)。
+**SM6650 性能（2026-12-22）** 旧部署 `dit_fsq_lm10`（九列 `off`、P0 关闭）短句和长句三轮 RTF 中位数为 9.839279 和 9.598309；显式 `VOXCPM_DIT_MATMUL9=f16` 后为 2.536036 和 2.302113，叠加 A4 为 2.218247 和 2.132443。七组 L4 通过，27 份 WAV 与 R0 逐字节一致。Android 默认仍为九列 `off`，SM6650 使用时须显式开启。VAE 兼容 SDOT 内核须与 ggml 同用 `vmlaq` 并沿用编译器默认收缩（[D14](docs/architecture.md#8-设计决策记录)），否则 NDK 构建下 B4、AB、P1-A 不逐位。见 [SM6650 复测](docs/performance-and-acceptance.md#sm6650-复测2026-12-22)。
 
 ## 两阶段蒸馏与术语
 
@@ -35,7 +35,7 @@
 
 - **内存**由 WeightStore 管权重，模型持久 buffer 存派生张量和 KV，KV 禁入 gallocr arena，图 arena 只存激活。CPU gallocr 一次 reserve 后复用。base/res 共享 arena，禁止在 `tensor_set` 与本图 compute 之间执行其他图。
 - **KV** 先清零。seq 用 sink cpy 写槽位 view，step 用 `ggml_set_rows` 按运行时位置写。读取用全长 view 和前缀 mask。GQA 用 `flash_attn_ext`，禁止手动 repeat。
-- **CFG 单分支 DiT** 保持 GGUF 精度。VoxCPM1.5 学生有 65 个二维矩阵，44 个保留 F16，仅允许重排第 1～7 层已有的 21 个 Q8_0 SwiGLU 矩阵。影子先用 `off`，启用重排时检查 `q8_copy=21` 且所有转精度计数为 0（QCS8550 已于 2026-12-20 核对），并复验 L4 和 单分支 DiT 开环。**FP16 和保留 F16 分组的候选默认三开关全关。** 必须显式设置 `VOXCPM_PREFILL_QC=off VOXCPM_LM_QC=off`，避免重新量化。DiT 全 F16 时必须设置 `VOXCPM_DIT_QC=off`。仅上游保留 F16、CFG 单分支 DiT 仍为 P 布局的候选（如 QAT `fsq_lm10`）可单独启用 `VOXCPM_DIT_QC=cpu_q4 VOXCPM_DIT_QC_SCOPE=mlp`，须核对 `q8_copy=21`、转精度计数全零并复验同配置 L4 和开环。脚本优先读取主机同源 GGUF。官方版不走 单分支精度保护。
+- **CFG 单分支 DiT** 保持 GGUF 精度。VoxCPM1.5 学生有 65 个二维矩阵，44 个保留 F16，仅允许重排第 1～7 层已有的 21 个 Q8_0 SwiGLU 矩阵。影子先用 `off`，启用重排时检查 `q8_copy=21` 且所有转精度计数为 0（QCS8550 已于 2026-12-20 核对），并复验 L4 和 单分支 DiT 开环。**除已验收的 P-full + A12 外，FP16 和保留 F16 分组的候选默认三开关全关。** 必须显式设置 `VOXCPM_PREFILL_QC=off VOXCPM_LM_QC=off`，避免重新量化。DiT 全 F16 时必须设置 `VOXCPM_DIT_QC=off`。仅上游保留 F16、CFG 单分支 DiT 仍为 P 布局的候选（如 QAT `fsq_lm10`）可单独启用 `VOXCPM_DIT_QC=cpu_q4 VOXCPM_DIT_QC_SCOPE=mlp`，须核对 `q8_copy=21`、转精度计数全零并复验同配置 L4 和开环。脚本优先读取主机同源 GGUF。官方版不走 单分支精度保护。
 - 静态图在循环外构建，循环内只用 `tensor_set` 换输入，紧接本图的 compute。详见[架构文档 §6](docs/architecture.md#6-推理运行时)。
 
 ## 合成、对拍与 RTF
@@ -44,7 +44,7 @@
 - **录制与复用**：优先复用同源 `assets/mock/`。重录时向原仓显式传入 `seed=20260920`。更换录制后同步更新[单分支 DiT 开环参考](model-export/README.md#cfg-单分支-dit-开环参考)，按同批输入比较，历史帧号只适用于原录制。
 - **L2/L4 对拍**用原始 `assets/mock/` 整包，含完整 `captures/`。L2 跑 `voxcpm-prefill-forward`（退出码 0 通过），L4 用 `tts-bin --timesteps 10`，将 `--x0-dir` 指向 `captures/`，其余参数见[对拍示例](inference/README.md#l2-与-l4-对拍)。
 - **RTF** 固定 `--timesteps 10 --enable-time-stretch --tempo 0.85`。用 (prefill + decode) 除以变速后音频时长，排除加载、建图和 warmup。取回音频和日志，报告板型、后端、绑核、线程数、prefill、decode、合计及 RTF。
-- **`tts-bin` 默认部署 GPTQ149-A12，三影子全关**。复验基础 `q4_0` CFG 单分支模型在端侧合成和测 RTF 时用 `VOXCPM_DIT_QC=cpu_q4 VOXCPM_DIT_QC_SCOPE=mlp VOXCPM_PREFILL_QC=cpu_q8 VOXCPM_LM_QC=cpu_q4 VOXCPM_LM_QC_SCOPE=mlp`（单分支精度保护下只重排 21 个 Q8_0）。VoxCPM1.5 官方 DiT 在 `cpu_q4 + mlp` 下会把全部 MLP 降为 Q4_0，官方版 DiT 影子用 `off`。x86 主机无 I8MM，影子派生自动跳过。开关和派生日志见[影子权重专题](docs/shadow-weights.md)。
+- **`tts-bin` 默认部署 P-full + A12，使用 `VOXCPM_DIT_QC=cpu_q4 VOXCPM_DIT_QC_SCOPE=mlp VOXCPM_PREFILL_QC=off VOXCPM_LM_QC=off`，原版 A12 回退预设 `a12` 三影子全关**。复验基础 `q4_0` CFG 单分支模型在端侧合成和测 RTF 时用 `VOXCPM_DIT_QC=cpu_q4 VOXCPM_DIT_QC_SCOPE=mlp VOXCPM_PREFILL_QC=cpu_q8 VOXCPM_LM_QC=cpu_q4 VOXCPM_LM_QC_SCOPE=mlp`（单分支精度保护下只重排 21 个 Q8_0）。VoxCPM1.5 官方 DiT 在 `cpu_q4 + mlp` 下会把全部 MLP 降为 Q4_0，官方版 DiT 影子用 `off`。x86 主机无 I8MM，影子派生自动跳过。开关和派生日志见[影子权重专题](docs/shadow-weights.md)。
 - **影子开关的数值以 L4 为准**。须确认 cond0 校验通过、frame0 mu cos ≥ 0.999 且 stop 正常触发。换板型或重新构建后，先用同一影子配置跑 L4；未通过的配置，其音频和 RTF 均无效。
 - **九列内核行分配**由 `VOXCPM_DIT_ROW_SPLIT` 控制。VoxCPM1.5 CFG 单分支用 `VOXCPM_DIT_MATMUL9` 选择九列内核，识别为 QCS_KALAMAP 的 Linux QCS8550 默认 `all`，其他平台默认 `off`。官方双分支使用 ggml。行分配模式在 Linux 上默认 `auto`，Android 默认 `off`。九列内核未启用时不改变线程池。换板或比较 RTF 前，按实际模式核对收尾的 `[dit-split]` 日志。加权结果须为 `auto`、`pin_requested=1`，各形状均定稿并给出 `bounds` 和测量窗实测的 `cpu=` 映射。自动绑核要求 2～8 线程且可用 CPU 数等于线程数。回退或测量未完成时须单列。`even` 核对绑核请求与均分，`off` 核对均分，两者均无需边界和测量窗。Android 的默认线程池独立于行分配。见[推理说明](inference/README.md#dit-九列矩阵乘法)。
 

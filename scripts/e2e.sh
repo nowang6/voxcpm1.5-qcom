@@ -13,14 +13,17 @@ source config/model-defaults.env
 DISTILL=${DISTILL:-1}
 [[ "$DISTILL" == 0 || "$DISTILL" == 1 ]] || { echo "DISTILL 仅支持 0 或 1" >&2; exit 2; }
 if [ "$DISTILL" = 1 ]; then
-  FP16_MODEL=${FP16_MODEL:-$CFG_FP16}
   BUILDER=${BUILDER:-$CFG_DEPLOY_BUILDER}
   case "$BUILDER" in
-    gptq149_a12) Q4_MODEL=${Q4_MODEL:-$CFG_DEPLOY} ;;
+    gptq149_a12_pfull)
+      FP16_MODEL=${FP16_MODEL:-$QAT_FULL_FP16}
+      Q4_MODEL=${Q4_MODEL:-$CFG_DEPLOY} ;;
+    gptq149_a12) Q4_MODEL=${Q4_MODEL:-$CFG_A12} ;;
     lm10) Q4_MODEL=${Q4_MODEL:-${CFG_FP16%fp16.gguf}dit_fsq_lm10.gguf} ;;
     quantize) Q4_MODEL=${Q4_MODEL:-$CFG_Q4} ;;
     *) echo "未知构建方式 $BUILDER" >&2; exit 2 ;;
   esac
+  FP16_MODEL=${FP16_MODEL:-$CFG_FP16}
 else
   FP16_MODEL=${FP16_MODEL:-$OFFICIAL_FP16}
   Q4_MODEL=${Q4_MODEL:-$OFFICIAL_Q4}
@@ -28,6 +31,9 @@ else
   [[ $BUILDER == quantize ]] || { echo "官方模型仅支持 BUILDER=quantize" >&2; exit 2; }
 fi
 if [[ $Q4_MODEL == "$CFG_DEPLOY" && $BUILDER != "$CFG_DEPLOY_BUILDER" ]] ||
+   [[ $Q4_MODEL == "$CFG_A12" && $BUILDER != gptq149_a12 ]] ||
+   [[ $FP16_MODEL == "$CFG_FP16" && $BUILDER == gptq149_a12_pfull ]] ||
+   [[ $FP16_MODEL == "$QAT_FULL_FP16" && $BUILDER != gptq149_a12_pfull ]] ||
    [[ $Q4_MODEL == "$CFG_Q4" && $BUILDER != quantize ]]; then
   echo "保留文件名 $Q4_MODEL 与 BUILDER=$BUILDER 不符，请指定独立输出名" >&2
   exit 2
@@ -55,7 +61,19 @@ cd model-export
 # shellcheck source=model-export/.venv/bin/activate
 source .venv/bin/activate
 [[ "${VIRTUAL_ENV:-}" -ef "$PWD/.venv" && "$(command -v python)" -ef "$PWD/.venv/bin/python" ]] || { echo "请检查 model-export 的 uv 环境路径" >&2; exit 1; }
-if [ "$DISTILL" = 1 ]; then
+# GPTQ 构建按钉住的 FP16 摘要校验输入，已有同源 FP16 时直接复用（与第 2 步缓存同一约定，
+# 需重导出时删除 models/$FP16_MODEL）。lm10/quantize 没有摘要守卫，始终重新导出。
+case "$BUILDER" in gptq149_a12|gptq149_a12_pfull) reuse_fp16=1 ;; *) reuse_fp16=0 ;; esac
+if [[ $reuse_fp16 == 1 && -f "$ROOT/models/$FP16_MODEL" ]]; then
+  echo "复用已有 models/$FP16_MODEL，跳过导出与对拍"
+  ln "$ROOT/models/$FP16_MODEL" "$stage/$FP16_MODEL"
+elif [[ $BUILDER == gptq149_a12_pfull ]]; then
+  ckpt="$ROOT/dit-qat-distill/runs/P-full/final/model.safetensors"
+  weights="$ROOT/assets/weights/cfg-qat/P-full"
+  python -m tools.export_weights --dit-weights "$ckpt" --output "$weights/unified.safetensors"
+  python -m tools.verify_distill --dit-weights "$ckpt" --weights-dir "$weights"
+  python -m tools.export_gguf --weights-dir "$weights" --model-name VoxCPM1.5-0.5B-Distill-QAT-P-full-fp16 --output "$stage/$FP16_MODEL"
+elif [ "$DISTILL" = 1 ]; then
   # 蒸馏：dit.*（91 张量，含 cfg_mlp）取蒸馏 safetensors，LM 栈/VAE 仍官方 checkpoint
   # → assets/weights/cfg/k12_single_v1/unified.safetensors（621）→ 蒸馏 fp16 GGUF（583）
   python -m tools.export_weights
@@ -77,11 +95,13 @@ cmake -S quantization -B quantization/build -DCMAKE_BUILD_TYPE=Release -DGGML_OP
 cmake --build quantization/build --target quantize -j"$(nproc)"
 io=(--input "$stage/$FP16_MODEL" --output "$stage/$Q4_MODEL")
 case "$BUILDER" in
-  gptq149_a12)
-    opts=(--device "${GPTQ_DEVICE:-auto}" --cache "$ROOT/models/$CFG_DEPLOY")
+  gptq149_a12|gptq149_a12_pfull)
+    cache=$CFG_DEPLOY
+    if [[ $BUILDER == gptq149_a12 ]]; then cache=$CFG_A12; fi
+    opts=(--device "${GPTQ_DEVICE:-auto}" --cache "$ROOT/models/$cache")
     if [[ -n ${GPTQ_MANIFEST:-} ]]; then opts+=(--manifest "$GPTQ_MANIFEST"); fi
     if [[ -n ${GPTQ_AUDIOVAE:-} ]]; then opts+=(--audiovae "$GPTQ_AUDIOVAE"); fi
-    python quantization/build_gptq149_a12.py "${io[@]}" "${opts[@]}"
+    python "quantization/build_$BUILDER.py" "${io[@]}" "${opts[@]}"
     ;;
   lm10)
     quantization/build/quantize "${io[@]}" --threads 8 \

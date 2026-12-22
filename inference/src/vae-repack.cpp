@@ -42,9 +42,17 @@ void pack(ggml_tensor* dst, int ith, int nth, void*) {
 }
 // q8_0_4x8：四个尺度，随后每组 8 字节按行交错。奇数列保持
 // ggml 单行点积的四个 lane 和奇偶块两个累加器，最后分别横向求和。
-// 每块乘加须与 ggml_vec_dot_q8_0_q8_0 同用 vmlaq 内建函数：clang 把 vmla
-// 融合为 FMLA，GCC 保持乘加两次舍入，写成显式 vmul+vadd 或 vfma 都会
-// 在其中一种编译器下与 ggml 差 1 ulp（SM6650 NDK 构建曾因此不逐位）。
+// ggml 单行用 vmlaq_n_f32。GCC 11 的该内建函数固定发出 FMUL、FADD，
+// 同版本 vmlaq_f32 却可收缩为 FMLA。仅在此处隔开舍入，双行仍用 vmlaq_f32。
+inline float32x4_t single_mla(float32x4_t acc, float32x4_t dot, float32x4_t scale) {
+#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ == 11
+    auto product = vmulq_f32(dot, scale);
+    __asm__("" : "+w"(product));
+    return vaddq_f32(acc, product);
+#else
+    return vmlaq_f32(acc, dot, scale);
+#endif
+}
 template <int N>
 void rows(const int8_t* w, const Block* a, float* y, int m, int nb) {
     // 每个向量并行两行、每行两条归约通道。按 8 字节复制激活，直接读交错权重。
@@ -69,7 +77,7 @@ void rows(const int8_t* w, const Block* a, float* y, int m, int nb) {
                         auto dot =
                             vdotq_s32(vdotq_s32(vdupq_n_s32(0), w0[r], vcombine_s8(l, l)), w1[r], vcombine_s8(h, h));
                         auto& acc = sum[c][r][half][j];
-                        acc = vmlaq_f32(acc, vcvtq_f32_s32(dot), vmulq_n_f32(scale[r], xd));
+                        acc = single_mla(acc, vcvtq_f32_s32(dot), vmulq_n_f32(scale[r], xd));
                     }
                 }
             }
@@ -131,10 +139,10 @@ void lane_rows(const int8_t* w, const Block* a, float* y, int m, int nb) {
                     paired_sum = vmlaq_f32(paired_sum, vcvtq_f32_s32(total), scale);
                 } else {
                     auto* s = sums[j][c];
-                    s[0] = vmlaq_f32(s[0], vcvtq_f32_s32(v0), scale);
-                    s[1] = vmlaq_f32(s[1], vcvtq_f32_s32(v1), scale);
-                    s[2] = vmlaq_f32(s[2], vcvtq_f32_s32(v2), scale);
-                    s[3] = vmlaq_f32(s[3], vcvtq_f32_s32(v3), scale);
+                    s[0] = single_mla(s[0], vcvtq_f32_s32(v0), scale);
+                    s[1] = single_mla(s[1], vcvtq_f32_s32(v1), scale);
+                    s[2] = single_mla(s[2], vcvtq_f32_s32(v2), scale);
+                    s[3] = single_mla(s[3], vcvtq_f32_s32(v3), scale);
                 }
             }
         }

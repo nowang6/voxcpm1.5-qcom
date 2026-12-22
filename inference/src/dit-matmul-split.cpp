@@ -24,7 +24,9 @@ namespace voxcpm {
 namespace {
 
 constexpr int kMaxThreads = kDitRowSplitMaxThreads;
-constexpr int kMaxShapes = 8;        // 蒸馏 DiT 实测 4 种形状；超出均分
+// DiT F16 四种 + Q8 两种（按 K/32、M/4 单独键控）共 6 种；FeatEncoder 五列内核借用同键的
+// F16 条目，不占新条目。余量留给后续内核，超出均分。
+constexpr int kMaxShapes = 12;
 constexpr int kMinWindowCalls = 8;   // 每窗每个线程至少采样的调用数
 constexpr int kMaxWindowCalls = 64;  // 时间条件始终不满足时的上限
 // 每窗至少跨越的时间。首个 ODE 步内权重尚冷，只按次数计窗会让高频形状整窗落在
@@ -280,7 +282,7 @@ void finalize(DitRowSplitEntry& e) {
     }
 }
 
-DitRowSplitLease acquire_impl(int k, int64_t n, int ith, int nth) {
+DitRowSplitLease acquire_impl(int k, int64_t n, int ith, int nth, bool reuse = false) {
     DitRowSplitLease lease;
     lease.n = n;
     lease.ith = ith;
@@ -293,7 +295,7 @@ DitRowSplitLease acquire_impl(int k, int64_t n, int ith, int nth) {
     DitRowSplitEntry* e = find_entry(k, n);
     if (e == nullptr) return lease;
     const int32_t state = e->state.load(std::memory_order_acquire);
-    if (state == kEven) return lease;
+    if (state == kEven || (reuse && state != kWeighted)) return lease;
     // 线程数在首次测量时记下，此后不一致则均分；同次调用各线程写入的是同一个值。
     int32_t seen = e->nth.load(std::memory_order_relaxed);
     if (seen == 0) {
@@ -481,6 +483,10 @@ bool dit_row_split_bounds(int64_t n, const double* ns_per_row, int nth, int64_t*
     }
     bounds[nth] = n;
     return true;
+}
+
+DitRowSplitLease dit_row_split_reuse(int k, int64_t n, int ith, int nth) {
+    return acquire_impl(k, n, ith, nth, true);
 }
 
 DitRowSplitLease dit_row_split_acquire(int k, int64_t n, int ith, int nth) {

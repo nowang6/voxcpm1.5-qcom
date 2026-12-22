@@ -4,7 +4,7 @@
 
 [下一轮 W8A8 训练与验收方案](docs/qat-w8a8-plan.md)涵盖 P 布局激活模拟补测、A 布局 56 个矩阵的训练对照及板端验收；训练侧能力与六组短程对照已完成（§0.8，方案 §6）。
 
-**状态（2026-12-22）：子工程已实现并冒烟验证；QAT 产物的导出 → 量化 → 主机/QCS8550 L2/L4/开环/RTF 链路已用 40 步冒烟检查点打通（§0.6）。首轮完整训练 `runs/P`（lr=1e-6）在单步阶段退化，于 step 14312 被误设的越界判据终止，best 仍为 PTQ。训练保护已按 [退化分析](docs/training-P-lr1e-6-degradation.md) §5 修复（§0.7），帧 13 已定位到 ggml 动态激活量化（分析 §7.4），四组短程对照结果见分析 §7.5。激活伪量化训练（`--act_mode ggml`）与 P/M/A 两路径 PTQ、六组 2,000 步对照已完成（§0.8）：激活 STE 无增益，仅权重训练的收益迁移到含激活路径；A 训练后仍不及 P。** 参考同机 `voxcpm-qnn/dit-qat` 的分阶段实验，目标是在 QCS8550 和 SM6650 三核 CPU 上降低克隆合成 RTF，保持 K12 教材朗读准确性、音色、音质和停止行为。首轮固定已通过主机和 QCS8550 L4 的 `dit_fsq_lm10` 的非 DiT 权重，先测无需训练的离线量化（PTQ）。有可重复的速度收益且质量不足时，才对同一布局做量化感知训练（QAT）。§1～§5 为设计正文，§0 记录实现、用法与首轮结果；两者冲突处以 §0 为准并在 §0 说明原因。
+**状态（2026-12-22）：子工程已实现并冒烟验证；QAT 产物的导出 → 量化 → 主机/QCS8550 L2/L4/开环/RTF 链路已用 40 步冒烟检查点打通（§0.6）。首轮完整训练 `runs/P`（lr=1e-6）在单步阶段退化，于 step 14312 被误设的越界判据终止，best 仍为 PTQ。训练保护已按 [退化分析](docs/training-P-lr1e-6-degradation.md) §5 修复（§0.7），帧 13 已定位到 ggml 动态激活量化（分析 §7.4），四组短程对照结果见分析 §7.5。激活伪量化训练（`--act_mode ggml`）与 P/M/A 两路径 PTQ、六组 2,000 步对照已完成（§0.8）：激活 STE 无增益，仅权重训练的收益迁移到含激活路径；A 训练后仍不及 P。**P 布局完整训练 `runs/P-full`（仅权重 + lr 1e-7 + 固定块尺度 + `--select_path alt`，28,620 步）已完成，产物已导出、量化并通过主机与 QCS8550 的 L0/L1/L2/L4、单分支 DiT 开环与 RTF（§0.9）；语音质量未测。** 参考同机 `voxcpm-qnn/dit-qat` 的分阶段实验，目标是在 QCS8550 和 SM6650 三核 CPU 上降低克隆合成 RTF，保持 K12 教材朗读准确性、音色、音质和停止行为。首轮固定已通过主机和 QCS8550 L4 的 `dit_fsq_lm10` 的非 DiT 权重，先测无需训练的离线量化（PTQ）。有可重复的速度收益且质量不足时，才对同一布局做量化感知训练（QAT）。§1～§5 为设计正文，§0 记录实现、用法与首轮结果；两者冲突处以 §0 为准并在 §0 说明原因。
 
 ## 0. 实现、用法与首轮 PTQ 结果
 
@@ -125,12 +125,14 @@ GPU 冒烟（RTX 5060 Ti 16 GB）：预检恒等 0、前向值核对通过、第
 
 ### 0.5 待办
 
-- **P 布局完整训练待启动**：配方已定——仅权重训练、lr 1e-7、`--fix_block_scale`、单步目标、`--select_path alt` 按含激活路径选模（§0.8；B1、F1、P-W 三次 2,000 步一致）。激活伪量化 STE 在 P、A 上都无增益，不进配方。
+- **P 布局完整训练已完成**（§0.9）：配方为仅权重训练、lr 1e-7、`--fix_block_scale`、单步目标、`--select_path alt` 按含激活路径选模（§0.8；B1、F1、P-W 三次 2,000 步一致）。激活伪量化 STE 在 P、A 上都无增益，不进配方。剩余含激活误差是动态 Q8_0 激活量化本身的底噪，须在推理侧减少量化点才能进一步压低。
 - **A 布局不投入长训**（§0.8）：训练后仍不及未训练的 P。候选转向 M（PTQ 退化温和）或 §2 预留的 Q/K 保留 F16 保护布局，后者需先在 `config/dit_layouts.json` 增加规则并做两路径 PTQ。
 - 落地 M / A / 保护布局的 GGUF 需 quantization 新增 `--dit-layout` 显式策略（§5），端侧同型重排范围另行评审；ARM 内核舍入实测核对未做。
-- 完整训练产物按 §0.6 同一链路处理，并与 PTQ、F 比质量和 RTF。
+- P-full 已按 §0.6 链路导出、量化并通过两端 L2/L4、开环与 RTF（§0.9）；语音质量（多文本 CER/WER、SIM、DNSMOS）与多音色泛化仍未测。
 
 ### 0.6 导出与推理链路（P-smoke，2026-12-20）
+
+本节仅保留历史实验数据。当前推理、性能测试和回归使用 [P-full + A12](#09-p-full-完整训练与部署2026-12-22)。
 
 用 40 步冒烟检查点 `runs/smoke/P/final`（sha256 `a91208b4…`，仅 21 个 Q8_0 矩阵与 PTQ 不同，其余 70 个张量逐字节不变）打通全链路。**冒烟只验证链路，其数值接近 PTQ，不代表 QAT 质量。** 统一权重目录 `assets/weights/cfg-qat/P-smoke/`（不入库），GGUF 在 `models/voxcpm1.5-0.5b-cfg-qat-P-smoke-{fp16,q4_0,fsq_lm10}.gguf`。model-export 的显式路径用法见[实验检查点](../model-export/README.md#实验检查点)。
 
@@ -219,6 +221,102 @@ PyTorch 侧：伪量化前向对 FP32 主权重 mean 0.999656、min 0.964849@67�
 - **A 不投入长训**：训练后含激活 rel_l2 仍比未训练的 P 高 20%、比 P-W 高 59%，且板端收益本轮无数据。lr 3e-8 对激活 STE 组略有益，固定块尺度在激活 STE 下无益。
 - **配方**：P 布局完整训练用仅权重 + lr 1e-7 + `--fix_block_scale` + 单步目标 + `--select_path alt`。剩余的含激活误差（训练后仍约为仅权重路径的 1.7 倍）是动态 Q8_0 激活量化本身的底噪，若要进一步压低需在推理侧减少激活量化点，而非继续训练。
 - 吞吐（RTX 5060 Ti，B=256）：P-W 4.4 it/s、P-ACT 4.2、A-W 3.72、A-QAT 3.57，峰值显存 4.4～5.3 GB；全开发集评估（主 + alt）约 2.4 min。
+
+### 0.9 P-full 完整训练与部署（2026-12-22）
+
+**默认部署已选定 P-full + A12**。使用下表的 `fsq_mat19_gptq149_a12` 和 DiT MLP 重排。QCS8550 克隆样音试听认可，主机与板端复验见[性能与验收](../docs/performance-and-acceptance.md)。原版 A12 可用 `--profile a12` 回退。
+
+P 布局完整训练按 §0.8 配方跑完，`runs/P-full/final` 为第 28,620 步（`--num_iters auto`），sha256 `195b5397…`。运行目录只保留 `final/`，`best/`、`latest.pt` 与 `--snapshot_steps` 中间快照未随目录保留，部署用 `final`（终点含激活 p1 0.988918 已优于任何短程对照）。
+
+| 口径 | 终点 cos mean / p1 / min | rel_l2 mean | 开发集 |
+|---|---|---|---|
+| 仅权重（训练路径） | 0.999791 / 0.998788 / 0.696982 | 4.962e−3 | 20,152 patch |
+| 含激活（`alt`，`--select_path alt` 选模口径） | 0.999231 / 0.988918 / 0.629681 | 1.310e−2 | 同上 |
+
+固定块尺度全程尺度变化率 0；编码变化 q_changed 4.28%、d_changed 0。第零步 Lv 8.2315e−05，Lv@0.7 降至 1.3481e−05。
+
+**导出**（model-export 显式路径，命令见[实验检查点](../model-export/README.md#实验检查点)）：
+
+```bash
+EXP=P-full
+CKPT="../dit-qat-distill/runs/$EXP/final/model.safetensors"
+A="../assets/weights/cfg-qat/$EXP"
+REF="../assets/mock/references/cfg-qat/$EXP/dit.npz"
+MODEL="../models/voxcpm1.5-0.5b-cfg-qat-$EXP"
+python -m tools.export_weights --dit-weights "$CKPT" --output "$A/unified.safetensors"
+python -m tools.verify_distill --dit-weights "$CKPT" --weights-dir "$A"
+python -m tools.export_gguf --weights-dir "$A" --model-name "VoxCPM1.5-0.5B-Distill-QAT-$EXP-fp16" --output "$MODEL-fp16.gguf"
+python -m tools.record_distill_dit --dit-weights "$CKPT" --weights-dir "$A" --out "$REF" --gguf "$MODEL-fp16.gguf" --layout F
+```
+
+`verify_distill` 三腿 max\|Δ\|=0（阈值 1e−6）；开环参考 142 帧（当前录制，sha256 `8c3af789…`），与 2026-12-20 的 128 帧录制不同批，历史帧号不通用。
+
+**量化**（quantization，P 布局即 DiT 默认规则：第 1～7 层 SwiGLU 21 个矩阵 Q8_0，其余 44 个 F16）：
+
+| 产物 | keep-f16 | Q4_0 / Q8_0 / F16 | 大小 | sha256 |
+|---|---|---|---:|---|
+| `cfg-qat-P-full-fp16` | — | 0 / 0 / 583 | 1,615.05 MiB | `673fa660…` |
+| `cfg-qat-P-full-q4_0` | 无（默认策略） | 16 / 313 / 254 | 890.95 MiB | `d7cbb2f4…` |
+| `cfg-qat-P-full-fsq_mat19` | mat19 去掉 `dit` 组 | 16 / 292 / 275 | 924.35 MiB | `b5bcaaf5…` |
+| `cfg-qat-P-full-fsq_mat19_gptq149_a12` | 同上 + GPTQ 编码 | 16 / 292 / 275 | 924.35 MiB | `ba2be68c…` |
+| 对照 `cfg-k12_single_v1-fsq_mat19_pdit`（基线学生 DiT） | 同 mat19 | 16 / 292 / 275 | 924.35 MiB | `e159e2a3…` |
+
+上游分组与在役 `dit_fsq_mat19` 一致（去 `dit` 保留组，DiT 走 P 布局）；GPTQ 变体由 [build_gptq149_a12_pfull.py](../quantization/build_gptq149_a12_pfull.py) 生成，149 个 Q8_0 投影的 GPTQ 编码与原版 A12 逐字节一致，只有 DiT 换成 QAT 权重。**字节归因**：P-full 与 PTQ 对照只有 21 个 DiT SwiGLU 矩阵不同，其余 562 张量逐字节一致；与原版 A12 差 21 个 DiT + 149 个 Base LM 投影。
+
+`dit_qat.ptq_replay --layout P --ckpt runs/P-full/final/model.safetensors --gguf` 对产物字节对拍 91/91 全通过（两份 ggml 与 gguf 包四方一致，`forward_value_ok`），即部署用的 DiT 字节就是伪量化前向值。
+
+**QA**（quantization/run_qa.sh，主验收轨为结论来源）：
+
+| 产物 | L0 | L1 主轨 | 单步辅验 | 主机 L2 |
+|---|---|---|---|---|
+| `fsq_mat19` | 通过 | 通过 | 通过 | PASS（0 FAIL） |
+| `fsq_mat19_gptq149_a12` | 通过 | 通过 | 通过 | PASS（0 FAIL） |
+| `q4_0`（默认上游） | 通过 | 13/15，`lm_hidden` 2.82e−2、`seam_fsq` 3.71e−2 | 通过 | 2 项 FAIL（`lm_hidden`、`residual_hidden`） |
+
+默认上游的 L1、L2 结果与在役默认 `q4_0` 逐项相同：这两项超差来自上游 LM 量化，与 DiT 无关，换 DiT 权重不改变。
+
+**L2 / L4**（原始 `assets/mock/` 整包，`--x0-dir captures/`，三开关按配置）：
+
+| 平台 | 产物 | 影子 | frame0 mu cos | 帧数 | 判定 |
+|---|---|---|---:|---:|---|
+| 主机 | `fsq_mat19` | 全关 | 0.999461 | 153 | 通过 |
+| 主机 | `fsq_mat19_gptq149_a12` | 全关 | 0.999386 | 128 | 通过 |
+| 主机 | PTQ 对照 | 全关 | 0.999461 | 135 | 通过 |
+| QCS8550 | `fsq_mat19` | 三开关全关 | 0.999377 | 128 | 通过 |
+| QCS8550 | `fsq_mat19` | DiT `cpu_q4`+`mlp` | 0.999377 | 132 | 通过，`q8_copy=21`，转精度计数全 0 |
+| QCS8550 | `fsq_mat19_gptq149_a12` | DiT `cpu_q4`+`mlp` | 0.999335 | 136 | 通过，同上 |
+| QCS8550 | PTQ 对照 | 三开关全关 | 0.999377 | 136 | 通过 |
+| QCS8550 | 原版 A12 | 三开关全关 | 0.999335 | 129 | 通过，与文档记录的 A12 值一致 |
+
+板端 DiT 影子派生为 `request=cpu_q8 scope=mlp`：21 个 Q8_0 矩阵重排到九列内核（`I8MM=1 Q8_0x9`），`q8_to_q4`/`f16_to_q4`/`f16_to_q8` 计数全 0，不改精度。六形状的加权边界与 `cpu=5,6,7` 映射检查通过。
+
+**单分支 DiT 开环**（142 帧，对冻结教师 `assets/mock/references/cfg/k12_single_v1/dit.npz`）：
+
+| 平台 | 模型 | mean | min | 最差帧 |
+|---|---|---:|---:|---:|
+| 主机 | P-full Q8_0 | 0.999934 | 0.996916 | 23 |
+| 主机 | PTQ 对照 Q8_0 | 0.999899 | 0.996760 | 23 |
+| 主机 | P-full 对自身 FP32 | 0.999902 | 0.997306 | 23 |
+| 主机 | P-full FP16 DiT | 0.999969 | 0.999520 | 13 |
+| 主机 | 基线学生 FP16 | 1.000000 | 0.999987 | 21 |
+| QCS8550 | P-full Q8_0 | 0.999943 | 0.998634 | 16 |
+| QCS8550 | PTQ 对照 Q8_0 | 0.999920 | 0.998126 | 13 |
+
+QAT 相对同上游 PTQ 的收益稳定且两端一致（mean 0.999899 → 0.999934、0.999920 → 0.999943），最差帧同在 23/16/13 附近。当前录制没有 §0.6 的帧 13 灾难帧（cos 0.707），该现象与录制批次相关，不是权重问题。
+
+**RTF**（QCS8550，CPU5～7 performance，3 线程，克隆音色，seed 42，10 步，tempo 0.85，四组交错各五轮取中位，温度 27.7～41.6 °C）：
+
+| 组 | 短句 RTF | 长句 RTF | 短句 decode ms | 长句 decode ms |
+|---|---:|---:|---:|---:|
+| P-full + DiT 影子 | 1.324566 | 1.230054 | 5,896 | 18,968 |
+| P-full + GPTQ 上游 + DiT 影子 | 1.318325 | 1.223987 | 5,865 | 18,873 |
+| PTQ 对照 + DiT 影子 | 1.301857 | 1.241096 | 6,510 | 17,070 |
+| P-full 三开关全关 | 2.113852 | 2.002342 | 9,821 | 32,346 |
+| 原版 A12 三开关全关 | 1.812484 | 1.758185 | 8,911 | 24,806 |
+
+DiT 影子（九列内核重排）把 P-full 的短句 RTF 从 2.113852 降到 1.324566；与原版 A12（全 F16 DiT、三开关全关）相比短句低 26.9%、长句低 30.0%。QAT 权重不带来额外耗时：与同上游 PTQ 对照的差异落在轮间波动内（两组生成的音频长度不同，RTF 分母随之变化；同一配置跨两轮会话差 0.6%）。GPTQ 上游变体与 mat19 上游差 0.1%，见[性能文档](../docs/performance-and-acceptance.md#p-full-部署候选)。
+
+**结论与未测项**。P-full 让 DiT 以 Q8_0 布局上线：模型比原版 A12 小 78.71 MiB，板端 RTF 低约三成，开环误差优于同布局 PTQ。尚未测：多文本 CER/WER、SIM、DNSMOS 与多音色克隆；停止位置（板端 132 帧 vs 原版 A12 129 帧，录制为 142 帧）需在多文本评测中确认没有过早停止；含激活路径余下的底噪（§0.8）需在推理侧减少激活量化点才能进一步压低；SM6650 尚未上板。
 
 ## 1. 先隔离两种误差
 

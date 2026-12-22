@@ -7,6 +7,7 @@
 #include "dit-matmul-split.h"
 #include "dit-matmul-trace.h"
 #include "ggml-cpu.h"
+#include "p0-options.h"
 
 #if defined(__aarch64__) && defined(__linux__) && defined(__ARM_FEATURE_FP16_FML)
 #include <asm/hwcap.h>
@@ -42,8 +43,33 @@ std::deque<DitMatmulNode>& node_registry() {
 }
 #endif
 
+// 与 ggml 的 ARM F32 → F16 舍入一致。布局常量与 tile<Packed> 的读偏移同源（fmlal-tile.h）：
+// K=kF16x9PackK 时按 5+4 列交错写出，减少长步幅读取；其他 K 按列连续。
+void pack_f16(ggml_tensor* dst, int ith, int nth, void*) {
+    const int k = dst->ne[0];
+    const auto* x = static_cast<const float*>(dst->src[0]->data);
+    auto* y = static_cast<ggml_fp16_t*>(dst->data);
+    // 按连续输出的 64 个半精度数分配，避免线程交错写缓存行。
+    const int chunks = k * 9 / 64;
+    for (int i = chunks * ith / nth * 8; i < chunks * (ith + 1) / nth * 8; ++i) {
+        int offset = i * kF16x9PackGroup;
+        if (f16x9_packed(k)) {
+            // 与 f16x9_pack_offset 互逆：输出块 i 对应列 col0 + b % group、K 组 b / group。
+            const int head = kF16x9PackCols * k / kF16x9PackGroup;
+            const bool tail = i >= head;
+            const int group = tail ? 9 - kF16x9PackCols : kF16x9PackCols;
+            const int b = tail ? i - head : i;
+            offset = ((tail ? kF16x9PackCols : 0) + b % group) * k + b / group * kF16x9PackGroup;
+        }
+        const float* p = x + offset;
+        const auto v = vcvt_high_f16_f32(vcvt_f16_f32(vld1q_f32(p)), vld1q_f32(p + 4));
+        vst1q_u16(y + i * kF16x9PackGroup, vreinterpretq_u16_f16(v));
+    }
+}
+
 // 每个线程写互不重叠的输出行。
 // FMLAL/FMLAL2 直接用半精度输入做单精度累加，沿用 ggml 的四组归约顺序。
+template <bool Packed>
 void mul_f16(ggml_tensor* dst, int ith, int nth, void* userdata) {
 #if defined(VOXCPM_DIT_THREAD_TRACE)
     DitThreadTraceSample* trace = dit_thread_trace_begin_task(ith, nth, dst, userdata);
@@ -59,8 +85,8 @@ void mul_f16(ggml_tensor* dst, int ith, int nth, void* userdata) {
     const DitRowSplitLease lease = dit_row_split_acquire(k, n, ith, nth);
     const int64_t end = lease.end;
     for (int64_t row = lease.begin; row < end; ++row) {
-        tile<5>(weights, input, out, row, k, n);
-        tile<4>(weights, input + 5 * k, out + 5 * n, row, k, n);
+        tile<5, Packed>(weights, input, out, row, k, n);
+        tile<4, Packed>(weights, input + 5 * k, out + 5 * n, row, k, n);
     }
     dit_row_split_release(lease);
 #if defined(VOXCPM_DIT_THREAD_TRACE)
@@ -131,7 +157,8 @@ Dit9Kernel dit9_kernel(const ggml_tensor* w, bool protected_q8) {
 
 ggml_tensor* dit9_q8_graph(ggml_context* ctx, ggml_tensor* w, ggml_tensor* x);
 
-ggml_tensor* dit_mul_mat(ggml_context* ctx, ggml_tensor* w, ggml_tensor* x, bool student9, bool protected_q8) {
+ggml_tensor* dit_mul_mat(ggml_context* ctx, ggml_tensor* w, ggml_tensor* x, bool student9, bool protected_q8,
+                         DitF16Input* shared) {
 #if defined(__aarch64__) && defined(__linux__) && defined(__ARM_FEATURE_FP16_FML)
     const auto k = w->ne[0];
     const bool dense = x->type == GGML_TYPE_F32 && ggml_is_matrix(w) && ggml_is_matrix(x) && k == x->ne[0] &&
@@ -141,7 +168,22 @@ ggml_tensor* dit_mul_mat(ggml_context* ctx, ggml_tensor* w, ggml_tensor* x, bool
     if (nine == Dit9Kernel::kF16) {
         [[maybe_unused]] static const int logged = std::fprintf(stderr, "[LocDiT] FMLAL=1 F16x9 -> F32\n");
         dit_row_split_register(static_cast<int>(w->ne[0]), static_cast<int>(w->ne[1]));
-        ggml_tensor* args[] = {w, ggml_cast(ctx, x, GGML_TYPE_F16)};
+        const bool optimize = p0_enabled("VOXCPM_DIT_F16_PACK9");
+        ggml_tensor* half = nullptr;
+        if (optimize) {
+            [[maybe_unused]] static const int logged_pack = std::fprintf(stderr, "[LocDiT] F16x9 pack9=on\n");
+            if (shared && shared->half && shared->half->src[0] == x)
+                half = shared->half;
+            else {
+                half = ggml_set_name(
+                    ggml_custom_4d(ctx, GGML_TYPE_F16, k, 9, 1, 1, &x, 1, pack_f16, GGML_N_TASKS_MAX, nullptr),
+                    "dit_pack_f16x9");
+                if (shared) shared->half = half;
+            }
+        } else
+            half = ggml_cast(ctx, x, GGML_TYPE_F16);
+        auto compute = optimize && f16x9_packed(k) ? mul_f16<true> : mul_f16<false>;
+        ggml_tensor* args[] = {w, half};
 #if defined(VOXCPM_DIT_THREAD_TRACE)
         auto& registry = node_registry();
         registry.push_back(DitMatmulNode{});
@@ -150,11 +192,11 @@ ggml_tensor* dit_mul_mat(ggml_context* ctx, ggml_tensor* w, ggml_tensor* x, bool
         node.info.k = static_cast<int32_t>(w->ne[0]);
         node.info.m = static_cast<int32_t>(w->ne[1]);
         node.weight_name = w->name;
-        ggml_tensor* out = ggml_custom_4d(ctx, GGML_TYPE_F32, w->ne[1], x->ne[1], 1, 1, args, 2, mul_f16,
+        ggml_tensor* out = ggml_custom_4d(ctx, GGML_TYPE_F32, w->ne[1], x->ne[1], 1, 1, args, 2, compute,
                                           GGML_N_TASKS_MAX, &node.info);
 #else
         ggml_tensor* out =
-            ggml_custom_4d(ctx, GGML_TYPE_F32, w->ne[1], x->ne[1], 1, 1, args, 2, mul_f16, GGML_N_TASKS_MAX, nullptr);
+            ggml_custom_4d(ctx, GGML_TYPE_F32, w->ne[1], x->ne[1], 1, 1, args, 2, compute, GGML_N_TASKS_MAX, nullptr);
 #endif
         // 显式实现标识：OpProfiler 据此区分 FMLAL 与其他 CUSTOM/MUL_MAT 节点。
         ggml_set_name(out, "dit_fmlal_f16x9");
@@ -163,6 +205,7 @@ ggml_tensor* dit_mul_mat(ggml_context* ctx, ggml_tensor* w, ggml_tensor* x, bool
 #else
     (void)student9;
     (void)protected_q8;
+    (void)shared;
 #endif
     return ggml_mul_mat(ctx, w, x);
 }

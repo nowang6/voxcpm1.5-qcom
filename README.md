@@ -6,7 +6,14 @@
 
 > **基础量化策略 `q4_0` 未通过验收。** 该策略通过 L0，L1 的 `lm_hidden` 和 `seam_fsq` 超差（13/15 通过），主机 L2 和默认配置 L4 未通过。见[量化验收快照](quantization/README.md#验收快照)。
 
-常规部署使用 [GPTQ149-A12](quantization/q8-gptq-refine-results.md)，已通过 L0、L1 及主机和 QCS8550 的 L2、L4。SM6650 复测以 `dit_fsq_lm10` 通过 [L2/L4](docs/architecture.md#76-sm6650-复测记录voxcpm152026-12-22)：常规配置 RTF 为 9.84，显式开启 DiT 九列 `f16` 内核并叠加 A4 后为 2.22，输出逐字节不变；A12 端侧验收待做。评测特征和脚本已迁移，两端质量评分待实测。常规部署与 P-smoke 实验的分平台结果见[项目性能与验收](docs/performance-and-acceptance.md)。
+默认部署 **P-full + A12**（`pfull-a12`），使用第二阶段 QAT 学生 DiT 和 GPTQ149-A12 上游，模型 924.35 MiB。主机与 QCS8550 已通过 L2、L4，QCS8550 克隆样音试听认可。SM6650 仅旧版 `dit_fsq_lm10` 已验收。多文本 CER/WER、SIM、DNSMOS 和停止行为待测。详见[性能与验收](docs/performance-and-acceptance.md)。
+
+已备好模型、音色和 QCS8550 构建后，从仓库根目录运行下列命令。省略预设即使用 `deploy`。
+
+```bash
+bash inference/scripts/run.sh --text '你好，欢迎体验语音合成。'
+bash inference/scripts/run.sh --profile a12 --text '你好，欢迎体验语音合成。'  # 单次回退原版
+```
 
 ## 两阶段蒸馏
 
@@ -15,7 +22,7 @@
 | [第一阶段 CFG 蒸馏](cfg-distill/README.md) | 官方双分支 → 单分支 `k12_single_v1` | 每个 Euler 步只做一次 DiT 前向 |
 | [第二阶段 DiT 量化感知蒸馏](dit-qat-distill/README.md) | 冻结的 CFG 学生 → 同结构伪量化学生 | 补偿低精度计算误差 |
 
-常规部署走 **CFG-PTQ**，直接量化第一阶段学生。**CFG-QAT** 经过两个阶段，P-smoke 只用于链路和性能验证。见[训练与验收](docs/distillation.md)及[文件命名与旧路径迁移](docs/model-variants.md)。已有旧产物的工作区先运行 `bash scripts/migrate_model_paths.sh`。
+常规部署走 **CFG-QAT**，原版 A12 走 **CFG-PTQ**，直接量化第一阶段 CFG 学生，R0、AB 和 P1-A 共用默认模型验证内核。见[训练与验收](docs/distillation.md)及[文件命名与旧路径迁移](docs/model-variants.md)。已有旧产物的工作区先运行 `bash scripts/migrate_model_paths.sh`。
 
 ## 仓库结构
 
@@ -34,7 +41,7 @@
 
 ## 从模型导出到端侧合成
 
-以下示例以 VoxCPM1.5 CFG 学生模型为部署目标（学生权重 `/data/models/voxcpm1.5-0.5b-distill/k12_single_v1/final/model.safetensors`，见[CFG 蒸馏](cfg-distill/README.md)）；官方权重只用于统一权重导出、对拍与夹具录制。每一步都从仓库根目录执行。
+以下示例使用 QAT 学生 `dit-qat-distill/runs/P-full/final`。第一阶段 CFG 学生 `k12_single_v1/final` 作为 QAT 教师，提供开环参考。每一步从仓库根目录执行。
 
 ### 1. 导出模型和分词器
 
@@ -51,19 +58,24 @@ python -m tools.export_weights                 # CFG 单分支 DiT → assets/we
 python -m tools.verify_distill
 python -m tools.export_gguf --weights-dir ../assets/weights/cfg/k12_single_v1   # → models/voxcpm1.5-0.5b-cfg-k12_single_v1-fp16.gguf（583 张量）
 python -m tools.record_distill_dit --check --gguf ../models/voxcpm1.5-0.5b-cfg-k12_single_v1-fp16.gguf
+ckpt=../dit-qat-distill/runs/P-full/final/model.safetensors
+weights=../assets/weights/cfg-qat/P-full
+python -m tools.export_weights --dit-weights "$ckpt" --output "$weights/unified.safetensors"
+python -m tools.verify_distill --dit-weights "$ckpt" --weights-dir "$weights"
+python -m tools.export_gguf --weights-dir "$weights" --model-name VoxCPM1.5-0.5B-Distill-QAT-P-full-fp16 --output ../models/voxcpm1.5-0.5b-cfg-qat-P-full-fp16.gguf
 python -m tools.export_tokenizer_gguf --verify
 ```
 
 ### 2. 量化模型
 
-若本机已有通过验收的 A12 文件，可直接进入第 3 步。首次生成时从仓库根目录运行以下命令，需[K12 校准录音和清单](quantization/README.md#gptq149-a12-常规部署)。默认优先使用 CUDA，无 CUDA 时使用 CPU。仅发布摘要一致的 A12。脚本在临时目录构建 mat19，再对 149 个 Q8_0 投影应用 GPTQ。DiT、FSQ 和 19 个 Base LM 投影保留 F16。合成时关闭三个[影子开关](docs/shadow-weights.md)。
+若已有验收通过的 P-full + A12 和同源 FP16，可直接进入第 3 步。首次构建需要 [K12 校准录音和清单](quantization/README.md#p-full--a12-常规部署)。FSQ 和 19 个 Base LM 投影保留 F16，149 个 Q8_0 投影使用 GPTQ 编码。DiT 仅重排第 1～7 层的 21 个 Q8_0 SwiGLU 矩阵。
 
 ```bash
 source model-export/.venv/bin/activate
 source config/model-defaults.env
 cmake -S quantization -B quantization/build -DCMAKE_BUILD_TYPE=Release -DGGML_OPENMP=OFF
 cmake --build quantization/build --target quantize -j"$(nproc)"
-python quantization/build_gptq149_a12.py --input "models/$CFG_FP16" --output "models/$CFG_DEPLOY"
+python quantization/build_gptq149_a12_pfull.py --input "models/$QAT_FULL_FP16" --output "models/$CFG_DEPLOY"
 ```
 
 ### 3. 验收量化精度
@@ -73,13 +85,15 @@ python quantization/build_gptq149_a12.py --input "models/$CFG_FP16" --output "mo
 ```bash
 source model-export/.venv/bin/activate
 source config/model-defaults.env
-export VOXCPM_PREFILL_QC=off VOXCPM_LM_QC=off VOXCPM_DIT_QC=off
+export VOXCPM_PREFILL_QC=off VOXCPM_LM_QC=off VOXCPM_DIT_QC=cpu_q4 VOXCPM_DIT_QC_SCOPE=mlp
 SKIP_L2=1 ./quantization/run_qa.sh "models/$CFG_DEPLOY"
 ```
 
 ### 4. 部署并合成语音
 
 按[推理说明](inference/README.md)准备目标设备，同步同一构建的程序与动态库、量化模型、分词器、[参考音色特征和转写](inference/README.md#生成参考音色特征)及完整的 `assets/mock/`。参考音色特征须用 VoxCPM1.5 的 AudioVAE 重新提取，每条形状为 `[T_a,4,64]`。
+
+QCS8550 性能组与部署共用 `$CFG_DEPLOY`。R0、AB、P1-A 额外使用 P-full 自身的 FP32 开环参考，按[开环复验](docs/quantization-qa.md#67-cfg-单分支-dit-专项验收)准备 `$QAT_FULL_REF` 后运行 `bash inference/scripts/bench.sh --profiles R0,AB,P1A --rounds 5`。常规部署保留 QAT 教师参考。
 
 首次部署、换板、重建或更改影子配置后，先在目标设备用相同配置完成 [L4 对拍](inference/README.md#l2-与-l4-对拍)，核对[实际派生日志](docs/shadow-weights.md#在役配置与日志)，确认 cond0 校验通过、首帧 mu 余弦相似度不低于 0.999 且 stop 正常触发，再用 `tts-bin` 合成语音。
 

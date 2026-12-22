@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 source "$(dirname "$0")/qc_fixture.sh"
-qat=$QAT_SMOKE
+qat=$CFG_DEPLOY
 for file in "$ROOT/../models/$MODEL" "$ROOT/../models/$qat" "$ROOT/../model-export/.venv/bin/activate"; do
   [[ -f $file ]] || { echo "缺少 QC 集成测试依赖 $file" >&2; exit 1; }
 done
@@ -15,12 +15,12 @@ ln -s "$ROOT/../models/$qat" "../models/$qat"
   [[ $QC_DIT == cpu_q4 && $QC_EXPECTED_COPIES == 21 ]]
 )
 (
-  MODEL=$qat
+  MODEL=$qat DIT_QC=off
   source scripts/qc_env.sh
   [[ $QC_ARGS == *DIT_QC=off*PREFILL_QC=off*LM_QC=off* ]]
 )
 (
-  MODEL=$qat DIT_QC=cpu_q4
+  MODEL=$qat
   source scripts/qc_env.sh
   [[ $QC_ARGS == *DIT_QC=cpu_q4*PREFILL_QC=off*LM_QC=off* ]]
   check_dit_shadow <<< "$SHADOW_LOG"

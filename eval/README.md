@@ -3,7 +3,7 @@
 对设备端（SM6650 / Snapdragon 6 Gen 4 等 Android 平板）`tts-bin` 生成的音频，按
 CV3-Eval 协议计算三项客观指标：
 
-> 默认评测 CFG 单分支模型 `dit_fsq_mat19_gptq149_a12`，三个影子开关均关闭。SM6650 已于 2026-12-22 以旧部署 `dit_fsq_lm10` 通过 L2 和 L4（[复测记录](../docs/architecture.md#76-sm6650-复测记录voxcpm152026-12-22)），A12 端侧验收与质量评分待实测。
+> 默认评测 CFG-QAT `pfull-a12`，仅开启 DiT MLP 重排。SM6650 已于 2026-12-22 以旧部署 `dit_fsq_lm10` 通过 L2 和 L4（[复测记录](../docs/architecture.md#76-sm6650-复测记录voxcpm152026-12-22)），P-full + A12 端侧验收与质量评分待实测。
 
 
 | 指标            | 工具                                          | 说明                       |
@@ -88,8 +88,8 @@ source .venv/bin/activate
 
 ```bash
 cd eval && source .venv/bin/activate
-export EVAL_LANG=hard_zh MODEL=voxcpm1.5-0.5b-cfg-k12_single_v1-dit_fsq_mat19_gptq149_a12.gguf
-export DIT_QC=off DIT_QC_SCOPE=mlp DIT_QC_LAYERS= PREFILL_QC=off LM_QC=off TIMESTEPS=10
+export EVAL_LANG=hard_zh MODEL=voxcpm1.5-0.5b-cfg-qat-P-full-fsq_mat19_gptq149_a12.gguf
+export DIT_QC=cpu_q4 DIT_QC_SCOPE=mlp DIT_QC_LAYERS= PREFILL_QC=off LM_QC=off TIMESTEPS=10
 export RESULTS_ROOT="$PWD/results/${MODEL%.gguf}/${DIT_QC}-${DIT_QC_SCOPE}-${PREFILL_QC}-${LM_QC}-$(date +%Y%m%d-%H%M%S)"
 bash scripts/device_eval.sh push
 ```

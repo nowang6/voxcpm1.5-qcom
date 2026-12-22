@@ -4,12 +4,15 @@ set -euo pipefail
 
 check_l4() {
   local log=$1
+  if [[ $VOXCPM_DIT_F16_PACK9 == on ]]; then grep -Fx "[LocDiT] F16x9 pack9=on" "$log" || return 1; fi
+  if [[ $VOXCPM_FEAT_MATMUL5 == on ]]; then grep -Fx "[FeatEnc] matmul5 q8=56 packs=32" "$log" || return 1; fi
   grep -F '[slice] prefix_cond ==' "$log" || return 1
   grep -E '^\[tts\].*stop=1' "$log" || return 1
   awk -F'mu cos=' '/frame0: mu cos=/{n++; ok=($2 ~ /^[0-9]+[.][0-9]+/ && $2+0>=0.999); print}
     END{exit (n!=1 || !ok)}' "$log" || return 1
   grep -F 'FMLAL=1 F16x9' "$log" || return 1
-  if [[ $group == deploy ]]; then
+  # DiT 影子关闭的配置不得派生；开启时须恰好派生一次且只重排 21 个 Q8_0。
+  if [[ $VOXCPM_DIT_QC == off ]]; then
     if grep -F 'QC 影子派生' "$log"; then return 1; fi
   else
     grep -F 'I8MM=1 Q8_0x9' "$log" || return 1
@@ -27,17 +30,21 @@ validate_profile() {
     --threads 3 --model "$model" --mock-dir ../assets/mock --qc "$VOXCPM_PREFILL_QC" \
     >"$dir/l2.log" 2>&1
   test -s "$dir/dump"
-  [[ $group == deploy ]] || cmp ../results/R0/dump "$dir/dump"
+  # 性能组以 R0 为数值对照；部署候选的 prefill 配置不同，不比对。
+  [[ $full_acceptance == 0 ]] || cmp ../results/R0/dump "$dir/dump"
   VOXCPM_PIPELINE_TRACE="$dir/l4.csv" OMP_NUM_THREADS=3 taskset -c 5-7 \
     ./build-qcs8550/examples/tts-bin --backend cpu --threads 3 --timesteps 10 --model "$model" \
     --prompt-feat ../assets/mock/prefill.npz --manifest ../assets/mock/manifest.json \
     --x0-dir ../assets/mock/captures --reference ../assets/mock/reference.wav \
     --out "$dir/l4.wav" >"$dir/l4.log" 2>&1
   check_l4 "$dir/l4.log"
-  awk -v profile="$group" -f scripts/p0_split.awk "$dir/l4.log" >"$dir/l4.split"
-  if [[ $group == deploy ]]; then return 0; fi
-  taskset -c 5-7 "$b/examples/voxcpm-dit-replay" "$model" ../assets/smoke.npz "$dir/open.f32" \
-    >"$dir/open.csv" 2>"$dir/open.log"
+  awk -v shapes="$dit_shapes" -f scripts/p0_split.awk "$dir/l4.log" >"$dir/l4.split"
+  if [[ -n $replay_ref ]]; then
+    taskset -c 5-7 "$b/examples/voxcpm-dit-replay" "$model" "$replay_ref" "$dir/open.f32" \
+      >"$dir/open.csv" 2>"$dir/open.log"
+    grep -F 'q4_copy=0 q8_copy=21 q8_to_q4=0 f16_to_q4=0 f16_to_q8=0' "$dir/open.log"
+  fi
+  [[ $full_acceptance == 1 ]] || return 0
   VOXCPM_PIPELINE_TRACE="$dir/short.csv" synthesize_clone "$short" short
   synthesize_clone "$short" parallel --parallel-vae
   grep -F "stop=1" "$dir/parallel.log"
@@ -89,6 +96,8 @@ check_sdot() {
 
 check_paths() {
   local log=$1 tokens=$2 columns lm
+  if [[ $VOXCPM_DIT_F16_PACK9 == on ]]; then grep -Fx "[LocDiT] F16x9 pack9=on" "$log" || return 1; fi
+  if [[ $VOXCPM_FEAT_MATMUL5 == on ]]; then grep -Fx "[FeatEnc] matmul5 q8=56 packs=32" "$log" || return 1; fi
   columns=$((tokens * 5))
   if [[ $VOXCPM_PREFILL_AUDIO_ONLY == on ]]; then
     columns=110
@@ -103,7 +112,8 @@ check_paths() {
     done
   fi
   if [[ $VOXCPM_PREFILL_FMLAL == on ]]; then
-    grep -F 'prefill_fmlal 1024x4096=20 1024x1024=20 1024x128=20 4096x1024=10 casts=40' "$log"
+    # mat19 保留 4 个 gate/up、2 个 o、9 个 k/v 和 4 个 down。共享输入后需 17 次转换。
+    grep -F "prefill_fmlal 1024x4096=4 1024x1024=2 1024x128=9 4096x1024=4 casts=17 T=$tokens" "$log" || return 1
   fi
   if [[ $VOXCPM_VAE_REPACK =~ ^(q8|all)$ ]]; then
     grep -F 'q8=5' "$log"
@@ -155,7 +165,6 @@ verify_profiles() {
   profile_binaries
   local -a files=("${binaries[@]/#/$b/examples/}" "$b"/ggml/src/libggml*.so.0
     ../models/voxcpm-tokenizer.gguf ../assets/out/zero_shot_prompt_feat.npz ../assets/zero_shot_prompt.txt)
-  if [[ $group != deploy ]]; then files+=(../assets/smoke.npz); fi
   {
     sha256sum ../config/model-defaults.env "$model" "${files[@]}" scripts/{board,profile}.sh scripts/lib/*.sh scripts/{p0_split,rtf}.awk
     find -L ../assets/mock -type f -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum
@@ -165,14 +174,14 @@ verify_profiles() {
     reuse_verification "$@"
     return
   fi
-  if [[ $group == deploy ]]; then
-    validate_profile deploy
-    echo 'deploy PASS L2 L4' >>../results/acceptance.txt
+  if [[ $full_acceptance == 0 ]]; then
+    validate_profile "$group"
+    echo "$group PASS L2 L4" >>../results/acceptance.txt
     return
   fi
   frames=$(awk -F'[:,]' '/"num_frames"/{print $2+0;exit}' ../assets/mock/manifest.json)
   test "$frames" -gt 0
-  for test_name in prefill-audio-only repack-only prefill-matmul vae-repack; do
+  for test_name in dit-matmul9 feat-matmul5 prefill-audio-only repack-only prefill-matmul vae-repack; do
     taskset -c 5-7 "$b/examples/$test_name-test" full >"../results/$test_name.log" 2>&1
   done
   VOXCPM_VAE_Q8_LANE=off taskset -c 5-7 "$b/examples/vae-stream-kernel-test" "$model" >../results/vae-stream.log 2>&1

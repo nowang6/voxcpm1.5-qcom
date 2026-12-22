@@ -8,7 +8,7 @@
 
 ## 1. 主机回归
 
-在 Linux x86_64 仓库根目录用 Bash 执行。默认验收 `models/voxcpm1.5-0.5b-cfg-k12_single_v1-q4_0.gguf`（默认策略回归，部署默认使用 GPTQ149-A12，三影子全关），FP16 基准必须与它同源。模型准备见[量化 README](../quantization/README.md#构建)，构建量化器时显式设置 `-DGGML_OPENMP=OFF`。默认产物 L1 有两项超差。用 `SKIP_L2=1 ./quantization/run_qa.sh --report-only` 查看完整诊断，另行运行主机 L2 和 L4。下面的脚本启用 `set -e`，若 QA 失败，须单独执行末行的 L4 命令。
+在 Linux x86_64 仓库根目录用 Bash 执行。默认验收 `models/voxcpm1.5-0.5b-cfg-k12_single_v1-q4_0.gguf`（默认策略回归，默认部署为 P-full + A12，仅重排 DiT MLP），FP16 基准必须与它同源。模型准备见[量化 README](../quantization/README.md#构建)，构建量化器时显式设置 `-DGGML_OPENMP=OFF`。默认产物 L1 有两项超差。用 `SKIP_L2=1 ./quantization/run_qa.sh --report-only` 查看完整诊断，另行运行主机 L2 和 L4。下面的脚本启用 `set -e`，若 QA 失败，须单独执行末行的 L4 命令。
 
 ```bash
 set -eo pipefail
@@ -93,15 +93,15 @@ VoxCPM1.5 默认[开环参考](../assets/mock/references/cfg/k12_single_v1/dit.n
 ```bash
 cmake --build inference/build-host --target voxcpm-dit-replay -j8
 VOXCPM_DIT_QC=off VOXCPM_PREFILL_QC=off VOXCPM_LM_QC=off inference/build-host/examples/voxcpm-dit-replay \
-  models/voxcpm1.5-0.5b-cfg-k12_single_v1-dit_fsq_mat19_gptq149_a12.gguf assets/mock/references/cfg/k12_single_v1/dit.npz > /tmp/dit-host.csv
+  models/voxcpm1.5-0.5b-cfg-qat-P-full-fsq_mat19_gptq149_a12.gguf assets/mock/references/cfg/k12_single_v1/dit.npz > /tmp/dit-host.csv
 
 b=inference/build-qcs8550
 cmake --build "$b" --target voxcpm-dit-replay -j8
 rsync -aR "$b"/examples/voxcpm-dit-replay "$b"/ggml/src/libggml*.so* assets/mock/references/cfg/k12_single_v1/dit.npz qu:code/voxcpm1.5-qcom/
 ssh qu 'cd ~/code/voxcpm1.5-qcom/inference && LD_LIBRARY_PATH=$PWD/build-qcs8550/ggml/src \
-  VOXCPM_DIT_QC=off VOXCPM_PREFILL_QC=off VOXCPM_LM_QC=off \
+  VOXCPM_DIT_QC=cpu_q4 VOXCPM_DIT_QC_SCOPE=mlp VOXCPM_PREFILL_QC=off VOXCPM_LM_QC=off \
   OMP_NUM_THREADS=3 taskset -c 5-7 ./build-qcs8550/examples/voxcpm-dit-replay \
-  ../models/voxcpm1.5-0.5b-cfg-k12_single_v1-dit_fsq_mat19_gptq149_a12.gguf ../assets/mock/references/cfg/k12_single_v1/dit.npz' > /tmp/dit-qcs.csv
+  ../models/voxcpm1.5-0.5b-cfg-qat-P-full-fsq_mat19_gptq149_a12.gguf ../assets/mock/references/cfg/k12_single_v1/dit.npz' > /tmp/dit-qcs.csv
 ```
 
 工具将逐帧的索引、余弦相似度和最大绝对误差写到标准输出，诊断及汇总写到标准错误。退出码 0 表示完成计算。未设定量化通过门槛。
@@ -254,13 +254,13 @@ QCS8550 和 SM6650 使用相同判据，分别留存结果。换板、重新构�
 3. L4 与固定克隆合成分别按下方哈希命令比较每帧 latent 与 WAV。通过后关闭画像与 trace，交错测五轮，报告每组 DiT 耗时及 RTF 中位数。换设备或重建后复验。
 4. 全 F16 DiT 候选另跑 `off` 和 `f16`，三个影子开关显式关闭。
 
-P-smoke 的开环参考与第一阶段 CFG 检查点不同。从 `model-export/` 运行下列命令以当前 mock 生成独立参考，再将参考与整包 mock 同步到板端。旧的 128 帧参考不能与 142 帧输入混用。
+P-full + A12 性能组使用 QAT 学生自身的 FP32 参考，常规 deploy 开环使用冻结 QAT 教师参考。从 `model-export/` 运行下列命令以当前 mock 生成独立参考，已有文件时加 `--check` 复算核对。将参考与整包 mock 同步到板端。旧的 128 帧参考不能与 142 帧输入混用。
 
 ```bash
 source .venv/bin/activate
-python -m tools.record_distill_dit --dit-weights ../dit-qat-distill/runs/smoke/P/final/model.safetensors \
-  --weights-dir ../assets/weights/cfg-qat/P-smoke --out ../assets/mock/references/cfg-qat/P-smoke/dit.npz --layout P \
-  --gguf ../models/voxcpm1.5-0.5b-cfg-qat-P-smoke-fsq_lm10.gguf
+python -m tools.record_distill_dit --dit-weights ../dit-qat-distill/runs/P-full/final/model.safetensors \
+  --weights-dir ../assets/weights/cfg-qat/P-full --out ../assets/mock/references/cfg-qat/P-full/dit.npz --layout P \
+  --gguf ../models/voxcpm1.5-0.5b-cfg-qat-P-full-fsq_mat19_gptq149_a12.gguf
 ```
 
 在 QCS8550 的 `inference/` 目录，按[推理说明](../inference/README.md#qcs8550-l4-对拍)先用同一模型和四种配置逐组完成 L4，再执行开环检查。
@@ -270,12 +270,12 @@ set -euo pipefail
 export LD_LIBRARY_PATH="$PWD/build-qcs8550/ggml/src" OMP_NUM_THREADS=3
 export VOXCPM_LM_QC=off VOXCPM_PREFILL_QC=off VOXCPM_DIT_QC=cpu_q4 VOXCPM_DIT_QC_SCOPE=mlp
 unset VOXCPM_DIT_FMLAL VOXCPM_DIT_QC_LAYERS
-model=../models/voxcpm1.5-0.5b-cfg-qat-P-smoke-fsq_lm10.gguf
+model=../models/voxcpm1.5-0.5b-cfg-qat-P-full-fsq_mat19_gptq149_a12.gguf
 out=../assets/out/dit9
 mkdir -p "$out"
 for mode in off f16 q8 all; do
   VOXCPM_DIT_MATMUL9=$mode taskset -c 5-7 ./build-qcs8550/examples/voxcpm-dit-replay \
-    "$model" ../assets/mock/references/cfg-qat/P-smoke/dit.npz "$out/$mode.f32" >"$out/$mode.csv" 2>"$out/$mode.log"
+    "$model" ../assets/mock/references/cfg-qat/P-full/dit.npz "$out/$mode.f32" >"$out/$mode.csv" 2>"$out/$mode.log"
   cmp "$out/off.csv" "$out/$mode.csv"
   cmp "$out/off.f32" "$out/$mode.f32"
 done
