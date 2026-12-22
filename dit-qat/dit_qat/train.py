@@ -18,7 +18,7 @@
 act_mode，与本次不一致即预检失败（旧检查点无该字段视为 none）。
 
 产物：manifest.json、train.log（JSONL）、latest.pt、ltraj_bounds.json、step_0000000/、best/、final/、
-val_history.json、diverged/；--fix_block_scale 另有 block_scale.pt。
+val_history.json、diverged/；--fix_block_scale 另有 block_scale.pt；--snapshot_steps 另存 step_XXXXXXX/。
 退出码：0 成功；3 发散/持续越界；4 预检失败。
 """
 
@@ -90,6 +90,10 @@ def parse_args(argv=None) -> argparse.Namespace:
     p.add_argument("--traj_mode", choices=("sample", "all"), default="sample")
     p.add_argument("--grad_ckpt", choices=("auto", "on", "off"), default="auto", help="auto：轨迹阶段开")
     p.add_argument("--val_every", type=int, default=500)
+    p.add_argument(
+        "--snapshot_steps", default="",
+        help="逗号分隔的步号，到达时另存 step_XXXXXXX/（含 val.json）；须为 --val_every 的倍数且小于总步数",
+    )
     p.add_argument("--log_interval", type=int, default=50)
     p.add_argument("--ckpt_interval", type=int, default=200)
     p.add_argument("--warmup_skip", type=int, default=3, help="吞吐统计排除前几步（冷启动）")
@@ -544,6 +548,18 @@ def run(args: argparse.Namespace) -> int:
     else:
         num_iters = math.floor(2 * len(ds) / args.batch_size) if args.num_iters == "auto" else int(args.num_iters)
     traj_start = args.traj_start if args.traj_start >= 0 else int(num_iters * args.phase1_frac)
+    try:
+        snapshots = {int(s) for s in args.snapshot_steps.split(",") if s.strip()}
+    except ValueError:
+        print(f"[train] --snapshot_steps 须为逗号分隔的整数：{args.snapshot_steps!r}", file=sys.stderr)
+        return EXIT_PREFLIGHT
+    bad_snapshots = sorted(s for s in snapshots if s <= 0 or s >= num_iters or s % args.val_every)
+    if bad_snapshots:
+        print(
+            f"[train] --snapshot_steps 须为 --val_every 的倍数且在 1～{num_iters - 1} 之间，非法项：{bad_snapshots}",
+            file=sys.stderr,
+        )
+        return EXIT_PREFLIGHT
     if state and state["num_iters"] != num_iters:
         print(f"[train] latest.pt 的 num_iters={state['num_iters']} 与本次 {num_iters} 不符", file=sys.stderr)
         return EXIT_PREFLIGHT
@@ -776,7 +792,7 @@ def run(args: argparse.Namespace) -> int:
             if ctx["step"] == num_iters:
                 break  # 由下方 final 验证后统一保存
             if ctx["step"] % args.val_every == 0:
-                validate(ctx, ctx["step"])
+                validate(ctx, ctx["step"], save_dir=f"step_{ctx['step']:07d}" if ctx["step"] in snapshots else None)
             pause = args.stop_after and ctx["step"] >= args.stop_after
             if pause or ctx["step"] % args.ckpt_interval == 0:
                 save_latest(ctx, ctx["step"], epoch, batch_in_epoch)
