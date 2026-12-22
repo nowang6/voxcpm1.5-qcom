@@ -12,17 +12,17 @@ ln -s "$ROOT/../models/$qat" "../models/$qat"
 (
   MODEL=alias.gguf
   source scripts/qc_env.sh
-  [[ $DIT_QC == cpu_q4 && $DIT_Q8_COPY_EXPECT == 21 ]]
+  [[ $QC_DIT == cpu_q4 && $QC_EXPECTED_COPIES == 21 ]]
 )
 (
   MODEL=$qat
   source scripts/qc_env.sh
-  [[ $QC_ENV == *DIT_QC=off*PREFILL_QC=off*LM_QC=off* ]]
+  [[ $QC_ARGS == *DIT_QC=off*PREFILL_QC=off*LM_QC=off* ]]
 )
 (
   MODEL=$qat DIT_QC=cpu_q4
   source scripts/qc_env.sh
-  [[ $QC_ENV == *DIT_QC=cpu_q4*PREFILL_QC=off*LM_QC=off* ]]
+  [[ $QC_ARGS == *DIT_QC=cpu_q4*PREFILL_QC=off*LM_QC=off* ]]
   check_dit_shadow <<< "$SHADOW_LOG"
 )
 if (export MODEL=$qat DIT_QC=cpu_q4 DIT_QC_SCOPE=all; source scripts/qc_env.sh); then exit 1; fi

@@ -141,10 +141,7 @@ def main():
     args = parser.parse_args()
     baseline, fp16 = scale.mat19_inputs()
     reader = GGUFReader(baseline)
-    scale.qa.checked_f16_groups(reader)
-    names = [t.name for t in reader.tensors if t.name.startswith("base_lm.layers.") and t.tensor_type.name == "Q8_0"]
-    if len(names) != 149:
-        raise ValueError("需要 mat19 布局")
+    names = scale.mat19_q8_names(reader)
     args.out.mkdir(parents=True, exist_ok=True)
     if (args.out / "samples.json").exists():
         raise FileExistsError("请用空实验目录")

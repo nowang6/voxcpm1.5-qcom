@@ -18,7 +18,7 @@ using namespace voxcpm;
 int main(int argc, char** argv) {
     if (argc != 3 && argc != 4) vio::die("用法: voxcpm-dit-replay <单分支 GGUF> <dit.npz> [输出.f32]");
     if (std::getenv("VOXCPM_DIT_TRUNC_STEPS")) vio::die("开环对拍请取消 VOXCPM_DIT_TRUNC_STEPS");
-    apply_tts_qc_defaults();
+    apply_tts_qc_defaults(argv[1]);
     VoxCPMBackend backend(3);
     auto store = std::make_shared<VoxCPMWeightStore>();
     LocDiTModel dit;

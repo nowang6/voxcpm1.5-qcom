@@ -232,9 +232,10 @@ def main() -> None:
     if args.check:
         verify(args.out, data)
     else:
+        args.out = args.out.resolve()
         args.out.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=args.out.parent) as tmp:
-            path = Path(tmp) / args.out.name
+            path = Path(tmp) / "reference.npz"
             np.savez(path, **data)
             verify(path, data)
             path.replace(args.out)

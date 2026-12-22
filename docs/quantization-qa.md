@@ -8,7 +8,7 @@
 
 ## 1. 主机回归
 
-在 Linux x86_64 仓库根目录用 Bash 执行。默认验收 `models/voxcpm1.5-0.5b-cfg-k12_single_v1-q4_0.gguf`（默认策略回归，部署示例另用 `dit_fsq_lm10`），FP16 基准必须与它同源。模型准备见[量化 README](../quantization/README.md#构建)，构建量化器时显式设置 `-DGGML_OPENMP=OFF`。默认产物 L1 有两项超差。用 `SKIP_L2=1 ./quantization/run_qa.sh --report-only` 查看完整诊断，另行运行主机 L2 和 L4。下面的脚本启用 `set -e`，若 QA 失败，须单独执行末行的 L4 命令。
+在 Linux x86_64 仓库根目录用 Bash 执行。默认验收 `models/voxcpm1.5-0.5b-cfg-k12_single_v1-q4_0.gguf`（默认策略回归，部署默认使用 GPTQ149-A12，三影子全关），FP16 基准必须与它同源。模型准备见[量化 README](../quantization/README.md#构建)，构建量化器时显式设置 `-DGGML_OPENMP=OFF`。默认产物 L1 有两项超差。用 `SKIP_L2=1 ./quantization/run_qa.sh --report-only` 查看完整诊断，另行运行主机 L2 和 L4。下面的脚本启用 `set -e`，若 QA 失败，须单独执行末行的 L4 命令。
 
 ```bash
 set -eo pipefail
@@ -93,7 +93,7 @@ VoxCPM1.5 默认[开环参考](../assets/mock/references/cfg/k12_single_v1/dit.n
 ```bash
 cmake --build inference/build-host --target voxcpm-dit-replay -j8
 VOXCPM_DIT_QC=off VOXCPM_PREFILL_QC=off VOXCPM_LM_QC=off inference/build-host/examples/voxcpm-dit-replay \
-  models/voxcpm1.5-0.5b-cfg-k12_single_v1-dit_fsq_lm10.gguf assets/mock/references/cfg/k12_single_v1/dit.npz > /tmp/dit-host.csv
+  models/voxcpm1.5-0.5b-cfg-k12_single_v1-dit_fsq_mat19_gptq149_a12.gguf assets/mock/references/cfg/k12_single_v1/dit.npz > /tmp/dit-host.csv
 
 b=inference/build-qcs8550
 cmake --build "$b" --target voxcpm-dit-replay -j8
@@ -101,7 +101,7 @@ rsync -aR "$b"/examples/voxcpm-dit-replay "$b"/ggml/src/libggml*.so* assets/mock
 ssh qu 'cd ~/code/voxcpm1.5-qcom/inference && LD_LIBRARY_PATH=$PWD/build-qcs8550/ggml/src \
   VOXCPM_DIT_QC=off VOXCPM_PREFILL_QC=off VOXCPM_LM_QC=off \
   OMP_NUM_THREADS=3 taskset -c 5-7 ./build-qcs8550/examples/voxcpm-dit-replay \
-  ../models/voxcpm1.5-0.5b-cfg-k12_single_v1-dit_fsq_lm10.gguf ../assets/mock/references/cfg/k12_single_v1/dit.npz' > /tmp/dit-qcs.csv
+  ../models/voxcpm1.5-0.5b-cfg-k12_single_v1-dit_fsq_mat19_gptq149_a12.gguf ../assets/mock/references/cfg/k12_single_v1/dit.npz' > /tmp/dit-qcs.csv
 ```
 
 工具将逐帧的索引、余弦相似度和最大绝对误差写到标准输出，诊断及汇总写到标准错误。退出码 0 表示完成计算。未设定量化通过门槛。
@@ -241,7 +241,7 @@ QCS8550 和 SM6650 使用相同判据，分别留存结果。换板、重新构�
 
 **混合精度必须保持。** CFG 单分支 DiT 有 8 层、91 个张量。默认 P 布局的 65 个二维矩阵中，第 1～7 层的 21 个 SwiGLU 矩阵为 Q8_0，其余 44 个矩阵和 26 个一维张量均为 F16。全 F16 DiT 候选关闭全部影子。官方版没有 单分支精度保护，须关闭 DiT 影子。
 
-在默认配置的 `[LocDiT]` 日志中核对 `q8_copy=21`（QCS8550 已实测，且 `q4_copy`、`q8_to_q4`、`f16_to_q4`、`f16_to_q8` 均为 0）；DiT 全 F16 的候选（如 `dit_fsq_lm10`）三开关全关，无 DiT 派生记录。用 [dit-qc-test](../inference/tests/dit_qc_test.cpp) 验证选中的层和投影（8 层 → 21 槽，将其中一个源换为 F16 后剩 20 槽，全 F16 → 0 槽）。出现额外降精度即判失败，缺少派生记录时不能确认默认配置已生效。
+在启用 P 布局重排的 `[LocDiT]` 日志中核对 `q8_copy=21`（QCS8550 已实测，且 `q4_copy`、`q8_to_q4`、`f16_to_q4`、`f16_to_q8` 均为 0）；DiT 全 F16 的候选（如 GPTQ149-A12）三开关全关，无 DiT 派生记录。用 [dit-qc-test](../inference/tests/dit_qc_test.cpp) 验证选中的层和投影（8 层 → 21 槽，将其中一个源换为 F16 后剩 20 槽，全 F16 → 0 槽）。出现额外降精度即判失败，缺少派生记录时不能确认所请求的重排已生效。
 
 **同源开环必须覆盖全部录制帧。** 核验检查点与 GGUF 来源后，从同批 `manifest.json` 读取 `N = num_frames`。VoxCPM1.5 的 `references/cfg/k12_single_v1/dit.npz` 中 `latent_ref` 形状应为 `[N,64,4]`，CSV 索引须从 0 连续覆盖到 N−1，无重复。更换录制后，用同一批输入重跑基线和候选。逐帧记录 latent cos 和最大绝对误差，报告平均 cos、最低 cos 及对应索引，并与同设备已验收基线逐帧比较。遇到异常下降，列出帧号和两组数值并排查。缺帧或非有限数值不能通过。工具退出码 0 仅表示完成计算。
 

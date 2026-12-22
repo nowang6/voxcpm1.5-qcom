@@ -2,7 +2,7 @@
 
 从同源 FP16 GGUF 生成混合精度 GGUF，按[量化验收标准](../docs/quantization-qa.md)验证文件和模型精度。以下命令在 `quantization/` 目录执行，默认验收 [VoxCPM1.5 CFG 学生模型](../README.md#1-导出模型和分词器)。
 
-> L0 通过，L1 有 13/15 项通过，`lm_hidden` 和 `seam_fsq` 超差。主机 L2 已能运行，按原门槛未通过。默认量化版也未通过 L4，见[验收快照](#验收快照)。
+> 基础策略 `q4_0` 的 L0 通过，L1 有 13/15 项通过，`lm_hidden` 和 `seam_fsq` 超差。主机 L2 已能运行，按原门槛未通过。默认量化版也未通过 L4，见[验收快照](#验收快照)。
 
 | 版本 | GGUF 张量数 | Q4_0 / Q8_0 / F16 | FP16 → 量化后大小 |
 |---|---:|---:|---:|
@@ -12,6 +12,16 @@
 另有两份 [FP16 分组实验](#lm10-选层依据)候选已通过 L0、L1 和主机 L2，原默认产物保持不变。其中 `dit_fsq_lm10` 保留 DiT、FSQ 与 10 个 Base LM 层的 F16 权重，大小 1,103.76 MiB，已通过主机和 [QCS8550 的 L4](../docs/architecture.md#74-qcs8550-复测记录voxcpm152026-12-20)。
 
 [单矩阵实验 mat19](#base-lm-矩阵级混合精度) 将 Base LM 保留 F16 的层内投影从 70 个降至 19 个，比 `lm10` 节省 100.66 MiB，已通过主机及 QCS8550 L4，语音质量待评测。
+
+## GPTQ149-A12 常规部署
+
+使用第一阶段 CFG 学生 `k12_single_v1/final` 的同源 FP16，按[根目录构建命令](../README.md#2-量化模型)运行。需要 model-export 的 uv 环境、原始 AudioVAE、分词器和 `/data/datasets/cfg-distill/voxcpm1.5/k12-manifest/manifests/train.jsonl` 指向的录音。构建只读取 64 条校准录音。复现实验的 256 条验证录音不参与编码。
+
+构建器支持 `--device auto|cpu|cuda`（自动优先 CUDA）、`--manifest`（清单目录）、`--audiovae`（权重文件）和 `--cache`（同一文件系统的 A12）。当输入和缓存摘要都匹配时，直接硬链接复用，无需校准数据。设备或工具链差异可能改变编码字节，摘要不同会中止发布。
+
+仓库根目录的 `bash scripts/e2e.sh` 从 `config/model-defaults.env` 读取 `CFG_DEPLOY_BUILDER`，默认复用 `models/$CFG_DEPLOY`。可用 `GPTQ_DEVICE`、`GPTQ_MANIFEST` 和 `GPTQ_AUDIOVAE` 覆盖构建参数。没有校准数据和缓存时，可显式选用 `BUILDER=lm10 bash scripts/e2e.sh`，在 CPU 上构建独立的 `dit_fsq_lm10`。基础策略回归使用 `BUILDER=quantize`。`Q4_MODEL` 只指定输出名。各路径都要通过主机 QA 才会发布，后续自动部署会清空设备工作目录。
+
+[部署脚本](build_gptq149_a12.py)核对 FP16、临时 mat19 及最终文件的 SHA-256，输出已存在时退出。其他检查点或不同编码用[实验流程](q8-gptq-refine-results.md#复现)独立验收。仅运行 `quantize --keep-f16` 只能确定精度分组，无法生成 GPTQ 编码。无参数 `run_qa.sh` 仍检查基础 `q4_0`，验收部署模型时显式传入 `../models/$CFG_DEPLOY`。
 
 ## 目录结构
 
@@ -133,8 +143,8 @@ cd ../model-export && source .venv/bin/activate && cd ../quantization
 | 组 | 入口 | 依赖 | 实测耗时 | 覆盖 |
 |---|---|---|---:|---|
 | C++ | `ctest`（`build/`） | 本工程 ggml 0.9.7、Threads | 7 项共 0.1 s | 583 张量静态清单逐项核对 `decide_tensor` 的类型与布局（含互换两层期望类型的反例自检）、DiT 21/44、9 种 `--keep-f16` 分组直方图与非法组拒绝、折叠/回退表与折叠前后逐字节一致、L0 上界内的量化数值与逐块断言、分块边界 × 线程数与单次参考逐字节一致；独立进程验证 NaN/Inf 拒绝路径 |
-| Python | `python -m unittest discover -s tests/python -v` | model-export 的 uv 环境 | 58 项约 0.6 s | Q8_0 尺度搜索与误差约束、`expected_histograms`、`checked_f16_groups`（含直方图正确但精度互换的反例）、`count_distill_extra`、L0 保留组/量化组/名称集合/report-only、L1 `gate_verdict` 三条合取与闭区间边界、`grid_flips` 与 `exact_flips` |
-| 集成 | `python -m unittest discover -s tests/integration -v` | 已构建的 `build/quantize`、同一 uv 环境 | 16 项约 0.5 s | 微型 GGUF（138 张量，真实命名）经真实 CLI 的默认/q8_0/`--keep-f16 dit,fsq` 产物对照手写预期，单投影保护逐张量比对原始字节。dry-run 不动哨兵文件且统计与实跑一致；线程 1/8 产物逐字节相同；架构字段保留；参数/格式报错均为退出码 1 |
+| Python | `python -m unittest discover -s tests/python -v` | model-export 的 uv 环境 | 73 项约 0.5 s | GPTQ149-A12 分层编码、校准集隔离、产物校验与防覆盖、Q8_0 尺度搜索与误差约束、`expected_histograms`、`checked_f16_groups`（含直方图正确但精度互换的反例）、`count_distill_extra`、L0 保留组/量化组/名称集合/report-only、L1 `gate_verdict` 三条合取与闭区间边界、`grid_flips` 与 `exact_flips` |
+| 集成 | `python -m unittest discover -s tests/integration -v` | 已构建的 `build/quantize`、同一 uv 环境 | 17 项约 1.3 s | 微型 GGUF（138 张量，真实命名）经真实 CLI 的默认/q8_0/`--keep-f16 dit,fsq` 产物对照手写预期，单投影保护逐张量比对原始字节。dry-run 不动哨兵文件且统计与实跑一致；线程 1/8 产物逐字节相同；架构字段保留；参数/格式报错均为退出码 1 |
 
 静态清单 `tests/fixtures/voxcpm15_distill_manifest.h` 由 `gen_voxcpm15_manifest.py` 按本页策略表独立推算（并与在役产物交叉核对 583/583 一致），模型更新后重新生成并复核；禁止用量化器输出覆盖。
 
@@ -250,6 +260,8 @@ bash quantization/run_qa.sh "$model"
 [固定尺度误差补偿实验](q8-rounding-results.md)中，混合 GPTQ 对 77 个投影使用误差反馈，保留原始文件大小。主机和 QCS8550 的 L2、L4 均通过，128 条 K12 留出录音的 FSQ 格点变化比 mat19 少 13.55%。L1 最大误差余量缩小，仍为实验候选。
 
 [AWQ 通道缩放实验](q8-awq-results.md)中，仅缩放 Q/K/V 的留出集格点变化比 mat19 少 4.33%，但三组方案的 L1 均未通过。
+
+[全量 GPTQ 局部误差优化](q8-gptq-refine-results.md)保留全部 149 个 Q8_0 投影的 GPTQ 编码。A12 的 L1 末位误差从 3.19% 降至 1.80%，新增 128 条录音的 FSQ 格点变化减少 6.33%。两端 L2、L4 均通过，A12 用于常规部署，语音质量待测。
 
 #### QCS8550 短句性能
 

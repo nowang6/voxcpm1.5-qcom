@@ -11,7 +11,7 @@ LM_QC=${LM_QC:-${VOXCPM_LM_QC:-off}}
 TIMESTEPS=${TIMESTEPS:-10}
 # 保留旧版配置串顺序，未指定 LM_QC_SCOPE 时沿用运行时默认值，避免改变已有任务哈希。
 source "$(dirname "${BASH_SOURCE[0]}")/../../inference/scripts/qc_env.sh" eval || return 1
-export QC_ENV
+export QC_ENV="$QC_ARGS"
 
 eval_campaign() {
   local config_hash

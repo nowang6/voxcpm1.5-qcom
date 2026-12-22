@@ -64,11 +64,11 @@ def load_meta(lst_path: Path) -> dict[str, str]:
     return meta
 
 
-def build_vae(device: str) -> torch.nn.Module:
+def build_vae(device: str, weights: Path = AUDIOVAE_PTH) -> torch.nn.Module:
     """原仓 AudioVAE（按文件路径加载，绕过 voxcpm 重依赖链）+ audiovae.pth 全量权重（fp32）。"""
     orig_mod = load_orig_audio_vae_module()
     vae = orig_mod.AudioVAE()
-    payload = torch.load(AUDIOVAE_PTH, map_location="cpu", weights_only=True)
+    payload = torch.load(weights, map_location="cpu", weights_only=True)
     vae.load_state_dict(payload["state_dict"], strict=True)
     vae.eval().to(device)
     return vae

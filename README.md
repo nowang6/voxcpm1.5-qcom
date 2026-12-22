@@ -4,9 +4,9 @@
 
 模型导出和量化在 Linux x86_64 主机上完成。端侧推理使用 C++ 和 ggml，目前支持 SM6650（Android）和 QCS8550（Ubuntu）。
 
-> **默认 CFG-PTQ 量化产物未通过验收。** `q4_0` 通过 L0，L1 的 `lm_hidden` 和 `seam_fsq` 超差（13/15 通过），主机 L2 和默认配置 L4 未通过。见[量化验收快照](quantization/README.md#验收快照)。
+> **基础量化策略 `q4_0` 未通过验收。** 该策略通过 L0，L1 的 `lm_hidden` 和 `seam_fsq` 超差（13/15 通过），主机 L2 和默认配置 L4 未通过。见[量化验收快照](quantization/README.md#验收快照)。
 
-部署示例使用 `dit_fsq_lm10`。该候选通过 L0、L1、主机 L2，以及主机与 [QCS8550 L4](docs/architecture.md#74-qcs8550-复测记录voxcpm152026-12-20)。SM6650 尚待上板，评测特征和脚本已迁移，质量评分待实测。常规部署与 P-smoke 实验的分平台结果见[项目性能与验收](docs/performance-and-acceptance.md)。
+常规部署使用 [GPTQ149-A12](quantization/q8-gptq-refine-results.md)，已通过 L0、L1 及主机和 QCS8550 的 L2、L4。SM6650 待上板，语音质量评分待实测。常规部署与 P-smoke 实验的分平台结果见[项目性能与验收](docs/performance-and-acceptance.md)。
 
 ## 两阶段蒸馏
 
@@ -56,17 +56,14 @@ python -m tools.export_tokenizer_gguf --verify
 
 ### 2. 量化模型
 
-`q4_0` 表示[离线量化策略](quantization/README.md)。下例单独生成 `dit_fsq_lm10`，保留 DiT、FSQ 和指定的 10 个 BaseLM 层为 F16。合成时显式关闭三个[影子开关](docs/shadow-weights.md)，避免重新量化。默认产物的生成命令见[量化说明](quantization/README.md)。
+若本机已有通过验收的 A12 文件，可直接进入第 3 步。首次生成时从仓库根目录运行以下命令，需[K12 校准录音和清单](quantization/README.md#gptq149-a12-常规部署)。默认优先使用 CUDA，无 CUDA 时使用 CPU。仅发布摘要一致的 A12。脚本在临时目录构建 mat19，再对 149 个 Q8_0 投影应用 GPTQ。DiT、FSQ 和 19 个 Base LM 投影保留 F16。合成时关闭三个[影子开关](docs/shadow-weights.md)。
 
 ```bash
-cd quantization
-cmake -B build -DCMAKE_BUILD_TYPE=Release -DGGML_OPENMP=OFF
-cmake --build build --target quantize -j"$(nproc)"
-./build/quantize \
-  --input ../models/voxcpm1.5-0.5b-cfg-k12_single_v1-fp16.gguf \
-  --output ../models/voxcpm1.5-0.5b-cfg-k12_single_v1-dit_fsq_lm10.gguf \
-  --type q4_0 --keep-f16 dit,fsq,base-3,base-7,base-9,base-13,base-16,base-18,base-19,base-20,base-21,base-23 \
-  --threads 8
+source model-export/.venv/bin/activate
+source config/model-defaults.env
+cmake -S quantization -B quantization/build -DCMAKE_BUILD_TYPE=Release -DGGML_OPENMP=OFF
+cmake --build quantization/build --target quantize -j"$(nproc)"
+python quantization/build_gptq149_a12.py --input "models/$CFG_FP16" --output "models/$CFG_DEPLOY"
 ```
 
 ### 3. 验收量化精度
@@ -75,8 +72,9 @@ cmake --build build --target quantize -j"$(nproc)"
 
 ```bash
 source model-export/.venv/bin/activate
-SKIP_L2=1 FP16_GGUF=models/voxcpm1.5-0.5b-cfg-k12_single_v1-fp16.gguf \
-  ./quantization/run_qa.sh models/voxcpm1.5-0.5b-cfg-k12_single_v1-dit_fsq_lm10.gguf
+source config/model-defaults.env
+export VOXCPM_PREFILL_QC=off VOXCPM_LM_QC=off VOXCPM_DIT_QC=off
+SKIP_L2=1 ./quantization/run_qa.sh "models/$CFG_DEPLOY"
 ```
 
 ### 4. 部署并合成语音

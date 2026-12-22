@@ -14,10 +14,23 @@ DISTILL=${DISTILL:-1}
 [[ "$DISTILL" == 0 || "$DISTILL" == 1 ]] || { echo "DISTILL 仅支持 0 或 1" >&2; exit 2; }
 if [ "$DISTILL" = 1 ]; then
   FP16_MODEL=${FP16_MODEL:-$CFG_FP16}
-  Q4_MODEL=${Q4_MODEL:-$CFG_Q4}
+  BUILDER=${BUILDER:-$CFG_DEPLOY_BUILDER}
+  case "$BUILDER" in
+    gptq149_a12) Q4_MODEL=${Q4_MODEL:-$CFG_DEPLOY} ;;
+    lm10) Q4_MODEL=${Q4_MODEL:-${CFG_FP16%fp16.gguf}dit_fsq_lm10.gguf} ;;
+    quantize) Q4_MODEL=${Q4_MODEL:-$CFG_Q4} ;;
+    *) echo "未知构建方式 $BUILDER" >&2; exit 2 ;;
+  esac
 else
   FP16_MODEL=${FP16_MODEL:-$OFFICIAL_FP16}
   Q4_MODEL=${Q4_MODEL:-$OFFICIAL_Q4}
+  BUILDER=${BUILDER:-quantize}
+  [[ $BUILDER == quantize ]] || { echo "官方模型仅支持 BUILDER=quantize" >&2; exit 2; }
+fi
+if [[ $Q4_MODEL == "$CFG_DEPLOY" && $BUILDER != "$CFG_DEPLOY_BUILDER" ]] ||
+   [[ $Q4_MODEL == "$CFG_Q4" && $BUILDER != quantize ]]; then
+  echo "保留文件名 $Q4_MODEL 与 BUILDER=$BUILDER 不符，请指定独立输出名" >&2
+  exit 2
 fi
 TEXT=${TEXT:-'来，看这道题。有一块菜地，它的长是12米，宽是8米哦。现在要在菜地的一端留出一块最大的正方形来种土豆，剩下的地方种辣椒。那问题就是问咱们：种土豆的面积是多少？还有种辣椒的面积是多少？'}
 OUT_WAV=${OUT_WAV:-tts-cpu.wav}
@@ -57,21 +70,32 @@ else
 fi
 python -m tools.export_tokenizer_gguf --verify --output "$stage/voxcpm-tokenizer.gguf"
 cd "$ROOT"
-source config/model-defaults.env
 
-# 2. 量化 FP16 → Q4_0（quantization/）
+# 2. 按显式构建方式量化，所有路径共用后续验收。
 step "2. 量化"
-( cd quantization \
-  && cmake -B build -DCMAKE_BUILD_TYPE=Release -DGGML_OPENMP=OFF \
-  && cmake --build build --target quantize -j"$(nproc)" \
-  && ./build/quantize \
-       --input "$stage/$FP16_MODEL" \
-       --output "$stage/$Q4_MODEL" \
-       --threads 8 )
+cmake -S quantization -B quantization/build -DCMAKE_BUILD_TYPE=Release -DGGML_OPENMP=OFF
+cmake --build quantization/build --target quantize -j"$(nproc)"
+io=(--input "$stage/$FP16_MODEL" --output "$stage/$Q4_MODEL")
+case "$BUILDER" in
+  gptq149_a12)
+    opts=(--device "${GPTQ_DEVICE:-auto}" --cache "$ROOT/models/$CFG_DEPLOY")
+    if [[ -n ${GPTQ_MANIFEST:-} ]]; then opts+=(--manifest "$GPTQ_MANIFEST"); fi
+    if [[ -n ${GPTQ_AUDIOVAE:-} ]]; then opts+=(--audiovae "$GPTQ_AUDIOVAE"); fi
+    python quantization/build_gptq149_a12.py "${io[@]}" "${opts[@]}"
+    ;;
+  lm10)
+    quantization/build/quantize "${io[@]}" --threads 8 \
+      --keep-f16 dit,fsq,base-3,base-7,base-9,base-13,base-16,base-18,base-19,base-20,base-21,base-23
+    ;;
+  quantize) quantization/build/quantize "${io[@]}" --threads 8 ;;
+esac
 
 step "3. 主机 L0/L1 验收"
 FP16_GGUF="$stage/$FP16_MODEL" SKIP_L2=1 bash quantization/run_qa.sh "$stage/$Q4_MODEL"
-mv -- "$stage"/* "$ROOT/models/"
+for artifact in "$stage"/*; do
+  # 命中缓存时两者为同一 inode，mv 会报错。
+  [[ $artifact -ef "$ROOT/models/${artifact##*/}" ]] || mv -- "$artifact" "$ROOT/models/"
+done
 
 # 4. 与推理侧共用构建、部署、L4 和合成参数。
 MODEL="$Q4_MODEL" TEXT="$TEXT" OUT_WAV="$OUT_WAV" bash inference/scripts/e2e.sh

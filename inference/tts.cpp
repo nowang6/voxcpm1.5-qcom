@@ -14,7 +14,7 @@
 
 int main(int argc, char** argv) {
     Options opt = parse_args(argc, argv);
-    apply_tts_qc_defaults();
+    apply_tts_qc_defaults(opt.model_path);
 #ifdef __ANDROID__
     if (!opt.serial_vae && opt.backend_name == "cpu" && opt.threads == 3 && opt.vae_decode_every == 3 &&
         !opt.vae_window) {

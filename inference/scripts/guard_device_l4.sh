@@ -17,7 +17,7 @@ trap restore_governor EXIT
 adb shell 'for c in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do echo performance > $c; done' >/dev/null
 
 rc=0
-out=$(adb shell "cd $DEV_DIR && LD_LIBRARY_PATH=lib $QC_ENV \
+out=$(adb shell "cd $DEV_DIR && LD_LIBRARY_PATH=lib $QC_ARGS \
   OMP_NUM_THREADS=3 taskset e0 ./bin/tts-bin --backend cpu --model model/$MODEL --tokenizer model/voxcpm-tokenizer.gguf \
   --prompt-feat mock/prefill.npz --manifest mock/manifest.json \
   --x0-dir mock/captures --out out/l4.wav --threads 3 --timesteps 10 2>&1") || rc=$?
@@ -29,7 +29,7 @@ grep -qE '\[tts\].*stop=1' <<<"$out" || { echo "GUARD FAIL: 未正常 stop"; exi
 mu=$(printf '%s\n' "$out" | grep -oE 'frame0: mu cos=[0-9.]+' | grep -oE '[0-9.]+$' | head -1) || true
 lat=$(printf '%s\n' "$out" | grep -oE 'latent cos=[0-9.]+' | head -1 | grep -oE '[0-9.]+$') || true
 frames=$(printf '%s\n' "$out" | grep -oE '帧数=[0-9]+' | head -1 | grep -oE '[0-9]+') || true
-echo "GUARD(device L4): model=$MODEL mu cos=$mu latent cos=$lat frames=$frames qc=[$QC_ENV]"
+echo "GUARD(device L4): model=$MODEL mu cos=$mu latent cos=$lat frames=$frames qc=[$QC_ARGS]"
 
 awk -v m="${mu:-0}" 'BEGIN { exit !(m >= 0.999) }' || { echo "GUARD FAIL: mu cos ${mu:-none} < 0.999"; exit 1; }
 [ "${frames:-0}" -ge 100 ] || { echo "GUARD FAIL: frames=$frames"; exit 1; }

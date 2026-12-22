@@ -30,7 +30,7 @@ x86_64 Linux 上安装 AArch64 交叉工具链和 QEMU 用户态模拟器（`qem
 
 ## 真实模型与音频
 
-准备[候选模型、分词器、参考音色和转写](README.md#准备输入)。音频测试默认使用 `dit_fsq_lm10`，三个影子开关全关。可用 `PCM_TEST_MODEL` 指定其他同版本 GGUF 的绝对路径。
+准备[候选模型、分词器、参考音色和转写](README.md#准备输入)。音频测试默认使用 `dit_fsq_mat19_gptq149_a12`，三个影子开关全关。可用 `PCM_TEST_MODEL` 指定其他同版本 GGUF 的绝对路径。
 
 - [pcm-sink](tests/pcm_sink_integration_test.sh) 固定生成 1、2、3、4、7 个 patch，逐次核对实际帧数和每个 patch 的 7056 个采样点。检查回调取消、异常和 PCM 与 WAV 一致性，并逐字节比较 7 个 patch 的串行与并行 WAV。
 - [vae-stream-equivalence](tests/vae_stream_integration_test.sh) 使用固定 latent，逐位比较每批 1、2、3、5 个 patch 的拼接音频，并在对应边界核对 21 处流式状态。完整输出为 7 × 7056 = 49,392 个采样点。

@@ -18,7 +18,11 @@ if TYPE_CHECKING:
 
 ROOT = Path(__file__).resolve().parent.parent.parent  # 仓库根 voxcpm1.5-qcom/
 ASSETS = ROOT / "assets"
-MODEL_NAMES = dict(line.split("=", 1) for line in (ROOT / "config/model-defaults.env").read_text().splitlines())
+MODEL_NAMES = dict(
+    map(str.strip, line.split("=", 1))
+    for line in (ROOT / "config/model-defaults.env").read_text().splitlines()
+    if line.strip() and not line.lstrip().startswith("#")
+)
 DEFAULT_GGUF_CFG = ROOT / "models" / MODEL_NAMES["CFG_FP16"]
 DEFAULT_GGUF_OFFICIAL = ROOT / "models" / MODEL_NAMES["OFFICIAL_FP16"]
 WEIGHTS_DIR = ASSETS / "weights/official"

@@ -130,9 +130,9 @@ set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/examples)
 # 与脚本、导出和 QA 共用默认候选，配置变更后自动重新生成。
 set(model_defaults "${CMAKE_CURRENT_SOURCE_DIR}/../config/model-defaults.env")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${model_defaults}")
-file(STRINGS "${model_defaults}" cfg_q4 REGEX "^CFG_Q4=")
-if(NOT cfg_q4 MATCHES "^CFG_Q4=([A-Za-z0-9_.-]+\\.gguf)$")
-    message(FATAL_ERROR "Invalid CFG_Q4 in ${model_defaults}")
+file(STRINGS "${model_defaults}" cfg_deploy REGEX "^CFG_DEPLOY=")
+if(NOT cfg_deploy MATCHES "^CFG_DEPLOY=([A-Za-z0-9_.-]+\\.gguf)$")
+    message(FATAL_ERROR "Invalid CFG_DEPLOY in ${model_defaults}")
 endif()
 add_compile_definitions(VOXCPM_DEFAULT_MODEL="../models/${CMAKE_MATCH_1}")
 

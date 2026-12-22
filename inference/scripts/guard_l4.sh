@@ -8,7 +8,7 @@ cd "$(dirname "$0")/.."   # inference/
 source scripts/qc_env.sh
 
 rc=0
-out=$(env $QC_ENV ./build-host/examples/tts-bin \
+out=$(env $QC_ARGS ./build-host/examples/tts-bin \
   --model "../models/$MODEL" \
   --tokenizer ../models/voxcpm-tokenizer.gguf \
   --prompt-feat ../assets/mock/prefill.npz \
@@ -23,7 +23,7 @@ grep -qF '[slice] prefix_cond ==' <<<"$out" || { echo "GUARD FAIL: cond0 未校�
 mu=$(printf '%s\n' "$out" | grep -oE 'frame0: mu cos=[0-9.]+' | grep -oE '[0-9.]+$' | head -1)
 frames=$(printf '%s\n' "$out" | grep -oE '帧数=[0-9]+' | head -1 | grep -oE '[0-9]+')
 stopped=$(printf '%s\n' "$out" | grep -oE 'stop=[0-9]+' | head -1 | grep -oE '[0-9]+$')
-echo "GUARD: model=$MODEL frame0 mu cos=$mu frames=$frames stop=$stopped qc=[$QC_ENV]"
+echo "GUARD: model=$MODEL frame0 mu cos=$mu frames=$frames stop=$stopped qc=[$QC_ARGS]"
 
 awk -v m="$mu" 'BEGIN { exit !(m >= 0.999) }' || { echo "GUARD FAIL: mu cos $mu < 0.999"; exit 1; }
 [ "${frames:-0}" -ge 100 ] || { echo "GUARD FAIL: frames=$frames < 100"; exit 1; }

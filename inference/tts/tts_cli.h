@@ -74,7 +74,8 @@ inline void print_usage(const char* argv0) {
         "          [--enable-time-stretch | --disable-time-stretch] [--tempo F] [--raw-out path.wav] [--play]\n"
         "          [--parallel-vae | --serial-vae]\n"
         "  --timesteps N  默认 10 步；0 使用 GGUF 记录值\n"
-        "  默认影子权重：蒸馏 DiT 仅重排已有 Q8 MLP，LM 使用 cpu_q4 + mlp，prefill 使用 cpu_q8，可分别设为 off\n"
+        "  默认部署模型的三项影子均关闭。其他模型默认设置：蒸馏 DiT 仅重排已有 Q8 MLP，LM 使用 cpu_q4 + mlp，prefill "
+        "使用 cpu_q8，可分别设为 off\n"
         "  Prefill 实验开关：VOXCPM_PREFILL_QC=repack_only（仅已有 Q8_0），"
         "VOXCPM_PREFILL_FMLAL=on，VOXCPM_PREFILL_AUDIO_ONLY=on\n"
         "  VAE "
@@ -102,11 +103,13 @@ inline void print_usage(const char* argv0) {
 }
 
 // 仅合成入口设置默认值。保留显式 A/B 配置和 L2 工具的独立默认值。
-inline void apply_tts_qc_defaults() {
+inline void apply_tts_qc_defaults(const std::filesystem::path& model) {
+    const bool deploy = model.filename() == std::filesystem::path(VOXCPM_DEFAULT_MODEL).filename();
     const char* scope = std::getenv("VOXCPM_DIT_QC_SCOPE");
     const bool default_scope = !scope || !*scope;
-    if (setenv("VOXCPM_DIT_QC", "cpu_q4", 0) || (default_scope && setenv("VOXCPM_DIT_QC_SCOPE", "mlp", 1)) ||
-        setenv("VOXCPM_PREFILL_QC", "cpu_q8", 0)) {
+    if (setenv("VOXCPM_DIT_QC", deploy ? "off" : "cpu_q4", 0) ||
+        (default_scope && setenv("VOXCPM_DIT_QC_SCOPE", "mlp", 1)) ||
+        setenv("VOXCPM_PREFILL_QC", deploy ? "off" : "cpu_q8", 0) || (deploy && setenv("VOXCPM_LM_QC", "off", 0))) {
         vio::die("设置影子权重默认值失败");
     }
 }

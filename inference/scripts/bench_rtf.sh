@@ -25,7 +25,7 @@ adb shell 'for c in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do ec
 vals=()
 for i in $(seq 1 "$N"); do
   f="$LOG_DIR/${TAG}-run${i}.log"
-  adb shell "cd $DEV_DIR && LD_LIBRARY_PATH=lib $QC_ENV OMP_NUM_THREADS=3 taskset e0 \
+  adb shell "cd $DEV_DIR && LD_LIBRARY_PATH=lib $QC_ARGS OMP_NUM_THREADS=3 taskset e0 \
     ./bin/tts-bin --backend cpu --model model/$MODEL --tokenizer model/voxcpm-tokenizer.gguf \
     --prompt-feat zero_shot_prompt_feat.npz --prompt-text \"\$(cat zero_shot_prompt.txt)\" \
     --text '$TEXT' --seed 42 --out out/tts.wav --threads 3 --timesteps 10 \

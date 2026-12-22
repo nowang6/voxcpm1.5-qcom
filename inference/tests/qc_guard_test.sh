@@ -3,7 +3,7 @@ set -euo pipefail
 source "$(dirname "$0")/qc_fixture.sh"
 (
   source scripts/qc_env.sh
-  [[ $DIT_QC == cpu_q4 ]]
+  [[ $QC_DIT == cpu_q4 ]]
   check_dit_shadow <<< "$SHADOW_LOG"
   for bad in "${SHADOW_LOG/q8_copy=21/q8_copy=9}" '[LocDiT] 仅重排 Q8 MLP（候选=21）' "${SHADOW_LOG/LocDiT/BaseLM}" "${SHADOW_LOG/q8_copy=21/q8_copy=210}" "${SHADOW_LOG/f16_to_q8=0/f16_to_q8=1}"; do
     if check_dit_shadow <<< "$bad"; then exit 1; fi

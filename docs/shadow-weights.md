@@ -2,7 +2,7 @@
 
 影子权重是推理时为特定计算阶段准备的矩阵副本。同一个 BaseLM 的 MLP 矩阵，磁盘上是 Q8_0，prefill 用重排后的 Q8_0，逐帧解码用重新量化的 Q4_0。三者可以同时存在，GGUF 文件保持不变。
 
-**判断实际精度要看模型、阶段和派生日志。** 默认 CFG 单分支模型在 LM 单步和 DiT 都请求 `cpu_q4 + mlp`，只有 LM 单步会降到 Q4_0。
+**判断实际精度要看模型、阶段和派生日志。** 基础 `q4_0` CFG 单分支模型在 LM 单步和 DiT 都请求 `cpu_q4 + mlp`，只有 LM 单步会降到 Q4_0。
 VoxCPM1.5 CFG 单分支模型在 P 布局下保留 44 个 F16 矩阵，仅重排第 1～7 层已有的 21 个 Q8_0 矩阵。QCS8550 已于 2026-12-20 核对 `q8_copy=21` 且转精度计数全零。
 见 [QCS8550 双 LM 单步同精度重排实验](lm-repack-results.md)。两种实验范围均改变了闭环输出，P1-A 继续关闭 LM 影子。
 
@@ -11,7 +11,7 @@ VoxCPM1.5 官方 DiT 不走 CFG 单分支模型的精度保护，同样的参数
 
 ## 在役配置与日志
 
-[常规部署示例](../inference/README.md#准备输入)使用 `dit_fsq_lm10`，运行 L4、合成与测速时在目标设备显式设置如下变量。
+[常规部署示例](../inference/README.md#准备输入)使用 `dit_fsq_mat19_gptq149_a12`，运行 L4、合成与测速时在目标设备显式设置如下变量。
 
 ```bash
 export VOXCPM_PREFILL_QC=off VOXCPM_LM_QC=off VOXCPM_DIT_QC=off
@@ -40,9 +40,9 @@ export VOXCPM_DIT_QC=cpu_q4 VOXCPM_DIT_QC_SCOPE=mlp   # 官方 DiT 改为 off，
 
 ## 开关与范围
 
-[合成入口](../inference/tts/tts_cli.h)和[运行时](../inference/src/seq-qc.cpp)共同决定下表默认值。显式设置优先。`off` 仅关闭对应阶段的副本，计算仍使用 GGUF 中的权重。
+[合成入口](../inference/tts/tts_cli.h)和[运行时](../inference/src/seq-qc.cpp)共同决定下表基础 `q4_0` 模型的默认值。默认部署文件 GPTQ149-A12 的三项 QC 均为 `off`。显式设置优先。`off` 仅关闭对应阶段的副本，计算仍使用 GGUF 中的权重。
 
-| 环境变量 | 可选值 | `tts-bin` 默认值 |
+| 环境变量 | 可选值 | `q4_0` 的默认值 |
 |---|---|---|
 | `VOXCPM_PREFILL_QC` | `off` / `cpu_q8` / `repack_only` | `cpu_q8` |
 | `VOXCPM_PREFILL_QC_SCOPE` | `all` / `attn` / `mlp` / `enc` / `no_enc` | `all` |

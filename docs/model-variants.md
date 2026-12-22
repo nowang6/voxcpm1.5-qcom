@@ -7,7 +7,8 @@
 | `official-fp16.gguf` | 官方双分支 | 全 F16 | 官方对拍 |
 | `cfg-k12_single_v1-fp16.gguf` | CFG 学生 | F | 第一阶段 FP16 基准 |
 | `cfg-k12_single_v1-q4_0.gguf` | CFG-PTQ | P | 默认量化，对拍未通过 |
-| `cfg-k12_single_v1-dit_fsq_lm10.gguf` | CFG-PTQ | F | 常规部署，三个影子开关全关 |
+| `cfg-k12_single_v1-dit_fsq_mat19_gptq149_a12.gguf` | CFG-PTQ | F | 常规部署 GPTQ149-A12，三个影子开关全关 |
+| `cfg-k12_single_v1-dit_fsq_lm10.gguf` | CFG-PTQ | F | 旧部署对照，三个影子开关全关 |
 | `cfg-qat-P-smoke-fp16.gguf` | CFG-QAT | F | P-smoke 自身的 FP16 基准 |
 | `cfg-qat-P-smoke-fsq_lm10.gguf` | CFG-QAT | P | 链路与性能实验 |
 

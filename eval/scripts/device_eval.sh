@@ -15,7 +15,7 @@
 # 可用环境变量覆盖：
 #   EVAL_LANG=<zh|en|hard_zh|hard_en>  评测子集（默认 zh；勿用 LANG，会撞 locale 变量）
 #   RESULTS_ROOT=<结果根>              默认 <eval>/results/<MODEL 去掉 gguf>
-#   MODEL=<models/ 下的 gguf 文件名>   默认 dit_fsq_lm10，三组影子关闭
+#   MODEL=<models/ 下的 gguf 文件名>   默认 dit_fsq_mat19_gptq149_a12，三组影子关闭
 #   REPO_ROOT=<仓库根>                 默认脚本所在 eval/ 的上一级
 #   DIT_QC / DIT_QC_SCOPE / DIT_QC_LAYERS / PREFILL_QC / LM_QC / TIMESTEPS
 #                                    空值使用默认配置。

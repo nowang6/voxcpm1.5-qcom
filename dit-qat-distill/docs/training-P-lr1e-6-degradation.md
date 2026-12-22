@@ -594,7 +594,7 @@ VOXCPM_DIT_QC=cpu_q4 VOXCPM_DIT_QC_SCOPE=mlp VOXCPM_PREFILL_QC=cpu_q8 VOXCPM_LM_
     VOXCPM_DIT_STEP_DUMP=$A/ggml-steps-q4_0-ins.f32 OMP_NUM_THREADS=3 taskset -c 5-7 \
     ./build-qcs8550/examples/voxcpm-dit-replay $Q $T > $A/dit-qcs-q4_0-ins.csv
 # PyTorch：FP32、仅权重量化与模拟激活量化（在 dit-qat-distill/）
-python -m dit_qat.step_dump --layout P --out ../assets/qat/frame13/pytorch-steps.npz --emulate_act
+python -m dit_qat.step_dump --layout P --mock "$T" --out ../assets/qat/frame13/pytorch-steps.npz --emulate_act
 ```
 
 当前 `assets/mock/` 已更新为 142 帧。复现 `frame13-v2` 须使用当时的 143 帧 `assets/qat/frame13-v2/dit_distill.npz`（本机存档），两批检查点与网格相同，输入不同。要复现 8.6～8.7 须把 e38b8cf 的 `dit_distill.npz` 取回作为 `$T`。

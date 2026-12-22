@@ -2,13 +2,15 @@
 # lint: no-set-e: 由调用脚本决定 errexit，配置错误显式返回
 set -uo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/../../scripts/lib/model-paths.sh" || return 1
-MODEL=${MODEL:-$CFG_Q4}
+MODEL=${MODEL:-$CFG_DEPLOY}
 
 # 由主机和 ADB 脚本 source。优先级为 QC_ENV、短变量名、VOXCPM_*、模型默认值。
 # 只接受可直接传给 adb shell 的赋值，避免在远端解释任意 shell 语法。
 configure_qc() {
   local dit=cpu_q4 prefill=cpu_q8 lm=cpu_q4 item key value full
   local -a overrides
+  local -A supplied=()
+  local resolved="" expected=0
   local vae_repack=off vae_lane=off
   local root model profile
   root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd) || return 1
@@ -27,8 +29,8 @@ configure_qc() {
   case "$profile" in
     off) dit=off; prefill=off; lm=off ;;
     official) dit=off ;;
-    dit-only) dit=off; prefill=off; lm=off; DIT_Q8_COPY_EXPECT=21 ;;
-    distill-21) DIT_Q8_COPY_EXPECT=21 ;;
+    dit-only) dit=off; prefill=off; lm=off; expected=21 ;;
+    distill-21) expected=21 ;;
     *) return 1 ;;
   esac
 
@@ -51,12 +53,11 @@ configure_qc() {
       echo "无效的 QC_ENV 参数: $item" >&2
       return 1
     fi
-    printf -v "${BASH_REMATCH[1]}" '%s' "${BASH_REMATCH[2]}"
+    supplied[${BASH_REMATCH[1]}]=${BASH_REMATCH[2]}
   done
-  QC_ENV=
   for key in "${keys[@]}"; do
     full=VOXCPM_$key
-    value=${!key:-${!full:-}}
+    value=${supplied[$key]:-${!key:-${!full:-}}}
     case "$key" in
       DIT_QC) value=${value:-$dit} ;;
       PREFILL_QC) value=${value:-$prefill} ;;
@@ -75,31 +76,36 @@ configure_qc() {
       echo "模型 $MODEL 不支持 $key=$value" >&2
       return 1
     fi
-    if [[ $profile == dit-only && ${DIT_QC:-off} != off ]] &&
+    if [[ $profile == dit-only && $dit != off ]] &&
        [[ ($key == DIT_QC_SCOPE && $value != mlp) || $key == DIT_QC_LAYERS ]]; then
       echo "上游保留 F16 时仅支持完整的 DiT MLP 重排" >&2
       return 1
     fi
-    if [[ $key == DIT_QC ]]; then DIT_QC=$value; fi
+    if [[ $key == DIT_QC ]]; then dit=$value; fi
     if [[ $key == VAE_REPACK ]]; then vae_repack=$value; fi
     if [[ $key == VAE_Q8_LANE ]]; then vae_lane=$value; fi
-    QC_ENV+="${QC_ENV:+ }$full=$value"
+    resolved+="${resolved:+ }$full=$value"
   done
   source "$root/inference/scripts/lib/vae-options.sh" || return 1
-  validate_vae_options "$vae_lane" "$vae_repack"
+  validate_vae_options "$vae_lane" "$vae_repack" || return 1
+  # 输入 QC_ENV 和各短变量保持原样，切换模型时重新计算默认值。
+  # shellcheck disable=SC2034  # 由 source 本文件的脚本读取
+  QC_ARGS=$resolved
+  QC_DIT=$dit
+  QC_EXPECTED_COPIES=$expected
 }
 configure_qc "${1:-}" || return 1
 
 # 候选数只能说明选中了矩阵，不能证明派生成功。逐字段比对，避免把 21 匹配为 2。
 check_dit_shadow() {
-  [[ $DIT_QC != off ]] || return 0
+  [[ $QC_DIT != off ]] || return 0
   local line field
   line=$(grep -F '[LocDiT] QC 影子派生（request=cpu_q8 scope=mlp）' || true)
   if [[ -z $line || $line == *$'\n'* ]]; then
     echo "GUARD FAIL: 需要唯一的 LocDiT Q8 MLP 派生日志，请检查 I8MM/REPACK" >&2
     return 1
   fi
-  for field in q4_copy=0 q8_copy="$DIT_Q8_COPY_EXPECT" q8_to_q4=0 f16_to_q4=0 f16_to_q8=0; do
+  for field in q4_copy=0 q8_copy="$QC_EXPECTED_COPIES" q8_to_q4=0 f16_to_q4=0 f16_to_q8=0; do
     if [[ " $line " != *" $field "* ]]; then
       echo "GUARD FAIL: 缺少 $field，实际为 $line" >&2
       return 1

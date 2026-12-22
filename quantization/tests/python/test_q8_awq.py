@@ -7,10 +7,19 @@ from pathlib import Path
 import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from q8_awq_experiment import fold, search, simulate_q8
+from q8_awq_experiment import ActivationStats, fold, search, simulate_q8
 
 
 class TestAwq(unittest.TestCase):
+    def test_streaming_samples_match_concatenation(self):
+        x = torch.randn(37, 32)
+        stats = ActivationStats()
+        for part in x.split([3, 2, 12, 20]):
+            stats.add(part)
+        torch.testing.assert_close(stats.total / stats.count, x.abs().mean(0))
+        torch.testing.assert_close(torch.cat(stats.samples), x[::8])
+        self.assertTrue(all(t.untyped_storage().nbytes() == t.numel() * t.element_size() for t in stats.samples))
+
     def test_q8_rounding(self):
         w = torch.zeros(2, 32)
         w[0, :5] = torch.tensor([127, 0.5, -0.5, 1.49, -1.5])

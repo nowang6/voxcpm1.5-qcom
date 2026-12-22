@@ -22,7 +22,7 @@ trap restore_governor EXIT
 adb shell 'for c in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do echo performance > $c; done'
 
 run_tts() {
-  adb shell "cd $DEV_DIR && LD_LIBRARY_PATH=lib OMP_NUM_THREADS=3 $QC_ENV taskset e0 \
+  adb shell "cd $DEV_DIR && LD_LIBRARY_PATH=lib OMP_NUM_THREADS=3 $QC_ARGS taskset e0 \
     ./bin/tts-bin --backend cpu --threads 3 --timesteps 10 \
     --model model/$MODEL --tokenizer model/$TOK_MODEL $1"
 }

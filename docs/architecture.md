@@ -4,7 +4,7 @@ VoxCPM1.5 在 Linux x86_64 主机上导出、量化和验证，在高通 ARM64 �
 VoxCPM1.5 官方 DiT 通过有条件、无条件两路计算 CFG。[CFG 蒸馏](../cfg-distill/README.md)学生 `k12_single_v1` 只算一路。默认 CFG-PTQ 产物 `q4_0` 的 L0 通过，L1 与主机 L2 未通过，详见[量化验收快照](../quantization/README.md#验收快照)。
 唯一合成入口 `tts-bin` 接收目标文本、参考音色特征和转写，输出 44.1 kHz PCM16 WAV。
 
-主机[日常测试](../inference/unit-test-plan.md)共 27 项。`dit_fsq_lm10` 关闭三个影子开关后通过主机与 QCS8550 L4，评测特征和脚本已迁移，质量评分待实测。两端对照见[项目性能与验收](performance-and-acceptance.md)。
+主机[日常测试](../inference/unit-test-plan.md)共 27 项。[GPTQ149-A12](../quantization/q8-gptq-refine-results.md) 关闭三个影子开关后通过主机与 QCS8550 L4，评测特征和脚本已迁移，质量评分待实测。两端对照见[项目性能与验收](performance-and-acceptance.md)。
 
 - 修改模型或量化策略时，先核对[产物契约](../model-export/README.md#产物契约)和[验收范围](#5-验证与误差归因)。
 - 修改推理代码时，先看[生成流程](#3-一次合成如何执行)和[运行时约束](#6-推理运行时)。
@@ -148,7 +148,9 @@ GQA 由 `flash_attn_ext` 直接处理不同的查询头和 KV 头数量，禁止
 [影子权重实现](../inference/src/seq-qc.cpp)为选中的矩阵分配同形副本，按需复制或重量化，写入 CPU REPACK 缓冲区供 I8MM 内核使用。
 原始 GGUF 保持不变。无 I8MM 的 x86 主机跳过派生，主机对拍无法代替设备复验。
 
-| 调用阶段 | `tts-bin` 默认配置 | 影响范围 |
+默认部署的 GPTQ149-A12 关闭三项影子。下表列出基础量化策略的复验配置。
+
+| 调用阶段 | `q4_0` 复验配置 | 影响范围 |
 |---|---|---|
 | Prefill | `VOXCPM_PREFILL_QC=cpu_q8` | 序列前向使用 Q8_0 副本，L2 工具默认关闭此项 |
 | LM 单步 | `VOXCPM_LM_QC=cpu_q4`，范围 `mlp` | 双 LM 的 MLP 使用 Q4_0 副本，与 prefill 分开选择 |
@@ -247,7 +249,7 @@ D3～D7、D11 与模型规模相关。更新结论时追加新编号并保留原
 | D4 | 离线只量化 DiT 第 1～3 层的 SwiGLU | 第 0 层条件 token 激活峰值约 200，多步 ODE 放大误差，全 Q4 或全 Q8 均未通过 |
 | D5 | AudioVAE 转置卷积使用 Q8_0 | 可重排为单次 GEMM，实测 SNR 33.7 dB |
 | D6 | 词嵌入保留 Q8_0 | 查表误差经 24 层传播至 FSQ，Q4_K 实验有 8/14 项超差 |
-| D7 | Prefill 使用 CPU REPACK I8MM | 测试矩阵形状下较普通布局快 3～6×，`tts-bin` 默认启用 Q8_0 影子 |
+| D7 | Prefill 使用 CPU REPACK I8MM | 测试矩阵形状下较普通布局快 3～6×，基础 `q4_0` 复验启用 Q8_0 影子 |
 | D8 | 静态 KV 直接读写，按位置更新槽位 | 避免逐帧拼接前缀产生的二次方复制开销。单步图静态化后 LM 从 28.2 降至 22.5 ms/帧 |
 | D9 | 门槛调整必须记录校准依据 | 绝对门槛受夹具幅值影响。L1 使用相对判据和 10% 护栏，校准时考虑 FP16 实现差异 |
 | D10 | 随机输入只做压力测试 | 分布外激活经深层网络放大，数值验收使用真实录制的 `prefill.npz` |

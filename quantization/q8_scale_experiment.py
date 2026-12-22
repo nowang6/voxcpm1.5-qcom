@@ -11,21 +11,24 @@ import torch
 import validate_prefill_q4_0 as qa
 from gguf import GGUFReader
 
-PREFIX = Path(str(qa.DEFAULT_GGUF_CFG).removesuffix("-fp16.gguf"))
+# 实验固定在 k12_single_v1，独立于部署默认值。
+PREFIX = Path(__file__).resolve().parents[1] / "models/voxcpm1.5-0.5b-cfg-k12_single_v1"
 MANIFEST = Path("/data/datasets/cfg-distill/voxcpm1.5/k12-manifest/manifests")
 
 
-def samples(directory, device, validation_count=32):
+def samples(directory, device, validation_count=32, *, audiovae=None):
     """固定种子抽取互斥的文本和录音，音频部分使用已知真实特征做因果前向。"""
     from lm.tokenizer import build_text_tokenizer
     from tools.extract_prompt_feat import build_vae, extract_prompt_feat
 
-    vae = build_vae(device)
+    vae = build_vae(device) if audiovae is None else build_vae(device, audiovae)
     tokenize = build_text_tokenizer()
     rng = random.Random(42)
     seen_text, seen_audio = set(), set()
     result = {}
     for split, count in (("train", 64), ("val", validation_count)):
+        if count == 0:
+            continue
         rows = (directory / f"{split}.jsonl").read_text().splitlines()
         rng.shuffle(rows)
         items = []
@@ -173,20 +176,34 @@ def evaluate(model, val):
     return tuple(torch.cat(x) for x in zip(*outputs, strict=True))
 
 
+FP16_SHA256 = "be7eaff41a40445d2967d32544237626a1c15ab7dd41b15be84bccf5a397fbc8"
+MAT19_SHA256 = "9ae80f0c9847485b12e7aec86f14483d63c9c2a54893a461a941b3c9c4c9419a"
+
+
+def sha256(path):
+    with path.open("rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()
+
+
+def check_weight(path, expected):
+    if sha256(path) != expected:
+        raise ValueError(f"实验权重不匹配 {path}")
+
+
 def mat19_inputs():
     baseline = Path(f"{PREFIX}-dit_fsq_mat19.gguf")
     fp16 = Path(f"{PREFIX}-fp16.gguf")
-    for path, expected in (
-        (fp16, "be7eaff41a40445d2967d32544237626a1c15ab7dd41b15be84bccf5a397fbc8"),
-        (baseline, "9ae80f0c9847485b12e7aec86f14483d63c9c2a54893a461a941b3c9c4c9419a"),
-    ):
-        digest = hashlib.sha256()
-        with path.open("rb") as f:
-            while chunk := f.read(4 << 20):
-                digest.update(chunk)
-        if digest.hexdigest() != expected:
-            raise ValueError(f"实验权重不匹配 {path}")
+    check_weight(fp16, FP16_SHA256)
+    check_weight(baseline, MAT19_SHA256)
     return baseline, fp16
+
+
+def mat19_q8_names(reader):
+    qa.checked_f16_groups(reader)
+    names = [t.name for t in reader.tensors if t.name.startswith("base_lm.layers.") and t.tensor_type.name == "Q8_0"]
+    if len(set(names)) != 149 or len(names) != 149:
+        raise ValueError("需要 mat19 的 149 个 Q8_0 投影")
+    return names
 
 
 @torch.inference_mode()
@@ -200,10 +217,7 @@ def main():
     if any((args.out / name).exists() for name in ("samples.json", "mse/model.gguf", "activation/model.gguf")):
         raise FileExistsError("请指定新的实验目录")
     reader = GGUFReader(baseline)
-    qa.checked_f16_groups(reader)
-    names = [t.name for t in reader.tensors if t.name.startswith("base_lm.layers.") and t.tensor_type.name == "Q8_0"]
-    if len(names) != 149:
-        raise ValueError("需要 mat19 布局")
+    names = mat19_q8_names(reader)
     data = samples(args.manifest, args.device)
     args.out.mkdir(parents=True, exist_ok=True)
     ids = {k: [i for i, _ in v] for k, v in data.items()}

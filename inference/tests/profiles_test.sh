@@ -36,7 +36,7 @@ AB repack_only on on all on on off
 CASES
 
 parse_request run
-[[ $model == *-cfg-k12_single_v1-dit_fsq_lm10.gguf ]]
+[[ $model == *-cfg-k12_single_v1-dit_fsq_mat19_gptq149_a12.gguf ]]
 [[ $VOXCPM_DIT_QC == off && $VOXCPM_PREFILL_QC == off && $VOXCPM_LM_QC == off ]]
 parse_request bench
 [[ ${profiles[*]} == 'AB P1A' && $rounds == 5 ]]

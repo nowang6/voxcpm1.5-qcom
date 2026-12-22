@@ -24,7 +24,11 @@ from gguf import GGUFReader
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
-MODELS = dict(line.split("=", 1) for line in (ROOT / "config/model-defaults.env").read_text().splitlines())
+MODELS = dict(
+    map(str.strip, line.split("=", 1))
+    for line in (ROOT / "config/model-defaults.env").read_text().splitlines()
+    if line.strip() and not line.lstrip().startswith("#")
+)
 DEFAULT_FP16 = ROOT / "models" / MODELS["CFG_FP16"]
 DEFAULT_OUT = HERE / "voxcpm15_distill_manifest.h"
 

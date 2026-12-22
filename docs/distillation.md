@@ -15,7 +15,7 @@
 
 在 [cfg-distill](../cfg-distill/README.md) 中冻结官方教师，训练学生用一次前向预测教师有条件、无条件两路合成的速度场。每步从 2 × 9 行降为 9 行。学生增加零初始化的 `cfg_mlp`，训练和推理都使用 `w = 2.0`，关闭 dt 嵌入。
 
-当前学生是 K12 单音色的 `k12_single_v1/final`。训练复现时先核对[首步 loss](../cfg-distill/README.md#首步-loss-基准)。常规部署从该检查点直接导出并量化为 `dit_fsq_lm10`，跳过第二阶段。
+当前学生是 K12 单音色的 `k12_single_v1/final`。训练复现时先核对[首步 loss](../cfg-distill/README.md#首步-loss-基准)。常规部署从该检查点直接导出并量化为 `dit_fsq_mat19_gptq149_a12`，跳过第二阶段。
 
 ## 第二阶段 · DiT 量化感知蒸馏
 
@@ -36,4 +36,4 @@
 | 导出和执行是否正确 | 每个候选与自身检查点做单步、轨迹和[同源开环](quantization-qa.md#41-cfg-单分支-dit-开环对拍)，复核 GGUF 类型和字节 |
 | 能否部署 | 按[量化 QA](quantization-qa.md)和[推理说明](../inference/README.md)执行 L0～L4，使用相同影子配置测质量与 RTF |
 
-`dit_fsq_lm10` 保留 DiT 全 F16，P-smoke 的 `fsq_lm10` 使用 P 布局。两者直接比较会同时改变训练来源和 DiT 精度。路径、来源和实验名见[模型变体](model-variants.md)。
+`dit_fsq_mat19_gptq149_a12` 保留 DiT 全 F16，P-smoke 的 `fsq_lm10` 使用 P 布局。两者直接比较会同时改变训练来源和 DiT 精度。路径、来源和实验名见[模型变体](model-variants.md)。

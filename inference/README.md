@@ -2,7 +2,7 @@
 
 支持 VoxCPM1.5 官方双分支和 CFG 单分支模型（含 CFG-PTQ 与 CFG-QAT）。两种结构均为 8 层 DiT，每个 patch 4 帧。用 `tts-bin` 克隆参考音色并合成 44.1 kHz PCM16 WAV。**本文所有命令都从 Linux 主机的 `inference/` 目录用 Bash 执行**，设备命令已包含 SSH 或 ADB。
 
-> 部署示例选用 `dit_fsq_lm10`，三个影子开关全关。主机 L4 首帧 mu cos 为 0.999373，QCS8550 为 0.999239。SM6650 待上板。程序默认 `q4_0` 的主机结果为 0.998857，低于 0.999，且未通过 L1 和主机 L2。详见[验收快照](../quantization/README.md#验收快照)。
+> 程序和部署脚本默认选用 `dit_fsq_mat19_gptq149_a12`，三个影子开关全关。主机 L4 首帧 mu cos 为 0.999386，QCS8550 为 0.999335。SM6650 待上板。基础量化策略 `q4_0` 的主机结果为 0.998857，低于 0.999，且未通过 L1 和主机 L2。详见[验收快照](../quantization/README.md#验收快照)。
 
 | 目标 | 准备好输入后按顺序执行 | 主机输出（`../assets/out/`） |
 |---|---|---|
@@ -16,7 +16,7 @@
 
 | 用途 | 所需文件 |
 |---|---|
-| 所有流程 | 按[导出与量化说明](../README.md)准备 `../models/voxcpm1.5-0.5b-cfg-k12_single_v1-dit_fsq_lm10.gguf` 和 `../models/voxcpm-tokenizer.gguf` |
+| 所有流程 | 按[导出与量化说明](../README.md)准备 `../models/voxcpm1.5-0.5b-cfg-k12_single_v1-dit_fsq_mat19_gptq149_a12.gguf` 和 `../models/voxcpm-tokenizer.gguf` |
 | 克隆合成与测速 | `../assets/out/zero_shot_prompt_feat.npz`（`prompt_feat` 为 `[T_a,4,64]`）和匹配的转写 `../assets/zero_shot_prompt.txt` |
 | L2、L4 对拍 | 原始 `../assets/mock/` 整包，含 `prefill.npz`、`manifest.json`、`reference.wav` 和完整的 `captures/` |
 
@@ -89,7 +89,7 @@ cmake --build build-android -j"$(nproc)"
 mkdir -p ../assets/out
 VOXCPM_PREFILL_QC=off VOXCPM_LM_QC=off VOXCPM_DIT_QC=off \
 ./build-host/examples/tts-bin --backend cpu --threads 3 \
-  --model ../models/voxcpm1.5-0.5b-cfg-k12_single_v1-dit_fsq_lm10.gguf \
+  --model ../models/voxcpm1.5-0.5b-cfg-k12_single_v1-dit_fsq_mat19_gptq149_a12.gguf \
   --prompt-feat ../assets/out/zero_shot_prompt_feat.npz \
   --prompt-text "$(cat ../assets/zero_shot_prompt.txt)" \
   --timesteps 10 --enable-time-stretch --tempo 0.85 \
@@ -115,16 +115,16 @@ VOXCPM_PREFILL_QC=off VOXCPM_LM_QC=off VOXCPM_DIT_QC=off \
 
 `scripts/guard_*.sh`、`bench_rtf.sh`、`run_cpu.sh` 优先用 `model-export/.venv` 读取 `../models/$MODEL` 的 CFG 单分支标记、文件类型、保留分组和 DiT 张量类型。请确保设备文件与主机同源。仅当主机文件缺失时才警告并按标准文件名回退，无法识别时退出。
 
-这些脚本共用 [qc_env.sh](scripts/qc_env.sh)。覆盖优先级从高到低为 `QC_ENV` 中的 `VOXCPM_*` 赋值、`DIT_QC` 等短变量、`VOXCPM_*` 环境变量、模型默认值。首次上板先用 `DIT_QC=off` 对照，再按下文配置复验。只有相同配置通过 L4 才能用于合成和测速。官方 DiT 和保留 F16 候选的禁用项不可强开。
+这些脚本共用 [qc_env.sh](scripts/qc_env.sh)。脚本把解析结果写入 `QC_ARGS`，保留原始输入供切换模型时复用。覆盖优先级从高到低为 `QC_ENV` 中的 `VOXCPM_*` 赋值、`DIT_QC` 等短变量、`VOXCPM_*` 环境变量、模型默认值。首次上板先用 `DIT_QC=off` 对照，再按下文配置复验。只有相同配置通过 L4 才能用于合成和测速。官方 DiT 和保留 F16 候选的禁用项不可强开。
 
 ### 主机对拍
 
 ```bash
 mkdir -p ../assets/out
 export VOXCPM_PREFILL_QC=off VOXCPM_LM_QC=off VOXCPM_DIT_QC=off
-./build-host/examples/voxcpm-prefill-forward --threads 3 --model ../models/voxcpm1.5-0.5b-cfg-k12_single_v1-dit_fsq_lm10.gguf
+./build-host/examples/voxcpm-prefill-forward --threads 3 --model ../models/voxcpm1.5-0.5b-cfg-k12_single_v1-dit_fsq_mat19_gptq149_a12.gguf
 ./build-host/examples/tts-bin --backend cpu --threads 3 \
-  --model ../models/voxcpm1.5-0.5b-cfg-k12_single_v1-dit_fsq_lm10.gguf \
+  --model ../models/voxcpm1.5-0.5b-cfg-k12_single_v1-dit_fsq_mat19_gptq149_a12.gguf \
   --prompt-feat ../assets/mock/prefill.npz --manifest ../assets/mock/manifest.json \
   --timesteps 10 --x0-dir ../assets/mock/captures --reference ../assets/mock/reference.wav \
   --out ../assets/out/l4.wav
@@ -138,7 +138,7 @@ export VOXCPM_PREFILL_QC=off VOXCPM_LM_QC=off VOXCPM_DIT_QC=off
 
 | 预设 | 模型 | 使用场景 |
 |---|---|---|
-| `deploy` | `dit_fsq_lm10` | 常规部署，三影子关闭，单独验收和测速 |
+| `deploy` | `dit_fsq_mat19_gptq149_a12` | 常规部署，三影子关闭，单独验收和测速 |
 | `reference`（R0） | P-smoke `fsq_lm10` | 九列双内核，作为同构建的数值对照 |
 | `baseline`（AB） | 同上 | A4 和 B4 联合优化，作为性能基线 |
 | `fast`（P1A 或 P1-A） | 同上 | AB 加转置卷积 Q8 Lane，仅用于实验 |
@@ -171,13 +171,13 @@ bash scripts/bench.sh --profiles R0,A4,B4,AB,P1A
   cd .. &&
   b=inference/build-qcs8550 &&
   rsync -aR "$b"/examples/{tts-bin,voxcpm-prefill-forward} "$b"/ggml/src/libggml*.so* \
-    models/{voxcpm1.5-0.5b-cfg-k12_single_v1-dit_fsq_lm10,voxcpm-tokenizer}.gguf \
+    models/{voxcpm1.5-0.5b-cfg-k12_single_v1-dit_fsq_mat19_gptq149_a12,voxcpm-tokenizer}.gguf \
     assets/out/zero_shot_prompt_feat.npz assets/zero_shot_prompt.txt qu:code/voxcpm1.5-qcom/ &&
   rsync -a --delete assets/mock/ qu:code/voxcpm1.5-qcom/assets/mock/
 ) &&
 ssh qu 'cd ~/code/voxcpm1.5-qcom/inference && LD_LIBRARY_PATH=$PWD/build-qcs8550/ggml/src \
   OMP_NUM_THREADS=3 taskset -c 5-7 ./build-qcs8550/examples/voxcpm-prefill-forward \
-  --model ../models/voxcpm1.5-0.5b-cfg-k12_single_v1-dit_fsq_lm10.gguf --qc off --threads 3'
+  --model ../models/voxcpm1.5-0.5b-cfg-k12_single_v1-dit_fsq_mat19_gptq149_a12.gguf --qc off --threads 3'
 ```
 
 ### QCS8550 L4 对拍
@@ -188,7 +188,7 @@ L2 通过后执行以下命令，按[对拍判据](#l2-与-l4-对拍)核对日�
 ssh qu 'cd ~/code/voxcpm1.5-qcom/inference && LD_LIBRARY_PATH=$PWD/build-qcs8550/ggml/src \
   VOXCPM_PREFILL_QC=off VOXCPM_LM_QC=off VOXCPM_DIT_QC=off \
   OMP_NUM_THREADS=3 taskset -c 5-7 ./build-qcs8550/examples/tts-bin --backend cpu --threads 3 \
-  --model ../models/voxcpm1.5-0.5b-cfg-k12_single_v1-dit_fsq_lm10.gguf \
+  --model ../models/voxcpm1.5-0.5b-cfg-k12_single_v1-dit_fsq_mat19_gptq149_a12.gguf \
   --prompt-feat ../assets/mock/prefill.npz --manifest ../assets/mock/manifest.json \
   --timesteps 10 --x0-dir ../assets/mock/captures --reference ../assets/mock/reference.wav \
   --out ../assets/out/qcs8550-l4.wav'
@@ -209,7 +209,7 @@ export LD_LIBRARY_PATH="$PWD/build-qcs8550/ggml/src"
 export VOXCPM_PREFILL_QC=off VOXCPM_LM_QC=off VOXCPM_DIT_QC=off
 OMP_NUM_THREADS=3 taskset -c 5-7 ./build-qcs8550/examples/tts-bin \
   --backend cpu --threads 3 --timesteps 10 --enable-time-stretch --tempo 0.85 \
-  --model ../models/voxcpm1.5-0.5b-cfg-k12_single_v1-dit_fsq_lm10.gguf \
+  --model ../models/voxcpm1.5-0.5b-cfg-k12_single_v1-dit_fsq_mat19_gptq149_a12.gguf \
   --tokenizer ../models/voxcpm-tokenizer.gguf \
   --prompt-feat ../assets/out/zero_shot_prompt_feat.npz \
   --prompt-text "$(cat ../assets/zero_shot_prompt.txt)" \
@@ -221,7 +221,7 @@ awk -f scripts/rtf.awk "../assets/out/$run.log"
 
 ## SM6650 部署与合成
 
-**自动部署会清空并重建主机 `inference/voxcpm-mp/` 和设备 `/data/local/tmp/voxcpm-mp/`。** 设备需支持 `adb root`。默认 `q4_0` 会在主机 L2 中止，且未通过 L4。准备好上述候选后，执行 `MODEL=voxcpm1.5-0.5b-cfg-k12_single_v1-dit_fsq_lm10.gguf bash scripts/e2e.sh`。该候选在 SM6650 上仍须通过设备 L4，测速时也要传入同一 `MODEL`。[脚本](scripts/e2e.sh)负责编译、推送和 L4，通过后自动合成并取回音频。自动部署会在打包前执行主机 L2。设备 L2 按下面的手动流程操作。
+**自动部署会清空并重建主机 `inference/voxcpm-mp/` 和设备 `/data/local/tmp/voxcpm-mp/`。** 设备需支持 `adb root`。准备好 GPTQ149-A12 后，执行 `bash scripts/e2e.sh`。该候选在 SM6650 上仍须通过设备 L4，测速时也要传入同一 `MODEL`。[脚本](scripts/e2e.sh)负责编译、推送和 L4，通过后自动合成并取回音频。自动部署会在打包前执行主机 L2。设备 L2 按下面的手动流程操作。
 
 ### SM6650 手动部署与 L2
 
@@ -233,12 +233,12 @@ adb shell "mkdir -p $dev/bin $dev/lib $dev/model $dev/out"
 adb push build-android/examples/{tts-bin,voxcpm-prefill-forward} "$dev/bin/"
 adb push build-android/ggml/src/libggml{,-base,-cpu}.so \
   "$HOME/android-ndk-r27d/toolchains/llvm/prebuilt/linux-x86_64/lib/clang/18/lib/linux/aarch64/libomp.so" "$dev/lib/"
-adb push ../models/{voxcpm1.5-0.5b-cfg-k12_single_v1-dit_fsq_lm10,voxcpm-tokenizer}.gguf "$dev/model/"
+adb push ../models/{voxcpm1.5-0.5b-cfg-k12_single_v1-dit_fsq_mat19_gptq149_a12,voxcpm-tokenizer}.gguf "$dev/model/"
 adb shell "rm -rf $dev/mock" &&
 adb push ../assets/mock ../assets/out/zero_shot_prompt_feat.npz ../assets/zero_shot_prompt.txt "$dev/"
 adb shell "chmod +x $dev/bin/tts-bin $dev/bin/voxcpm-prefill-forward"
 adb shell "cd $dev && LD_LIBRARY_PATH=lib OMP_NUM_THREADS=3 taskset e0 \
-  ./bin/voxcpm-prefill-forward --model model/voxcpm1.5-0.5b-cfg-k12_single_v1-dit_fsq_lm10.gguf --mock-dir mock --qc off --threads 3"
+  ./bin/voxcpm-prefill-forward --model model/voxcpm1.5-0.5b-cfg-k12_single_v1-dit_fsq_mat19_gptq149_a12.gguf --mock-dir mock --qc off --threads 3"
 ```
 
 ### SM6650 L4 对拍
@@ -250,7 +250,7 @@ run_sm6650_tts() {
   adb shell "cd $dev && LD_LIBRARY_PATH=lib OMP_NUM_THREADS=3 \
     VOXCPM_PREFILL_QC=off VOXCPM_LM_QC=off VOXCPM_DIT_QC=off \
     taskset e0 ./bin/tts-bin --backend cpu --threads 3 --timesteps 10 \
-    --model model/voxcpm1.5-0.5b-cfg-k12_single_v1-dit_fsq_lm10.gguf --tokenizer model/voxcpm-tokenizer.gguf $1"
+    --model model/voxcpm1.5-0.5b-cfg-k12_single_v1-dit_fsq_mat19_gptq149_a12.gguf --tokenizer model/voxcpm-tokenizer.gguf $1"
 }
 run_sm6650_tts '--prompt-feat mock/prefill.npz --manifest mock/manifest.json --x0-dir mock/captures --reference mock/reference.wav --out out/l4.wav'
 ```
@@ -272,7 +272,7 @@ awk -f scripts/rtf.awk ../assets/out/sm6650.log
 固定克隆音色、文本、seed 和 `--timesteps 10 --enable-time-stretch --tempo 0.85`。**RTF = (prefill 耗时 + decode 耗时) / 变速后音频时长**，使用相同时间单位，排除加载、建图和预热。
 
 - **QCS8550** 每轮重复执行完整的[合成命令块](#qcs8550-合成)，由 `run` 自动为音频和日志添加同一时间戳。交错运行两组配置，并记录板温。
-- **SM6650** 通过同配置 L4 后运行 `MODEL=voxcpm1.5-0.5b-cfg-k12_single_v1-dit_fsq_lm10.gguf bash scripts/bench_rtf.sh 3`。脚本使用 `adb root`，切换到 performance，退出时恢复 walt。逐轮日志和音频保存在 `autoresearch/logs/`。另行记录温度，约 45 °C 以上可能降频。
+- **SM6650** 通过同配置 L4 后运行 `MODEL=voxcpm1.5-0.5b-cfg-k12_single_v1-dit_fsq_mat19_gptq149_a12.gguf bash scripts/bench_rtf.sh 3`。脚本使用 `adb root`，切换到 performance，退出时恢复 walt。逐轮日志和音频保存在 `autoresearch/logs/`。另行记录温度，约 45 °C 以上可能降频。
 
 `scripts/rtf.awk` 从单轮串行日志读取两段耗时和 `[audio]` 的 `output_s`。日志中的 `prefill+decoder` 使用原始音频时长，`RTF_output` 包含建图、预热和背压，均需与上述口径区分。并行 VAE 的 decoder 计时不可用。
 
@@ -309,7 +309,7 @@ set -euo pipefail
 remote="code/voxcpm1.5-qcom/p0-$(date +%Y%m%d-%H%M%S)"
 model=voxcpm1.5-0.5b-cfg-qat-P-smoke-fsq_lm10.gguf
 ssh qu "mkdir -p '$remote/assets'"
-rsync -aR "models/$model" models/voxcpm-tokenizer.gguf assets/mock \
+rsync -aR config/model-defaults.env "models/$model" models/voxcpm-tokenizer.gguf assets/mock \
   assets/out/zero_shot_prompt_feat.npz assets/zero_shot_prompt.txt \
   inference/build-qcs8550/examples/{tts-bin,voxcpm-prefill-forward,voxcpm-dit-replay,*-test} \
   inference/build-qcs8550/ggml/src/libggml*.so* \
@@ -391,7 +391,7 @@ adb push ../assets/mock/references/cfg/k12_single_v1/dit.npz "$dev/mock/" &&
 adb shell "cd $dev && export LD_LIBRARY_PATH=lib OMP_NUM_THREADS=3 &&
   taskset e0 ./bin/dit-qc-test && taskset e0 ./bin/dit-row-split-test && taskset e0 ./bin/dit-matmul9-test &&
   VOXCPM_PREFILL_QC=off VOXCPM_LM_QC=off VOXCPM_DIT_QC=off \
-  taskset e0 ./bin/voxcpm-dit-replay model/voxcpm1.5-0.5b-cfg-k12_single_v1-dit_fsq_lm10.gguf mock/dit.npz \
+  taskset e0 ./bin/voxcpm-dit-replay model/voxcpm1.5-0.5b-cfg-k12_single_v1-dit_fsq_mat19_gptq149_a12.gguf mock/dit.npz \
   > out/dit-sm6650.csv" &&
 adb pull "$dev/out/dit-sm6650.csv" ../assets/out/
 ```

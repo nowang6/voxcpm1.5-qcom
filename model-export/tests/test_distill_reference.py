@@ -129,3 +129,21 @@ def test_detect_layout_on_inservice_gguf(name, layout):
     tensors = {t.name[4:]: t for t in GGUFReader(str(path)).tensors if t.name.startswith("dit.")}
     assert len(tensors) == 91
     assert detect_layout(tensors) == layout
+
+
+def test_record_preserves_custom_symlink(tmp_path, monkeypatch):
+    from tools import record_distill_dit as record
+
+    target = tmp_path / "refs" / "current"
+    target.parent.mkdir()
+    target.write_bytes(b"old")
+    link = tmp_path / "out.npz"
+    link.symlink_to("refs/current")
+    monkeypatch.setattr("sys.argv", ["record", "--out", str(link)])
+    monkeypatch.setattr(record, "generate", lambda *a, **kw: {"checkpoint_sha256": "test"})
+    monkeypatch.setattr(record, "verify", lambda path, data: None)
+    monkeypatch.setattr(torch, "set_num_threads", lambda count: None)
+    record.main()
+    assert link.is_symlink()
+    with np.load(target) as data:
+        assert data["checkpoint_sha256"] == "test"

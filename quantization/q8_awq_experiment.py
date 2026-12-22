@@ -31,10 +31,24 @@ def fold(norm, weights, s):
     return (norm / s).half().float(), [(w * s).half().float() for w in weights]
 
 
-def search(x, norm, weights, quantized):
-    activity = x.abs().mean(0).clamp_min(1e-6)
-    # 全量统计通道强度，每八个位点取一个估算投影输出误差。
-    x = x[::8]
+class ActivationStats:
+    def __init__(self):
+        self.count = 0
+        self.total = 0
+        self.samples = []
+
+    def add(self, x):
+        self.total = self.total + x.abs().sum(0)
+        # 与拼接全部录音后再取 [::8] 对齐。复制切片，释放原始激活存储。
+        self.samples.append(x[-self.count % 8 :: 8].clone())
+        self.count += len(x)
+
+
+def search(x, norm, weights, quantized, *, activity=None):
+    if activity is None:
+        activity = x.abs().mean(0)
+        x = x[::8]
+    activity = activity.clamp_min(1e-6)
     energies = [(x @ w.T).square().mean().clamp_min(1e-20) for w in weights]
     losses = []
     candidates = []
@@ -58,7 +72,7 @@ def calibrate(model, train, names):
     inputs = {}
 
     def observe(key, module, args):
-        inputs.setdefault(key, []).append(args[0].flatten(0, -2))
+        inputs.setdefault(key, ActivationStats()).add(args[0].flatten(0, -2))
 
     groups = {}
     handles = []
@@ -83,7 +97,10 @@ def calibrate(model, train, names):
     for key, (kind, keys) in groups.items():
         norm = model.base.get_parameter(key)
         weights = [model.base.get_parameter(k) for k in keys]
-        s, report[key] = search(torch.cat(inputs.pop(key)), norm, weights, [k in names for k in keys])
+        stats = inputs.pop(key)
+        s, report[key] = search(
+            torch.cat(stats.samples), norm, weights, [k in names for k in keys], activity=stats.total / stats.count
+        )
         if report[key]["alpha"]:
             n, ws = fold(norm, weights, s)
             for name, value in zip([key, *keys], [n, *ws], strict=True):
@@ -136,8 +153,7 @@ def main():
         raise FileExistsError("请指定新的实验目录")
     baseline, fp16 = scale.mat19_inputs()
     reader = GGUFReader(baseline)
-    names = {t.name for t in reader.tensors if t.name.startswith("base_lm.layers.") and t.tensor_type.name == "Q8_0"}
-    scale.qa.checked_f16_groups(reader)
+    names = set(scale.mat19_q8_names(reader))
     keep = reader.fields["quantize.keep_f16"].contents()
     data = scale.samples(scale.MANIFEST, args.device, 128)
     ids = {k: [i for i, _ in v] for k, v in data.items()}
