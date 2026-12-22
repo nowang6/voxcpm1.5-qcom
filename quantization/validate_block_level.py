@@ -17,7 +17,7 @@ fp16 自对照：--gguf 指向 fp16 基线时全部张量走保留组口径，�
 验证脚本自身正确性的前置哨兵（同 validate_prefill_q4_0 的 fp16 自对照）。
 
 用法（在 model-export 的 .venv 下）:
-    python validate_block_level.py --gguf ../models/voxcpm1.5-0.5b-distill-unified-q4_0.gguf
+    python validate_block_level.py --gguf ../models/voxcpm1.5-0.5b-cfg-k12_single_v1-q4_0.gguf
     python validate_block_level.py --gguf <候选产物>.gguf --report-only   # 诊断口径
 """
 from __future__ import annotations
@@ -34,6 +34,7 @@ import numpy as np
 import torch
 from gguf import GGUFReader
 from gguf.quants import dequantize
+from tools.common import DEFAULT_GGUF_CFG
 
 # 与主验收脚本共用直方图规则。
 from validate_prefill_q4_0 import (
@@ -180,7 +181,7 @@ def main() -> None:
     ap.add_argument("--gguf", required=True, help="量化产物 GGUF 路径（或 fp16 基线自对照）")
     ap.add_argument(
         "--fp16",
-        default=str(Path(__file__).resolve().parent.parent / "models" / "voxcpm1.5-0.5b-distill-unified-fp16.gguf"),
+        default=str(DEFAULT_GGUF_CFG),
         help="fp16 输入 GGUF（反量化对照基准）",
     )
     ap.add_argument("--report-only", action="store_true",

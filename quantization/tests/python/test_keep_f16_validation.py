@@ -73,6 +73,10 @@ class TestCheckedF16Groups(unittest.TestCase):
             ("fsq", FSQ),
             ("enc-proj", ENC_PROJ),
             ("base-3", BASE["base-3"]),
+            (
+                "base-0-v,base-23-down",
+                {"base_lm.layers.0.self_attn.v_proj.weight", "base_lm.layers.23.mlp.down_proj.weight"},
+            ),
             ("dit,fsq,base-3", DIT_MLP | FSQ | BASE["base-3"]),
         ]
         for decl, f16_names in cases:
@@ -85,7 +89,7 @@ class TestCheckedF16Groups(unittest.TestCase):
             checked_f16_groups(fake_reader("dit,dit", model_types(DIT_MLP)))
 
     def test_unknown_group_rejected(self):
-        for decl in ("base-24", "foo", "dit,", "FSQ"):
+        for decl in ("base-24", "foo", "dit,", "FSQ", "base-3-foo", "base-3,base-3-up"):
             with self.subTest(decl=decl), self.assertRaisesRegex(ValueError, "无效的 quantize.keep_f16"):
                 checked_f16_groups(fake_reader(decl, model_types(set())))
 

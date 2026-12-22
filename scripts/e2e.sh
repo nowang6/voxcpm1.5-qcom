@@ -6,17 +6,18 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
+source config/model-defaults.env
 
 # DISTILL=1（默认）：CFG 蒸馏链路（dit.* 取 /data/models/voxcpm1.5-0.5b-distill，
 # LM 栈仍官方 checkpoint）；DISTILL=0 回退 base 模型链路
 DISTILL=${DISTILL:-1}
 [[ "$DISTILL" == 0 || "$DISTILL" == 1 ]] || { echo "DISTILL 仅支持 0 或 1" >&2; exit 2; }
 if [ "$DISTILL" = 1 ]; then
-  FP16_MODEL=${FP16_MODEL:-voxcpm1.5-0.5b-distill-unified-fp16.gguf}
-  Q4_MODEL=${Q4_MODEL:-voxcpm1.5-0.5b-distill-unified-q4_0.gguf}
+  FP16_MODEL=${FP16_MODEL:-$CFG_FP16}
+  Q4_MODEL=${Q4_MODEL:-$CFG_Q4}
 else
-  FP16_MODEL=${FP16_MODEL:-voxcpm1.5-0.5b-unified-fp16.gguf}
-  Q4_MODEL=${Q4_MODEL:-voxcpm1.5-0.5b-unified-q4_0.gguf}
+  FP16_MODEL=${FP16_MODEL:-$OFFICIAL_FP16}
+  Q4_MODEL=${Q4_MODEL:-$OFFICIAL_Q4}
 fi
 TEXT=${TEXT:-'来，看这道题。有一块菜地，它的长是12米，宽是8米哦。现在要在菜地的一端留出一块最大的正方形来种土豆，剩下的地方种辣椒。那问题就是问咱们：种土豆的面积是多少？还有种辣椒的面积是多少？'}
 OUT_WAV=${OUT_WAV:-tts-cpu.wav}
@@ -43,10 +44,10 @@ source .venv/bin/activate
 [[ "${VIRTUAL_ENV:-}" -ef "$PWD/.venv" && "$(command -v python)" -ef "$PWD/.venv/bin/python" ]] || { echo "请检查 model-export 的 uv 环境路径" >&2; exit 1; }
 if [ "$DISTILL" = 1 ]; then
   # 蒸馏：dit.*（91 张量，含 cfg_mlp）取蒸馏 safetensors，LM 栈/VAE 仍官方 checkpoint
-  # → assets/weights-distill/unified.safetensors（621）→ 蒸馏 fp16 GGUF（583）
+  # → assets/weights/cfg/k12_single_v1/unified.safetensors（621）→ 蒸馏 fp16 GGUF（583）
   python -m tools.export_weights
   python -m tools.verify_distill
-  python -m tools.export_gguf --output "$stage/$FP16_MODEL" --weights-dir "$ROOT/assets/weights-distill"
+  python -m tools.export_gguf --output "$stage/$FP16_MODEL" --weights-dir "$ROOT/assets/weights/cfg/k12_single_v1"
 else
   python -m tools.export_weights --official
   # mock 是一次性资产，已录制则跳过
@@ -56,6 +57,7 @@ else
 fi
 python -m tools.export_tokenizer_gguf --verify --output "$stage/voxcpm-tokenizer.gguf"
 cd "$ROOT"
+source config/model-defaults.env
 
 # 2. 量化 FP16 → Q4_0（quantization/）
 step "2. 量化"

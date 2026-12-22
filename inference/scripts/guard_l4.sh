@@ -5,8 +5,6 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."   # inference/
 
-MODEL=${MODEL:-voxcpm1.5-0.5b-distill-unified-q4_0.gguf}
-
 source scripts/qc_env.sh
 
 rc=0

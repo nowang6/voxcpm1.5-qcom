@@ -64,6 +64,11 @@ class TestExpectedHistograms(unittest.TestCase):
         _, sub_default = expected_histograms(DISTILL)
         self.assertEqual(sub_default["Q8_0"] - sub["Q8_0"], 14)
 
+    def test_single_projection(self):
+        full, sub = expected_histograms(DISTILL, {"base-2", "base-23-up", "base-23-q"})
+        self.assertEqual(full, {"Q4_0": 16, "Q8_0": 304, "F16": 263})
+        self.assertEqual(sub, {"Q8_0": 278, "F16": 102})
+
     def test_empty_set_falls_back_to_default(self):
         full, _ = expected_histograms(DISTILL, set())
         self.assertEqual(full, {**EXPECT_FULL_HISTOGRAM, "F16": 250 + DISTILL})

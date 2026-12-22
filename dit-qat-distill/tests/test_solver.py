@@ -10,7 +10,7 @@ from dit_qat.env import DEFAULT_CKPT_SHA256, MOCK_NPZ, N_TIMESTEPS, setup_determ
 @pytest.fixture(scope="module")
 def mock():
     if not MOCK_NPZ.exists():
-        pytest.skip("assets/mock/dit_distill.npz 不存在")
+        pytest.skip("assets/mock/references/cfg/k12_single_v1/dit.npz 不存在")
     with np.load(MOCK_NPZ) as z:
         return {k: z[k] for k in z.files}
 

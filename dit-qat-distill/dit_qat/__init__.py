@@ -1,4 +1,4 @@
-"""VoxCPM1.5 蒸馏 DiT 量化感知训练（QAT）。
+"""VoxCPM1.5 第二阶段 DiT 量化感知蒸馏（QAT）。
 
 模块划分：
 - env / model        路径常量、cfg-distill 模型源码加载、检查点加载
@@ -8,7 +8,7 @@
 - data / losses / metrics  LMDB 读取、E(e)/Lv/Ltraj、开发集逐步指标
 - ptq_replay / train / export  三个 CLI
 
-本包不安装为 site-packages 包，从 dit-qat/ 目录以 `python -m dit_qat.xxx` 运行。
+本包不安装为 site-packages 包，从 dit-qat-distill/ 目录以 `python -m dit_qat.xxx` 运行。
 """
 
 __version__ = "0.1.0"

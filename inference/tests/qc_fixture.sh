@@ -13,6 +13,10 @@ mkdir -p "$tmp/inference/scripts/lib" "$tmp/inference/src" "$tmp/models"
 cp "$ROOT"/scripts/{qc_env.sh,guard_device_l4.sh} "$tmp/inference/scripts/"
 cp "$ROOT/scripts/lib/vae-options.sh" "$tmp/inference/scripts/lib/"
 cp "$ROOT/src/p0-options.def" "$tmp/inference/src/"
+mkdir -p "$tmp/scripts/lib" "$tmp/config"
+cp "$ROOT/../scripts/lib/model-paths.sh" "$tmp/scripts/lib/"
+cp "$ROOT/../config/model-defaults.env" "$tmp/config/"
 cd "$tmp/inference"
-export MODEL=voxcpm1.5-0.5b-distill-unified-q4_0.gguf
+source ../config/model-defaults.env
+export MODEL=$CFG_Q4
 export SHADOW_LOG='[LocDiT] QC 影子派生（request=cpu_q8 scope=mlp）：成功=21 跳过=0 q4_copy=0 q8_copy=21 q8_to_q4=0 f16_to_q4=0 f16_to_q8=0 buft=CPU_REPACK'

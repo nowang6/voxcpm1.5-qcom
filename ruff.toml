@@ -1,5 +1,5 @@
 # ruff：仓库根统一配置，覆盖六个子目录的首方 Python
-#   model-export / dit-qat / cfg-distill / quantization / eval / scripts
+#   model-export / dit-qat-distill / cfg-distill / quantization / eval / scripts
 #
 # 用法：
 #   ruff check .            # 仅检查

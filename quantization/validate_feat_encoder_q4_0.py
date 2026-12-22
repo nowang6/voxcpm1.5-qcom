@@ -21,10 +21,10 @@
 
 用法（在 model-export 的 .venv 下）:
     python ../quantization/validate_feat_encoder_q4_0.py \
-        --gguf ../models/voxcpm1.5-0.5b-distill-unified-q4_0.gguf
+        --gguf ../models/voxcpm1.5-0.5b-cfg-k12_single_v1-q4_0.gguf
     # fp16 舍入基线：
     python ../quantization/validate_feat_encoder_q4_0.py \
-        --gguf ../models/voxcpm1.5-0.5b-distill-unified-fp16.gguf
+        --gguf ../models/voxcpm1.5-0.5b-cfg-k12_single_v1-fp16.gguf
 """
 from __future__ import annotations
 

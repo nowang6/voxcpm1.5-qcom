@@ -1,8 +1,8 @@
 """PTQ 回放 CLI：固定输入下的伪量化学生 vs 冻结教师，建立布局的第零步基线与字节对拍记录。
 
-用法（在 dit-qat/ 下激活 .venv）：
+用法（在 dit-qat-distill/ 下激活 .venv）：
     python -m dit_qat.ptq_replay --layout P --out runs/ptq/P \
-        --gguf ../models/voxcpm1.5-0.5b-distill-unified-q4_0.gguf
+        --gguf ../models/voxcpm1.5-0.5b-cfg-k12_single_v1-q4_0.gguf
     python -m dit_qat.ptq_replay --layout A --act_mode ggml --dev_eval     # → runs/ptq/A-act
 
 --act_mode ggml 时学生在量化权重矩阵乘入口做动态 Q8_0 激活伪量化、F16 权重入口做 F16 舍入

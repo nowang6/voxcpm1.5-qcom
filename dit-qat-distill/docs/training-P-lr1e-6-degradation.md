@@ -175,11 +175,11 @@
 ## 6. 复现与文件
 
 ```bash
-cd dit-qat && source .venv/bin/activate
+cd dit-qat-distill && source .venv/bin/activate
 python -c "import json; [print(v['step'], v['terminal']['cos_p1'], v['terminal']['rel_l2_mean']) for v in json.load(open('runs/P/val_history.json'))]"
 tail -3 runs/P.train.out            # 退出行
 python -m dit_qat.export --ckpt runs/P/diverged/model.safetensors --layout P \
-    --gguf ../models/voxcpm1.5-0.5b-distill-unified-q4_0.gguf   # 记录 21 个矩阵的差异
+    --gguf ../models/voxcpm1.5-0.5b-cfg-k12_single_v1-q4_0.gguf   # 记录 21 个矩阵的差异
 ```
 
 - `runs/P.train.out`：标准输出，含全部 `[val]` 行与退出行。
@@ -188,7 +188,7 @@ python -m dit_qat.export --ckpt runs/P/diverged/model.safetensors --layout P \
 - `runs/P/latest.pt`：step 14312 的模型、优化器、调度器与随机状态，可供续训。
 - `runs/P/diverged/model.safetensors` + `manifest.json`：退出时的 91 键权重与 guard 记录。
 
-在 `dit-qat/` 复算 §3.5，输出顺序与表格一致。
+在 `dit-qat-distill/` 复算 §3.5，输出顺序与表格一致。
 
 ```bash
 source .venv/bin/activate
@@ -215,7 +215,7 @@ PY
 
 ## 7. 实施记录（2026-12-21）
 
-按 §5 实施，代码在 `dit-qat/dit_qat/`，测试 84 项通过。本节记录实现口径、校准数值与 §5.4 的归因结果；四组对照结果见 §7.5。
+按 §5 实施，代码在 `dit-qat-distill/dit_qat/`，测试 84 项通过。本节记录实现口径、校准数值与 §5.4 的归因结果；四组对照结果见 §7.5。
 
 ### 7.1 §5.1 修复误停
 
@@ -249,7 +249,7 @@ PY
 
 ### 7.4 §5.4 帧 13 归因（已定位）
 
-`voxcpm-dit-replay` 新增 `VOXCPM_DIT_STEP_DUMP=<path>`，逐帧写出每个 Euler 步更新后的 x；`python -m dit_qat.step_dump` 输出 FP32 教师、伪量化学生和可选的模拟 ggml 激活处理的逐步轨迹。四条路径：FP32 主权重 × PyTorch FP32；仅权重量化（Q8_0）× PyTorch FP32；F16 权重 × ggml；Q8_0 权重 × ggml。检查点、mu、cond、x0、网格均同源（`k12_single_v1/final`，`assets/mock/dit_distill.npz`），影子全关。
+`voxcpm-dit-replay` 新增 `VOXCPM_DIT_STEP_DUMP=<path>`，逐帧写出每个 Euler 步更新后的 x；`python -m dit_qat.step_dump` 输出 FP32 教师、伪量化学生和可选的模拟 ggml 激活处理的逐步轨迹。四条路径：FP32 主权重 × PyTorch FP32；仅权重量化（Q8_0）× PyTorch FP32；F16 权重 × ggml；Q8_0 权重 × ggml。检查点、mu、cond、x0、网格均同源（`k12_single_v1/final`，`assets/mock/references/cfg/k12_single_v1/dit.npz`），影子全关。
 
 **逐步**（帧 13；A = ggml-Q8_0 对仅权重量化，即同一 Q8_0 字节下的纯执行差异；B = ggml-F16 对 FP32；C = 仅权重量化对 FP32）：
 
@@ -581,19 +581,19 @@ QCS8550 终点：全关对 FP32 min 0.705900@13，在役影子 0.711003@13。
 | 帧 13，143 帧夹具 | `assets/qat/frame13-v2/`：`ggml-steps-q4_0.f32`、`pytorch-steps.npz`（含 `x_emul`）、`dit-host-{q4_0,fp16}.csv`；无 F16 逐步转储和 QCS8550 转储 |
 | 旧夹具输入 | 128 帧 `dit_distill.npz` 取自提交 e38b8cf（`git show e38b8cf:assets/mock/dit_distill.npz`，sha256 `2f86f885…`，内含 `checkpoint_sha256` = `0b5c9f2e…`），8.6～8.7 的 ggml 转储与 PyTorch 侧均用它 |
 
-复现帧 13 的命令（同一检查点 `k12_single_v1/final` 与同一 `dit_distill.npz`；在 `inference/` 跑 ggml，在 `dit-qat/` 跑 PyTorch）：
+复现帧 13 的命令（同一检查点 `k12_single_v1/final` 与同一 `dit_distill.npz`；在 `inference/` 跑 ggml，在 `dit-qat-distill/` 跑 PyTorch）：
 
 ```bash
 # 主机逐步转储（x86 无 I8MM，影子派生自动跳过；显式 off 以免日志歧义）
 VOXCPM_DIT_QC=off VOXCPM_DIT_STEP_DUMP=$A/ggml-steps-q4_0.f32 taskset -c 0-2 \
-    ./build-host/examples/voxcpm-dit-replay ../models/voxcpm1.5-0.5b-distill-unified-q4_0.gguf $T > $A/dit-host-q4_0.csv
+    ./build-host/examples/voxcpm-dit-replay ../models/voxcpm1.5-0.5b-cfg-k12_single_v1-q4_0.gguf $T > $A/dit-host-q4_0.csv
 # QCS8550：全关与在役各一次
 VOXCPM_DIT_QC=off VOXCPM_DIT_STEP_DUMP=$A/ggml-steps-q4_0-off.f32 OMP_NUM_THREADS=3 taskset -c 5-7 \
     ./build-qcs8550/examples/voxcpm-dit-replay $Q $T > $A/dit-qcs-q4_0-off.csv
 VOXCPM_DIT_QC=cpu_q4 VOXCPM_DIT_QC_SCOPE=mlp VOXCPM_PREFILL_QC=cpu_q8 VOXCPM_LM_QC=cpu_q4 VOXCPM_LM_QC_SCOPE=mlp \
     VOXCPM_DIT_STEP_DUMP=$A/ggml-steps-q4_0-ins.f32 OMP_NUM_THREADS=3 taskset -c 5-7 \
     ./build-qcs8550/examples/voxcpm-dit-replay $Q $T > $A/dit-qcs-q4_0-ins.csv
-# PyTorch：FP32、仅权重量化与模拟激活量化（在 dit-qat/）
+# PyTorch：FP32、仅权重量化与模拟激活量化（在 dit-qat-distill/）
 python -m dit_qat.step_dump --layout P --out ../assets/qat/frame13/pytorch-steps.npz --emulate_act
 ```
 

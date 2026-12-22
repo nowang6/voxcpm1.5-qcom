@@ -3,7 +3,7 @@
 对设备端（SM6650 / Snapdragon 6 Gen 4 等 Android 平板）`tts-bin` 生成的音频，按
 CV3-Eval 协议计算三项客观指标：
 
-> 默认评测蒸馏版 `dit_fsq_lm10`，三个影子开关均关闭。SM6650 已于 2026-12-22 通过 L2 和 L4（[复测记录](../docs/architecture.md#76-sm6650-复测记录voxcpm152026-12-22)），质量评分待实测。
+> 默认评测 CFG 单分支模型 `dit_fsq_lm10`，三个影子开关均关闭。SM6650 已于 2026-12-22 通过 L2 和 L4（[复测记录](../docs/architecture.md#76-sm6650-复测记录voxcpm152026-12-22)），质量评分待实测。
 
 
 | 指标            | 工具                                          | 说明                       |
@@ -20,7 +20,7 @@ CV3-Eval 协议计算三项客观指标：
 
 ## 固定种子下的静音排查
 
-旧 VoxCPM-0.5B 在 seed 42 下曾出现全程或前段近静音。基线为 7/1124（约 0.6%），旧蒸馏版中文集为 7/500（1.4%）。这些比例不能外推到 VoxCPM1.5，当前版本仍待实测。
+旧 VoxCPM-0.5B 在 seed 42 下曾出现全程或前段近静音。基线为 7/1124（约 0.6%），旧 CFG 单分支模型中文集为 7/500（1.4%）。这些比例不能外推到 VoxCPM1.5，当前版本仍待实测。
 
 1. ASR 转写为空、CER 接近 100% 时，核对原 WAV、时长和 stop 日志。旧样本有时持续解码到上限，归一化 PCM 的 RMS 约为 0.001～0.006。
 2. 分别测前 1～2 秒（短句取可用长度）和整段 RMS。任一偏低都要复听，尤其注意前段静音而尾段恢复的样本。0.02 可作为初筛参考，不能据此自动剔除样本。
@@ -88,7 +88,7 @@ source .venv/bin/activate
 
 ```bash
 cd eval && source .venv/bin/activate
-export EVAL_LANG=hard_zh MODEL=voxcpm1.5-0.5b-distill-unified-dit_fsq_lm10-f16-q4_0.gguf
+export EVAL_LANG=hard_zh MODEL=voxcpm1.5-0.5b-cfg-k12_single_v1-dit_fsq_lm10.gguf
 export DIT_QC=off DIT_QC_SCOPE=mlp DIT_QC_LAYERS= PREFILL_QC=off LM_QC=off TIMESTEPS=10
 export RESULTS_ROOT="$PWD/results/${MODEL%.gguf}/${DIT_QC}-${DIT_QC_SCOPE}-${PREFILL_QC}-${LM_QC}-$(date +%Y%m%d-%H%M%S)"
 bash scripts/device_eval.sh push
@@ -117,7 +117,7 @@ adb pull /data/local/tmp/voxcpm-mp/eval/run_eval.sh "$RESULTS_ROOT/"
 bash eval_all.sh --decode-root "$RESULTS_ROOT/zero_shot" --langs "$EVAL_LANG"
 ```
 
-多卡 ASR 可加 `--asr-njobs N`。每个子集的 `wav_res_ref_text.wer`、`spk_simi_scores.txt`、`mos.csv` 和 `dnsmos_mean.txt` 位于 `$RESULTS_ROOT/zero_shot/$EVAL_LANG/`。比较结果时一并保留构建版本、对应的 L4 日志和本轮 `run_eval.sh`。相同模型名和启动参数在[蒸馏 DiT 精度保护](../docs/shadow-weights.md#蒸馏-dit-的精度保护)生效前后可能对应不同的实际精度。
+多卡 ASR 可加 `--asr-njobs N`。每个子集的 `wav_res_ref_text.wer`、`spk_simi_scores.txt`、`mos.csv` 和 `dnsmos_mean.txt` 位于 `$RESULTS_ROOT/zero_shot/$EVAL_LANG/`。比较结果时一并保留构建版本、对应的 L4 日志和本轮 `run_eval.sh`。相同模型名和启动参数在[CFG 单分支 DiT 精度保护](../docs/shadow-weights.md#cfg-单分支-dit-的精度保护)生效前后可能对应不同的实际精度。
 
 ## 重新生成参考特征
 

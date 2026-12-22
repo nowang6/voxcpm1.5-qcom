@@ -1,6 +1,6 @@
 # VoxCPM1.5 推理
 
-仅支持 VoxCPM1.5 官方版和蒸馏版（8 层 DiT，每个 patch 4 帧）。用 `tts-bin` 克隆参考音色并合成 44.1 kHz PCM16 WAV。**本文所有命令都从 Linux 主机的 `inference/` 目录用 Bash 执行**，设备命令已包含 SSH 或 ADB。
+支持 VoxCPM1.5 官方双分支和 CFG 单分支模型（含 CFG-PTQ 与 CFG-QAT）。两种结构均为 8 层 DiT，每个 patch 4 帧。用 `tts-bin` 克隆参考音色并合成 44.1 kHz PCM16 WAV。**本文所有命令都从 Linux 主机的 `inference/` 目录用 Bash 执行**，设备命令已包含 SSH 或 ADB。
 
 > 部署示例选用 `dit_fsq_lm10`，三个影子开关全关。主机 L4 首帧 mu cos 为 0.999373，QCS8550 为 0.999239，SM6650 为 0.999301（2026-12-22）。程序默认 `q4_0` 的主机结果为 0.998857，低于 0.999，且未通过 L1 和主机 L2。详见[验收快照](../quantization/README.md#验收快照)。
 
@@ -16,7 +16,7 @@
 
 | 用途 | 所需文件 |
 |---|---|
-| 所有流程 | 按[导出与量化说明](../README.md)准备 `../models/voxcpm1.5-0.5b-distill-unified-dit_fsq_lm10-f16-q4_0.gguf` 和 `../models/voxcpm-tokenizer.gguf` |
+| 所有流程 | 按[导出与量化说明](../README.md)准备 `../models/voxcpm1.5-0.5b-cfg-k12_single_v1-dit_fsq_lm10.gguf` 和 `../models/voxcpm-tokenizer.gguf` |
 | 克隆合成与测速 | `../assets/out/zero_shot_prompt_feat.npz`（`prompt_feat` 为 `[T_a,4,64]`）和匹配的转写 `../assets/zero_shot_prompt.txt` |
 | L2、L4 对拍 | 原始 `../assets/mock/` 整包，含 `prefill.npz`、`manifest.json`、`reference.wav` 和完整的 `captures/` |
 
@@ -89,7 +89,7 @@ cmake --build build-android -j"$(nproc)"
 mkdir -p ../assets/out
 VOXCPM_PREFILL_QC=off VOXCPM_LM_QC=off VOXCPM_DIT_QC=off \
 ./build-host/examples/tts-bin --backend cpu --threads 3 \
-  --model ../models/voxcpm1.5-0.5b-distill-unified-dit_fsq_lm10-f16-q4_0.gguf \
+  --model ../models/voxcpm1.5-0.5b-cfg-k12_single_v1-dit_fsq_lm10.gguf \
   --prompt-feat ../assets/out/zero_shot_prompt_feat.npz \
   --prompt-text "$(cat ../assets/zero_shot_prompt.txt)" \
   --timesteps 10 --enable-time-stretch --tempo 0.85 \
@@ -111,9 +111,9 @@ VOXCPM_PREFILL_QC=off VOXCPM_LM_QC=off VOXCPM_DIT_QC=off \
 
 ### 影子权重开关（VOXCPM_LM_QC 等）
 
-本页常规示例使用全 F16 DiT，显式关闭三个影子开关。官方版始终关闭 DiT 影子。P 布局的蒸馏版仅可重排已有的 21 个 Q8_0，须核对 `q8_copy=21` 且转精度计数全零。各模型的[配置与日志](../docs/shadow-weights.md#在役配置与日志)须与 L4 一致。
+本页常规示例使用全 F16 DiT，显式关闭三个影子开关。官方版始终关闭 DiT 影子。P 布局的 CFG 单分支模型仅可重排已有的 21 个 Q8_0，须核对 `q8_copy=21` 且转精度计数全零。各模型的[配置与日志](../docs/shadow-weights.md#在役配置与日志)须与 L4 一致。
 
-`scripts/guard_*.sh`、`bench_rtf.sh`、`run_cpu.sh` 优先用 `model-export/.venv` 读取 `../models/$MODEL` 的蒸馏标记、文件类型、保留分组和 DiT 张量类型。请确保设备文件与主机同源。仅当主机文件缺失时才警告并按标准文件名回退，无法识别时退出。
+`scripts/guard_*.sh`、`bench_rtf.sh`、`run_cpu.sh` 优先用 `model-export/.venv` 读取 `../models/$MODEL` 的 CFG 单分支标记、文件类型、保留分组和 DiT 张量类型。请确保设备文件与主机同源。仅当主机文件缺失时才警告并按标准文件名回退，无法识别时退出。
 
 这些脚本共用 [qc_env.sh](scripts/qc_env.sh)。覆盖优先级从高到低为 `QC_ENV` 中的 `VOXCPM_*` 赋值、`DIT_QC` 等短变量、`VOXCPM_*` 环境变量、模型默认值。首次上板先用 `DIT_QC=off` 对照，再按下文配置复验。只有相同配置通过 L4 才能用于合成和测速。官方 DiT 和保留 F16 候选的禁用项不可强开。
 
@@ -122,9 +122,9 @@ VOXCPM_PREFILL_QC=off VOXCPM_LM_QC=off VOXCPM_DIT_QC=off \
 ```bash
 mkdir -p ../assets/out
 export VOXCPM_PREFILL_QC=off VOXCPM_LM_QC=off VOXCPM_DIT_QC=off
-./build-host/examples/voxcpm-prefill-forward --threads 3 --model ../models/voxcpm1.5-0.5b-distill-unified-dit_fsq_lm10-f16-q4_0.gguf
+./build-host/examples/voxcpm-prefill-forward --threads 3 --model ../models/voxcpm1.5-0.5b-cfg-k12_single_v1-dit_fsq_lm10.gguf
 ./build-host/examples/tts-bin --backend cpu --threads 3 \
-  --model ../models/voxcpm1.5-0.5b-distill-unified-dit_fsq_lm10-f16-q4_0.gguf \
+  --model ../models/voxcpm1.5-0.5b-cfg-k12_single_v1-dit_fsq_lm10.gguf \
   --prompt-feat ../assets/mock/prefill.npz --manifest ../assets/mock/manifest.json \
   --timesteps 10 --x0-dir ../assets/mock/captures --reference ../assets/mock/reference.wav \
   --out ../assets/out/l4.wav
@@ -171,13 +171,13 @@ bash scripts/bench.sh --profiles R0,A4,B4,AB,P1A
   cd .. &&
   b=inference/build-qcs8550 &&
   rsync -aR "$b"/examples/{tts-bin,voxcpm-prefill-forward} "$b"/ggml/src/libggml*.so* \
-    models/{voxcpm1.5-0.5b-distill-unified-dit_fsq_lm10-f16-q4_0,voxcpm-tokenizer}.gguf \
+    models/{voxcpm1.5-0.5b-cfg-k12_single_v1-dit_fsq_lm10,voxcpm-tokenizer}.gguf \
     assets/out/zero_shot_prompt_feat.npz assets/zero_shot_prompt.txt qu:code/voxcpm1.5-qcom/ &&
   rsync -a --delete assets/mock/ qu:code/voxcpm1.5-qcom/assets/mock/
 ) &&
 ssh qu 'cd ~/code/voxcpm1.5-qcom/inference && LD_LIBRARY_PATH=$PWD/build-qcs8550/ggml/src \
   OMP_NUM_THREADS=3 taskset -c 5-7 ./build-qcs8550/examples/voxcpm-prefill-forward \
-  --model ../models/voxcpm1.5-0.5b-distill-unified-dit_fsq_lm10-f16-q4_0.gguf --qc off --threads 3'
+  --model ../models/voxcpm1.5-0.5b-cfg-k12_single_v1-dit_fsq_lm10.gguf --qc off --threads 3'
 ```
 
 ### QCS8550 L4 对拍
@@ -188,7 +188,7 @@ L2 通过后执行以下命令，按[对拍判据](#l2-与-l4-对拍)核对日�
 ssh qu 'cd ~/code/voxcpm1.5-qcom/inference && LD_LIBRARY_PATH=$PWD/build-qcs8550/ggml/src \
   VOXCPM_PREFILL_QC=off VOXCPM_LM_QC=off VOXCPM_DIT_QC=off \
   OMP_NUM_THREADS=3 taskset -c 5-7 ./build-qcs8550/examples/tts-bin --backend cpu --threads 3 \
-  --model ../models/voxcpm1.5-0.5b-distill-unified-dit_fsq_lm10-f16-q4_0.gguf \
+  --model ../models/voxcpm1.5-0.5b-cfg-k12_single_v1-dit_fsq_lm10.gguf \
   --prompt-feat ../assets/mock/prefill.npz --manifest ../assets/mock/manifest.json \
   --timesteps 10 --x0-dir ../assets/mock/captures --reference ../assets/mock/reference.wav \
   --out ../assets/out/qcs8550-l4.wav'
@@ -209,7 +209,7 @@ export LD_LIBRARY_PATH="$PWD/build-qcs8550/ggml/src"
 export VOXCPM_PREFILL_QC=off VOXCPM_LM_QC=off VOXCPM_DIT_QC=off
 OMP_NUM_THREADS=3 taskset -c 5-7 ./build-qcs8550/examples/tts-bin \
   --backend cpu --threads 3 --timesteps 10 --enable-time-stretch --tempo 0.85 \
-  --model ../models/voxcpm1.5-0.5b-distill-unified-dit_fsq_lm10-f16-q4_0.gguf \
+  --model ../models/voxcpm1.5-0.5b-cfg-k12_single_v1-dit_fsq_lm10.gguf \
   --tokenizer ../models/voxcpm-tokenizer.gguf \
   --prompt-feat ../assets/out/zero_shot_prompt_feat.npz \
   --prompt-text "$(cat ../assets/zero_shot_prompt.txt)" \
@@ -221,7 +221,7 @@ awk -f scripts/rtf.awk "../assets/out/$run.log"
 
 ## SM6650 部署与合成
 
-**自动部署会清空并重建主机 `inference/voxcpm-mp/` 和设备 `/data/local/tmp/voxcpm-mp/`。** 设备需支持 `adb root`。默认 `q4_0` 会在主机 L2 中止，且未通过 L4。准备好上述候选后，执行 `MODEL=voxcpm1.5-0.5b-distill-unified-dit_fsq_lm10-f16-q4_0.gguf bash scripts/e2e.sh`。该候选已于 2026-12-22 在 SM6650 通过设备 L2 和 L4，测速时也要传入同一 `MODEL`。[脚本](scripts/e2e.sh)负责编译、推送和 L4，通过后自动合成并取回音频。自动部署会在打包前执行主机 L2。设备 L2 按下面的手动流程操作。
+**自动部署会清空并重建主机 `inference/voxcpm-mp/` 和设备 `/data/local/tmp/voxcpm-mp/`。** 设备需支持 `adb root`。默认 `q4_0` 会在主机 L2 中止，且未通过 L4。准备好上述候选后，执行 `MODEL=voxcpm1.5-0.5b-cfg-k12_single_v1-dit_fsq_lm10.gguf bash scripts/e2e.sh`。该候选已于 2026-12-22 在 SM6650 通过设备 L2 和 L4，测速时也要传入同一 `MODEL`。[脚本](scripts/e2e.sh)负责编译、推送和 L4，通过后自动合成并取回音频。自动部署会在打包前执行主机 L2。设备 L2 按下面的手动流程操作。
 
 ### SM6650 手动部署与 L2
 
@@ -233,12 +233,12 @@ adb shell "mkdir -p $dev/bin $dev/lib $dev/model $dev/out"
 adb push build-android/examples/{tts-bin,voxcpm-prefill-forward} "$dev/bin/"
 adb push build-android/ggml/src/libggml{,-base,-cpu}.so \
   "$HOME/android-ndk-r27d/toolchains/llvm/prebuilt/linux-x86_64/lib/clang/18/lib/linux/aarch64/libomp.so" "$dev/lib/"
-adb push ../models/{voxcpm1.5-0.5b-distill-unified-dit_fsq_lm10-f16-q4_0,voxcpm-tokenizer}.gguf "$dev/model/"
+adb push ../models/{voxcpm1.5-0.5b-cfg-k12_single_v1-dit_fsq_lm10,voxcpm-tokenizer}.gguf "$dev/model/"
 adb shell "rm -rf $dev/mock" &&
 adb push ../assets/mock ../assets/out/zero_shot_prompt_feat.npz ../assets/zero_shot_prompt.txt "$dev/"
 adb shell "chmod +x $dev/bin/tts-bin $dev/bin/voxcpm-prefill-forward"
 adb shell "cd $dev && LD_LIBRARY_PATH=lib OMP_NUM_THREADS=3 taskset e0 \
-  ./bin/voxcpm-prefill-forward --model model/voxcpm1.5-0.5b-distill-unified-dit_fsq_lm10-f16-q4_0.gguf --mock-dir mock --qc off --threads 3"
+  ./bin/voxcpm-prefill-forward --model model/voxcpm1.5-0.5b-cfg-k12_single_v1-dit_fsq_lm10.gguf --mock-dir mock --qc off --threads 3"
 ```
 
 ### SM6650 L4 对拍
@@ -250,7 +250,7 @@ run_sm6650_tts() {
   adb shell "cd $dev && LD_LIBRARY_PATH=lib OMP_NUM_THREADS=3 \
     VOXCPM_PREFILL_QC=off VOXCPM_LM_QC=off VOXCPM_DIT_QC=off \
     taskset e0 ./bin/tts-bin --backend cpu --threads 3 --timesteps 10 \
-    --model model/voxcpm1.5-0.5b-distill-unified-dit_fsq_lm10-f16-q4_0.gguf --tokenizer model/voxcpm-tokenizer.gguf $1"
+    --model model/voxcpm1.5-0.5b-cfg-k12_single_v1-dit_fsq_lm10.gguf --tokenizer model/voxcpm-tokenizer.gguf $1"
 }
 run_sm6650_tts '--prompt-feat mock/prefill.npz --manifest mock/manifest.json --x0-dir mock/captures --reference mock/reference.wav --out out/l4.wav'
 ```
@@ -272,7 +272,7 @@ awk -f scripts/rtf.awk ../assets/out/sm6650.log
 固定克隆音色、文本、seed 和 `--timesteps 10 --enable-time-stretch --tempo 0.85`。**RTF = (prefill 耗时 + decode 耗时) / 变速后音频时长**，使用相同时间单位，排除加载、建图和预热。
 
 - **QCS8550** 每轮重复执行完整的[合成命令块](#qcs8550-合成)，由 `run` 自动为音频和日志添加同一时间戳。交错运行两组配置，并记录板温。
-- **SM6650** 通过同配置 L4 后运行 `MODEL=voxcpm1.5-0.5b-distill-unified-dit_fsq_lm10-f16-q4_0.gguf bash scripts/bench_rtf.sh 3`。脚本使用 `adb root`，切换到 performance，退出时恢复 walt。逐轮日志和音频保存在 `autoresearch/logs/`。另行记录温度，约 45 °C 以上可能降频。P0 开关经 `QC_ENV` 传入；九列内核不在 `QC_ENV` 白名单内，比较 `VOXCPM_DIT_MATMUL9=f16` 时在 `adb shell` 命令前直接设置该环境变量，每组先过同配置 L4。2026-12-22 三轮中位数：常规部署 9.839279 / 9.598309，九列 `f16` 2.536036 / 2.302113，A4 + 九列 `f16` 2.218247 / 2.132443（短句 / 长句），见[SM6650 复测](../docs/performance-and-acceptance.md#sm6650-复测2026-12-22)。
+- **SM6650** 通过同配置 L4 后运行 `MODEL=voxcpm1.5-0.5b-cfg-k12_single_v1-dit_fsq_lm10.gguf bash scripts/bench_rtf.sh 3`。脚本使用 `adb root`，切换到 performance，退出时恢复 walt。逐轮日志和音频保存在 `autoresearch/logs/`。另行记录温度，约 45 °C 以上可能降频。P0 开关经 `QC_ENV` 传入；九列内核不在 `QC_ENV` 白名单内，比较 `VOXCPM_DIT_MATMUL9=f16` 时在 `adb shell` 命令前直接设置该环境变量，每组先过同配置 L4。2026-12-22 三轮中位数：常规部署 9.839279 / 9.598309，九列 `f16` 2.536036 / 2.302113，A4 + 九列 `f16` 2.218247 / 2.132443（短句 / 长句），见[SM6650 复测](../docs/performance-and-acceptance.md#sm6650-复测2026-12-22)。
 
 `scripts/rtf.awk` 从单轮串行日志读取两段耗时和 `[audio]` 的 `output_s`。日志中的 `prefill+decoder` 使用原始音频时长，`RTF_output` 包含建图、预热和背压，均需与上述口径区分。并行 VAE 的 decoder 计时不可用。
 
@@ -302,12 +302,12 @@ awk -f scripts/rtf.awk ../assets/out/sm6650.log
 
 脚本另对照并行 VAE 的 WAV，并用 PCM 集成测试强制预热和尾块切换线程池。每轮计时保存 `.split` 日志，须包含六个形状的加权边界和 CPU5～7 的实测映射。缺失或回退时写入 `.excluded` 并停止汇总，重测后再比较。
 
-[板端脚本](scripts/p0_qcs8550.sh)固定使用 40 步 P-smoke，仅作内核验证。脚本对短句和长句的验证轮及每个计时轮检查实际路径。A4、AB 要求编码器主干 110 列命中重排、down 和两套 LM 回退，B2、B12、B4、AB 要求预热与稳态共 32 次逐点重排命中。下例从仓库根目录运行。先按[实验检查点说明](../model-export/README.md)用同一检查点和当前 mock 生成 `assets/out/p0/smoke.npz`。原始蒸馏参考不能代替它。
+[板端脚本](scripts/p0_qcs8550.sh)固定使用 40 步 P-smoke，仅作内核验证。脚本对短句和长句的验证轮及每个计时轮检查实际路径。A4、AB 要求编码器主干 110 列命中重排、down 和两套 LM 回退，B2、B12、B4、AB 要求预热与稳态共 32 次逐点重排命中。下例从仓库根目录运行。先按[实验检查点说明](../model-export/README.md)用同一检查点和当前 mock 生成 `assets/out/p0/smoke.npz`。原始 CFG 开环参考不能代替它。
 
 ```bash
 set -euo pipefail
 remote="code/voxcpm1.5-qcom/p0-$(date +%Y%m%d-%H%M%S)"
-model=voxcpm1.5-0.5b-distill-qat-P-smoke-fsq_lm10-f16-q4_0.gguf
+model=voxcpm1.5-0.5b-cfg-qat-P-smoke-fsq_lm10.gguf
 ssh qu "mkdir -p '$remote/assets'"
 rsync -aR "models/$model" models/voxcpm-tokenizer.gguf assets/mock \
   assets/out/zero_shot_prompt_feat.npz assets/zero_shot_prompt.txt \
@@ -331,7 +331,7 @@ rsync -a "qu:$remote/results/" assets/out/p0/results/
 
 QCS8550 三核上，P-smoke 候选开启双内核后，DiT 从 332.3 降至 108.2 ms/帧，克隆合成的 RTF 从 2.598 降至 1.419，仍未达到实时。
 
-VoxCPM1.5 蒸馏版每步有 1 个条件位置、4 个前缀位置和 4 个带噪位置。用 `VOXCPM_DIT_MATMUL9` 选择这九列的矩阵乘法。该变量与影子开关独立，不能用它启用影子或改变精度。每次更改模式后都要重新建图。
+VoxCPM1.5 CFG 单分支模型每步有 1 个条件位置、4 个前缀位置和 4 个带噪位置。用 `VOXCPM_DIT_MATMUL9` 选择这九列的矩阵乘法。该变量与影子开关独立，不能用它启用影子或改变精度。每次更改模式后都要重新建图。
 
 | 模式 | F16 | 已重排的 Q8_0 |
 |---|---|---|
@@ -345,7 +345,7 @@ VoxCPM1.5 蒸馏版每步有 1 个条件位置、4 个前缀位置和 4 个带�
 - P 布局在 `cpu_q4 + mlp` 精度保护下的预期日志为 `candidates F16=35 Q8_0=21`、`FMLAL=1 F16x9`、`I8MM=1 Q8_0x9`。另有 9 个 F16 顶层矩阵不参与。核对 `q8_copy=21`、转精度计数全零。全 F16 DiT 的三个影子开关全关，预期 `F16=56 Q8_0=0`。
 - `VOXCPM_DIT_ROW_SPLIT` 的绑核条件和两窗校准见下文。F16 按行分配，日志为实际 K、M。Q8_0 每个任务单元写四行，用 K/32、M/4 登记，`k=32 m=1024` 与 `k=128 m=256` 的 bounds 乘 4 得实际输出行边界。六种形状独立定稿。核对 `cpu=5,6,7` 和分配状态。
 - 开启 `VOXCPM_PROFILE_OPS=1` 并指定 `VOXCPM_PROFILE_OPS_CSV` 时，按 `custom:dit_fmlal_f16x9`、`custom:dit_pack_q8x9`、`custom:dit_i8mm_q8x9` 分析开销。正式 RTF 关闭画像和 trace。
-- [专项检查](#qcs8550-专项检查)中 `dit-matmul9-test` 须报告 `FMLAL=1 I8MM=1` 和 72 组逐位一致。随后按[九列验收](../docs/quantization-qa.md#67-蒸馏-dit-专项验收)用同一二进制做四组对照，实测见[架构 §7.5](../docs/architecture.md#75-qcs8550-九列内核)。
+- [专项检查](#qcs8550-专项检查)中 `dit-matmul9-test` 须报告 `FMLAL=1 I8MM=1` 和 72 组逐位一致。随后按[九列验收](../docs/quantization-qa.md#67-cfg-单分支-dit-专项验收)用同一二进制做四组对照，实测见[架构 §7.5](../docs/architecture.md#75-qcs8550-九列内核)。
 
 ### 输出行按核加权（VOXCPM_DIT_ROW_SPLIT）
 
@@ -360,17 +360,17 @@ Android 默认 `off`。对比加权收益时使用 `even` 和 `auto`，两者使
 
 ### DiT 专项验收
 
-改动 DiT 后，按[专项验收](../docs/quantization-qa.md#67-蒸馏-dit-专项验收)在两块板上分别回放同源参考。优化内核时还要比较加速开关前后的逐帧结果和 WAV。L4 的蒸馏 latent 对官方参考仅作诊断，不能代替同源回放。
+改动 DiT 后，按[专项验收](../docs/quantization-qa.md#67-cfg-单分支-dit-专项验收)在两块板上分别回放同源参考。优化内核时还要比较加速开关前后的逐帧结果和 WAV。L4 的蒸馏 latent 对官方参考仅作诊断，不能代替同源回放。
 
 交叉编译时加 `-DVOXCPM_BUILD_TESTS=ON`，完成对应板型的模型和库部署后执行以下专项检查。用 `dit-matmul9-test` 检查九列内核和 ggml 回退，用 `dit-row-split-test` 检查两窗校准与均分回退。
 
 ### QCS8550 专项检查
 
-`dit_distill.npz` 保存 VoxCPM1.5 学生检查点的开环参考，`latent_ref` 形状为 `[N,64,4]`。N 取同批 `manifest.json` 的 `num_frames`。同源回放须使用对应的 1.5 蒸馏 GGUF，并按[专项验收](../docs/quantization-qa.md#67-蒸馏-dit-专项验收)核对完整帧序列。
+`references/cfg/k12_single_v1/dit.npz` 保存 VoxCPM1.5 学生检查点的开环参考，`latent_ref` 形状为 `[N,64,4]`。N 取同批 `manifest.json` 的 `num_frames`。同源回放须使用对应的 1.5 CFG 单分支 GGUF，并按[专项验收](../docs/quantization-qa.md#67-cfg-单分支-dit-专项验收)核对完整帧序列。
 
-逐步归因：设置 `VOXCPM_DIT_STEP_DUMP=<path>` 时 `voxcpm-dit-replay` 另把每帧每个 Euler 步更新后的 x 写成 `[N, 10, C·T]` F32（C 连续，与第三个参数的末步输出同布局），用于与 PyTorch 逐步轨迹比较；`UnifiedCFM::set_trace_steps` 收集这些中间张量。2026-12-20 录制中 VoxCPM1.5 P 布局的索引 13 偏差据此定位到量化权重矩阵乘入口的动态 Q8_0 激活量化，首偏离在第 6 步，见 [dit-qat 分析 §7.4](../dit-qat/docs/training-P-lr1e-6-degradation.md)。
+逐步归因：设置 `VOXCPM_DIT_STEP_DUMP=<path>` 时 `voxcpm-dit-replay` 另把每帧每个 Euler 步更新后的 x 写成 `[N, 10, C·T]` F32（C 连续，与第三个参数的末步输出同布局），用于与 PyTorch 逐步轨迹比较；`UnifiedCFM::set_trace_steps` 收集这些中间张量。2026-12-20 录制中 VoxCPM1.5 P 布局的索引 13 偏差据此定位到量化权重矩阵乘入口的动态 Q8_0 激活量化，首偏离在第 6 步，见 [dit-qat-distill 分析 §7.4](../dit-qat-distill/docs/training-P-lr1e-6-degradation.md)。
 
-QCS8550 的[同源开环回放命令](../docs/quantization-qa.md#41-蒸馏-dit-开环对拍)从仓库根目录执行。以下测试从主机 `inference/` 目录执行。
+QCS8550 的[同源开环回放命令](../docs/quantization-qa.md#41-cfg-单分支-dit-开环对拍)从仓库根目录执行。以下测试从主机 `inference/` 目录执行。
 
 ```bash
 rsync -a build-qcs8550/examples/{dit-qc-test,dit-matmul9-test,dit-row-split-test} qu:code/voxcpm1.5-qcom/inference/build-qcs8550/examples/ &&
@@ -382,16 +382,16 @@ ssh qu 'cd ~/code/voxcpm1.5-qcom/inference && export LD_LIBRARY_PATH=$PWD/build-
 
 ### SM6650 专项检查
 
-先按[导出说明](../model-export/README.md#蒸馏-dit-开环参考)核验同源参考，再运行测试和回放。
+先按[导出说明](../model-export/README.md#cfg-单分支-dit-开环参考)核验同源参考，再运行测试和回放。
 
 ```bash
 dev=/data/local/tmp/voxcpm-mp
 adb push build-android/examples/{dit-qc-test,dit-matmul9-test,dit-row-split-test,voxcpm-dit-replay} "$dev/bin/" &&
-adb push ../assets/mock/dit_distill.npz "$dev/mock/" &&
+adb push ../assets/mock/references/cfg/k12_single_v1/dit.npz "$dev/mock/" &&
 adb shell "cd $dev && export LD_LIBRARY_PATH=lib OMP_NUM_THREADS=3 &&
   taskset e0 ./bin/dit-qc-test && taskset e0 ./bin/dit-row-split-test && taskset e0 ./bin/dit-matmul9-test &&
   VOXCPM_PREFILL_QC=off VOXCPM_LM_QC=off VOXCPM_DIT_QC=off \
-  taskset e0 ./bin/voxcpm-dit-replay model/voxcpm1.5-0.5b-distill-unified-dit_fsq_lm10-f16-q4_0.gguf mock/dit_distill.npz \
+  taskset e0 ./bin/voxcpm-dit-replay model/voxcpm1.5-0.5b-cfg-k12_single_v1-dit_fsq_lm10.gguf mock/dit.npz \
   > out/dit-sm6650.csv" &&
 adb pull "$dev/out/dit-sm6650.csv" ../assets/out/
 ```
@@ -402,8 +402,8 @@ adb pull "$dev/out/dit-sm6650.csv" ../assets/out/
 adb push build-android/examples/{prefill-matmul-test,vae-repack-test,vae-stream-kernel-test} "$dev/bin/" &&
 adb shell "cd $dev && export LD_LIBRARY_PATH=lib OMP_NUM_THREADS=3 VOXCPM_PREFILL_QC=off VOXCPM_LM_QC=off VOXCPM_DIT_QC=off &&
   taskset e0 ./bin/prefill-matmul-test full && taskset e0 ./bin/vae-repack-test full &&
-  taskset e0 ./bin/vae-stream-kernel-test model/voxcpm1.5-0.5b-distill-unified-dit_fsq_lm10-f16-q4_0.gguf &&
-  VOXCPM_VAE_Q8_LANE=on taskset e0 ./bin/vae-stream-kernel-test model/voxcpm1.5-0.5b-distill-unified-dit_fsq_lm10-f16-q4_0.gguf"
+  taskset e0 ./bin/vae-stream-kernel-test model/voxcpm1.5-0.5b-cfg-k12_single_v1-dit_fsq_lm10.gguf &&
+  VOXCPM_VAE_Q8_LANE=on taskset e0 ./bin/vae-stream-kernel-test model/voxcpm1.5-0.5b-cfg-k12_single_v1-dit_fsq_lm10.gguf"
 ```
 
 九列内核：SM6650 的 CPU5～7 支持 dotprod、I8MM 和 FMLAL，`dit-matmul9-test` 报告 `FMLAL=1 I8MM=1`。`dit_fsq_lm10` 为全 F16 DiT（`F16=56 Q8_0=0`），显式设置 `VOXCPM_DIT_MATMUL9=f16` 后按 [§6.7](../docs/quantization-qa.md#67-蒸馏-dit-专项验收)验收：2026-12-22 开环回放 `off` 与 `f16` 的 CSV 逐字节一致，L4 的 mu cos 均为 0.999301，DiT 由 1625 降至 253 ms/帧。Android 默认仍为 `off`，行分配默认 `off`。

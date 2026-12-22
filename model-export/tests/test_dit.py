@@ -10,7 +10,7 @@ import torch
 from dit import DitConfig, VoxCPMLocDiT, sample_patch
 
 ROOT = Path(__file__).resolve().parent.parent.parent  # 仓库根
-WEIGHTS_DIR = ROOT / "assets" / "weights"
+WEIGHTS_DIR = ROOT / "assets" / "weights/official"
 P = DitConfig().patch_size  # patch_size（1.5：4 帧）
 
 

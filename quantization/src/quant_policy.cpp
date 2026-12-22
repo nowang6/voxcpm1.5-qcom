@@ -102,16 +102,30 @@ std::vector<std::string> f16_prefixes(const std::string& groups, const Quantizat
             int layer = 0;
             const auto end = group.data() + group.size();
             const auto parsed = std::from_chars(group.data() + 5, end, layer);
-            if (parsed.ec != std::errc{} || parsed.ptr != end || layer < 0 ||
-                group != "base-" + std::to_string(layer) || layer > plan.max_base_layer) {
+            if (parsed.ec != std::errc{} || layer < 0 || layer > plan.max_base_layer ||
+                group.substr(0, parsed.ptr - group.data()) != "base-" + std::to_string(layer)) {
                 fail("invalid --keep-f16 group: " + group);
             }
             prefix = "base_lm.layers." + std::to_string(layer) + ".";
+            if (parsed.ptr != end) {
+                const std::string suffix(parsed.ptr, end - parsed.ptr);
+                if (suffix == "-q" || suffix == "-k" || suffix == "-v" || suffix == "-o")
+                    prefix += "self_attn.";
+                else if (suffix == "-gate" || suffix == "-up" || suffix == "-down")
+                    prefix += "mlp.";
+                else
+                    fail("invalid --keep-f16 group: " + group);
+                prefix += suffix.substr(1) + "_proj.weight";
+            }
         } else {
             fail("unknown --keep-f16 group: " + group);
         }
         if (std::find(prefixes.begin(), prefixes.end(), prefix) != prefixes.end()) {
             fail("duplicate --keep-f16 group: " + group);
+        }
+        for (const auto& previous : prefixes) {
+            if (has_prefix(prefix, previous) || has_prefix(previous, prefix))
+                fail("overlapping --keep-f16 group: " + group);
         }
         prefixes.push_back(prefix);
     }

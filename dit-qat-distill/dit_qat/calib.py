@@ -10,7 +10,7 @@ train.py 用 --ltraj_bounds 读取：各窗口上限 = bound_mult × 校准最�
 Lv 上限沿用 10 × max(step0, first)。缺省时 train.py 在 step 0 用同一协议现算并记录。
 --act_mode 须与训练一致（文件记录 act_mode，train.py 核对）。
 
-用法：cd dit-qat && python -m dit_qat.calib --layout P --out runs/ptq/P/ltraj_bounds.json
+用法：cd dit-qat-distill && python -m dit_qat.calib --layout P --out runs/ptq/P/ltraj_bounds.json
 """
 
 from __future__ import annotations

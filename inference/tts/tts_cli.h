@@ -24,7 +24,7 @@
 #include "../io_utils.h"
 
 struct Options {
-    std::string model_path = "../models/voxcpm1.5-0.5b-distill-unified-q4_0.gguf";
+    std::string model_path = VOXCPM_DEFAULT_MODEL;
     std::string tokenizer_path = "../models/voxcpm-tokenizer.gguf";
     std::string prompt_feat_path;  // 必填：含 prompt_feat [T_a,patch_size,64] 的 npz（VoxCPM1.5 为 [T_a,4,64]）
     std::string manifest_path;     // 可选：text/prompt_text/z* 等默认值来源

@@ -8,7 +8,6 @@ N=${1:-3}
 TAG=${2:-bench}
 [[ $N =~ ^[1-9][0-9]*$ ]] || { echo "轮数须为正整数" >&2; exit 1; }
 export LC_ALL=C
-MODEL=${MODEL:-voxcpm1.5-0.5b-distill-unified-q4_0.gguf}
 source "$(dirname "$0")/qc_env.sh"
 TEXT='你好，欢迎体验 VoxCPM 语音合成模型。'
 DEV_DIR=/data/local/tmp/voxcpm-mp

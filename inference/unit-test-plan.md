@@ -34,10 +34,10 @@ x86_64 Linux 上安装 AArch64 交叉工具链和 QEMU 用户态模拟器（`qem
 
 - [pcm-sink](tests/pcm_sink_integration_test.sh) 固定生成 1、2、3、4、7 个 patch，逐次核对实际帧数和每个 patch 的 7056 个采样点。检查回调取消、异常和 PCM 与 WAV 一致性，并逐字节比较 7 个 patch 的串行与并行 WAV。
 - [vae-stream-equivalence](tests/vae_stream_integration_test.sh) 使用固定 latent，逐位比较每批 1、2、3、5 个 patch 的拼接音频，并在对应边界核对 21 处流式状态。完整输出为 7 × 7056 = 49,392 个采样点。
-- [qc-model](tests/qc_model_test.sh) 使用 `model-export/.venv` 读取 GGUF 元数据，检查别名识别与 QAT 重排限制。需要 `models/` 下的 `voxcpm1.5-0.5b-distill-unified-q4_0.gguf` 和 `voxcpm1.5-0.5b-distill-qat-P-smoke-fsq_lm10-f16-q4_0.gguf`。缺少依赖时该项失败。
+- [qc-model](tests/qc_model_test.sh) 使用 `model-export/.venv` 读取 GGUF 元数据，检查别名识别与 QAT 重排限制。需要 `models/` 下的 `voxcpm1.5-0.5b-cfg-k12_single_v1-q4_0.gguf` 和 `voxcpm1.5-0.5b-cfg-qat-P-smoke-fsq_lm10.gguf`。缺少依赖时该项失败。
 
 ## 数值与设备验收
 
 - 修改推理后使用同批完整录制执行[主机 L2、L4](README.md#主机对拍)。主机 CTest 不覆盖设备指令集、真实影子派生和完整生成。
 - 换板、重建或更改配置后复验 [QCS8550](README.md#qcs8550-部署与合成) 或 [SM6650](README.md#sm6650-部署与合成)。设备测试须单独启动。
-- 修改 DiT 后做[同源全帧回放和内核等价性检查](../docs/quantization-qa.md#67-蒸馏-dit-专项验收)。浮点门槛变更须记录[校准依据](../docs/quantization-qa.md#65-门槛变更规则)。
+- 修改 DiT 后做[同源全帧回放和内核等价性检查](../docs/quantization-qa.md#67-cfg-单分支-dit-专项验收)。浮点门槛变更须记录[校准依据](../docs/quantization-qa.md#65-门槛变更规则)。

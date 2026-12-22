@@ -1,7 +1,7 @@
 [project]
-name = "dit-qat"
+name = "dit-qat-distill"
 version = "0.1.0"
-description = "VoxCPM1.5 蒸馏 DiT 量化感知训练：ggml 字节级伪量化、PTQ 回放、QAT 训练与 91 张量导出"
+description = "VoxCPM1.5 DiT 量化感知蒸馏：ggml 字节级伪量化、PTQ 回放、QAT 训练与 91 张量导出"
 readme = "README.md"
 requires-python = ">=3.12"
 # torch 与 model-export / cfg-distill 同版（2.15.0，aliyun 镜像），保证复用的 cfg-distill

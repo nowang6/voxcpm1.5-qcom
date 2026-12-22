@@ -7,7 +7,8 @@ set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 REPO=$(cd "$ROOT/.." && pwd)
 BIN=${PCM_SINK_BIN:-$ROOT/build-host/examples/pcm-sink-test}
-MODEL=${PCM_TEST_MODEL:-$REPO/models/voxcpm1.5-0.5b-distill-unified-dit_fsq_lm10-f16-q4_0.gguf}
+source "$REPO/config/model-defaults.env"
+MODEL=${PCM_TEST_MODEL:-$REPO/models/$CFG_DEPLOY}
 TOKENIZER=${PCM_TEST_TOKENIZER:-$REPO/models/voxcpm-tokenizer.gguf}
 PROMPT_FEAT=${PCM_TEST_PROMPT_FEAT:-$REPO/assets/out/zero_shot_prompt_feat.npz}
 PROMPT_TEXT_FILE=${PCM_TEST_PROMPT_TEXT:-$REPO/assets/zero_shot_prompt.txt}

@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # lint: no-set-e: 由调用脚本决定 errexit，配置错误显式返回
 set -uo pipefail
+source "$(dirname "${BASH_SOURCE[0]}")/../../scripts/lib/model-paths.sh" || return 1
+MODEL=${MODEL:-$CFG_Q4}
 
 # 由主机和 ADB 脚本 source。优先级为 QC_ENV、短变量名、VOXCPM_*、模型默认值。
 # 只接受可直接传给 adb shell 的赋值，避免在远端解释任意 shell 语法。
@@ -20,12 +22,7 @@ configure_qc() {
     ) || return 1
   else
     echo "未找到 $model，仅按标准文件名回退" >&2
-    case "${MODEL##*/}" in
-      voxcpm1.5-*-f16-q4_0.gguf|voxcpm1.5-*-fp16.gguf) profile=off ;;
-      voxcpm1.5-*-distill-*) profile=distill-21 ;;
-      voxcpm1.5-*-unified-q4_0.gguf) profile=official ;;
-      *) echo "无法识别模型，请提供同源 GGUF" >&2; return 1 ;;
-    esac
+    profile=$(model_profile "${MODEL##*/}") || return 1
   fi
   case "$profile" in
     off) dit=off; prefill=off; lm=off ;;

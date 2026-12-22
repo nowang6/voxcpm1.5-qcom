@@ -67,7 +67,8 @@ void print_usage(const char* argv0) {
               << "  --output PATH\n"
               << "  --type {q8_0|q4_0} (default: q4_0)\n"
               << "  --threads INT (default: 4)\n"
-              << "  --keep-f16 GROUPS (q4_0 实验，逗号分隔 dit,fsq,enc-proj,base-N，N 从 0 起)\n"
+              << "  --keep-f16 GROUPS (q4_0 实验，逗号分隔 dit,fsq,enc-proj,base-N,base-N-{q,k,v,o,gate,up,down}，N 从 "
+                 "0 起)\n"
               << "  --dry-run\n";
 }
 

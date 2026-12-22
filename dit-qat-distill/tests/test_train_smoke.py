@@ -184,3 +184,18 @@ def test_missing_step0_baseline_fails_preflight(ws, tmp_path):
     args = base_args(ws) + ["--save_path", str(tmp_path), "--step0_baseline", str(tmp_path / "missing.json")]
     assert train.main(args) == train.EXIT_PREFLIGHT
     assert not (tmp_path / "latest.pt").exists()
+
+
+def test_snapshot_steps(ws, tmp_path):
+    run = tmp_path / "run"
+    assert train.main(base_args(ws) + ["--save_path", str(run), "--snapshot_steps", "4"]) == 0
+    snap = json.loads((run / "step_0000004/val.json").read_text())
+    history = json.loads((run / "val_history.json").read_text())
+    assert snap["step"] == 4 and snap == history[1]
+    export.verify_export(run / "step_0000004/model.safetensors", expect_keys=ws.n_keys)
+    assert not (run / "step_0000008").exists()  # 终点只存 final/
+    # 须为 --val_every 的倍数、小于总步数（8）且为整数，否则预检失败且不产生 latest.pt
+    bad = tmp_path / "bad"
+    for spec in ("3", "8", "12", "0", "4,x"):
+        assert train.main(base_args(ws) + ["--save_path", str(bad), "--snapshot_steps", spec]) == train.EXIT_PREFLIGHT
+    assert not (bad / "latest.pt").exists()

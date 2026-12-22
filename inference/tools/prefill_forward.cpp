@@ -73,7 +73,7 @@ namespace fs = std::filesystem;
 // =============================================================================
 
 struct Options {
-    std::string model_path = "../models/voxcpm1.5-0.5b-distill-unified-q4_0.gguf";
+    std::string model_path = VOXCPM_DEFAULT_MODEL;
     std::string mock_dir = "../assets/mock";
     int n_threads = 4;
     int bench = 1;

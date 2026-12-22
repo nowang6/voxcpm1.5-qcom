@@ -5,8 +5,6 @@ set -euo pipefail
 BASE="$(cd "$(dirname "$0")/.." && pwd)"   # inference/
 
 # 可用 MODEL 指定其他 GGUF 文件名。
-MODEL=${MODEL:-voxcpm1.5-0.5b-distill-unified-q4_0.gguf}
-
 source "$(dirname "$0")/qc_env.sh"
 TOK_MODEL=voxcpm-tokenizer.gguf
 DEV_DIR=/data/local/tmp/voxcpm-mp

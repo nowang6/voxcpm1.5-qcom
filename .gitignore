@@ -75,3 +75,5 @@ Thumbs.db
 # ===== 会话/任务临时文件 =====
 current_task.md
 task.md
+
+/assets/mock/references/cfg-qat/

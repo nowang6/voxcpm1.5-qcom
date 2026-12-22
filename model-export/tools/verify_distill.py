@@ -1,4 +1,4 @@
-"""CFG 蒸馏学生对拍：本仓蒸馏实现（dit/ + weights-distill）vs 训练仓参考实现
+"""CFG 蒸馏学生对拍：本仓蒸馏实现（dit/ + weights/cfg/k12_single_v1）vs 训练仓参考实现
 （cfg-distill/voxcpm + 蒸馏 safetensors）。
 
 对拍口径与 tools/verify.py 一致：同权重、同输入、CPU fp32、阈值 1e-6（bit 级）。
@@ -10,10 +10,10 @@
           不 import 其 unified_cfm.py——顶层 torch.func.jvp 依赖）
 
 参考实现使用 cfg-distill 的学生权重（DISTILL_DIT_SAFETENSORS，91 键 BF16→fp32，8 层 patch 4）；
-导出实现使用 weights-distill/unified.safetensors 的 dit.*（由 export_weights --dit-weights
+导出实现使用 weights/cfg/k12_single_v1/unified.safetensors 的 dit.*（由 export_weights --dit-weights
 从同一文件导出，fp32）——两侧权重同源，差异只剩实现。
 
-实验检查点（如 dit-qat 产物）用 --dit-weights 与 --weights-dir 显式指定同一来源的两份权重；
+实验检查点（如 dit-qat-distill 产物）用 --dit-weights 与 --weights-dir 显式指定同一来源的两份权重；
 默认路径强制 SHA，其他路径只做结构校验。
 
 用法: cd model-export && python -m tools.verify_distill [--dit-weights PATH] [--weights-dir DIR]
@@ -49,7 +49,7 @@ B, C, T, T_COND, H = 1, CONFIG.in_channels, CONFIG.patch_size, CONFIG.patch_size
 def build_teacher(ckpt: Path = DISTILL_DIT_SAFETENSORS) -> torch.nn.Module:
     """cfg-distill 参考 VoxCPMLocDiT（含 cfg_mlp），加载蒸馏 safetensors（fp32）。
 
-    默认检查点强制 SHA；显式指定的实验权重（如 dit-qat 产物）只做结构校验。
+    默认检查点强制 SHA；显式指定的实验权重（如 dit-qat-distill 产物）只做结构校验。
     """
     mod = load_distill_locdit_module()
     cfg = __import__("json").loads(ORIG_CONFIG_JSON.read_text())
@@ -72,7 +72,7 @@ def build_teacher(ckpt: Path = DISTILL_DIT_SAFETENSORS) -> torch.nn.Module:
 
 
 def build_student(weights_dir: Path = WEIGHTS_DISTILL_DIR) -> VoxCPMLocDiT:
-    """本仓蒸馏学生，从统一权重目录加载（fp32；默认 weights-distill）。"""
+    """本仓蒸馏学生，从统一权重目录加载（fp32；默认 weights/cfg/k12_single_v1）。"""
     return VoxCPMLocDiT.from_weights(
         Path(weights_dir), config=DitConfig(use_distill=True), device="cpu")
 

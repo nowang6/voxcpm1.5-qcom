@@ -1,4 +1,4 @@
-"""训练目标：E(e)、单步速度场损失 Lv 与多步轨迹损失 Ltraj（dit-qat/README.md §3）。"""
+"""训练目标：E(e)、单步速度场损失 Lv 与多步轨迹损失 Ltraj（dit-qat-distill/README.md §3）。"""
 
 from __future__ import annotations
 
