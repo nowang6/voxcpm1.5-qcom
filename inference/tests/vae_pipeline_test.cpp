@@ -1,13 +1,24 @@
 #include "tts/vae_pipeline.h"
 
 #include <atomic>
+#include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <future>
 #include <stdexcept>
 #include <string>
 
 static void require(bool ok, const char* message) {
     if (!ok) throw std::runtime_error(message);
+}
+
+// 超时后不能依赖栈展开，异步 future 的析构可能再次等待同一个阻塞操作。
+template <typename T>
+static void await_ready(const std::future<T>& signal, const char* stage) {
+    if (signal.wait_for(std::chrono::seconds(5)) != std::future_status::ready) {
+        std::fprintf(stderr, "FAIL vae-pipeline: timeout waiting for %s\n", stage);
+        std::_Exit(1);
+    }
 }
 
 int main() {
@@ -39,7 +50,7 @@ int main() {
             require(pipeline.stats().peak_depth <= capacity, "queue unbounded");
         }
         for (bool fail : {false, true}) {
-            std::promise<void> entered, release;
+            std::promise<void> entered, started, release;
             auto released = release.get_future().share();
             std::atomic<size_t> finishes{0};
             VaePipeline pipeline(
@@ -51,9 +62,10 @@ int main() {
                 },
                 [&] { ++finishes; });
             pipeline.submit({});
-            entered.get_future().wait();
+            await_ready(entered.get_future(), "consumer entry");
             pipeline.submit({});  // 队列满，第三次提交必须等待。
             auto blocked = std::async(std::launch::async, [&] {
+                started.set_value();
                 try {
                     pipeline.submit({});
                     return false;
@@ -61,9 +73,16 @@ int main() {
                     return std::string(error.what()) == (fail ? "injected VAE failure" : "VAE pipeline cancelled");
                 }
             });
+            await_ready(started.get_future(), "producer start");
             const bool backpressure = blocked.wait_for(std::chrono::milliseconds(20)) == std::future_status::timeout;
-            if (!fail) pipeline.cancel();
-            release.set_value();
+            if (fail) {
+                release.set_value();
+            } else {
+                pipeline.cancel();
+            }
+            // 取消须直接唤醒生产者，即使消费回调仍在等待。
+            await_ready(blocked, "producer wakeup");
+            if (!fail) release.set_value();
             const bool producer_error = blocked.get();
             bool caught = false;
             try {
@@ -89,7 +108,7 @@ int main() {
             require(caught && !finished, "empty queue cancellation");
         }
         for (int outcome : {0, 1, 2}) {
-            std::promise<void> entered, release;
+            std::promise<void> entered, started, release;
             auto released = release.get_future().share();
             VaePipeline pipeline(
                 1,
@@ -100,8 +119,9 @@ int main() {
                 },
                 [] {});
             pipeline.submit({});
-            entered.get_future().wait();
+            await_ready(entered.get_future(), "consumer entry");
             auto waiter = std::async(std::launch::async, [&] {
+                started.set_value();
                 try {
                     pipeline.wait_idle();
                     return outcome == 0;
@@ -109,15 +129,22 @@ int main() {
                     return std::string(e.what()) == (outcome == 1 ? "VAE pipeline cancelled" : "first block failure");
                 }
             });
+            await_ready(started.get_future(), "idle waiter start");
             const bool blocked = waiter.wait_for(std::chrono::milliseconds(20)) == std::future_status::timeout;
-            if (outcome == 1) pipeline.cancel();
-            release.set_value();
+            if (outcome == 1)
+                pipeline.cancel();
+            else
+                release.set_value();
+            await_ready(waiter, "idle waiter wakeup");
+            if (outcome == 1) release.set_value();
             require(waiter.get() && blocked, "completion barrier/error/cancellation");
+            bool caught = false;
             try {
                 pipeline.finish();
             } catch (const std::runtime_error&) {
-                require(outcome != 0, "normal barrier finish failed");
+                caught = true;
             }
+            require(caught == (outcome != 0), "unexpected barrier finish status");
         }
         {
             VaePipeline pipeline(1, [](VaeTask) {}, [] { throw std::runtime_error("finish failure"); });

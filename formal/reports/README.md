@@ -1,6 +1,6 @@
 # 模型检查报告
 
-2026-12-21 已执行 TLC。结论只适用于记录的有限参数与抽象，不能替代 L0～L4 数值验收、听感或端侧 RTF。
+2026-12-22 复跑 TLC。结论只适用于记录的有限参数与抽象，不能替代 L0～L4 数值验收、听感或端侧 RTF。
 
 | 报告 | 内容 |
 |---|---|
@@ -8,15 +8,15 @@
 | [P1-ArenaLifecycle.md](P1-ArenaLifecycle.md) | A01～A12 |
 | [P1-KVCache.md](P1-KVCache.md) | K01～K14 |
 | [P1-ARLoop.md](P1-ARLoop.md) | R01～R17 |
-| [P1-InferenceProtocol.md](P1-InferenceProtocol.md) | I01～I10、IL01～IL03；基线违反 I01/I02 |
+| [P1-InferenceProtocol.md](P1-InferenceProtocol.md) | I01～I10、IL01～IL03；基线通过，M16 复现 I01/I02 |
 | [Mutations.md](Mutations.md) | M01～M16 与补充轨迹 |
 
 复现：`bash formal/scripts/fetch_tools.sh`，再 `bash formal/scripts/run_all.sh --jobs 4`。jar 位于 `~/.local/share/tlaplus/tla2tools-1.8.0.jar`。
 
 ## 汇总结论
 
-- 全量 64 个配置完整结束，无超时。基线中 V/VL、A、K、R 全部通过。
-- InferenceProtocol 在 `HandoffExplicit=FALSE`（当前实现：仅凭 tail 借池）下违反 I01、I02；对照模型与关闭借池配置通过。这是模型层确认，不代表设备已发生故障。
+- 全量 64 个配置符合预期，M14_deadlock 按预期死锁，无超时。基线中 V/VL、A、K、R 全部通过。
+- InferenceProtocol 基线将尾块推迟到 AR 循环出口提交，I01、I02 均通过。M16 保留修复前的提前入队路径。
 - 16 个错误变体均命中目标性质。M01 主配置先给出 VL01，VL04 见补充配置。M13 的 R15、M15 的 R17 因 TLC 一次只强调首个不变式，用补充配置记录。
 
 每个配置的字段仍按下列模板解释。

@@ -108,7 +108,7 @@ void expect_blocks(const std::vector<Block>& got, const std::vector<Block>& want
 }
 
 void commit_before_stop_natural() {
-    // 自然停止：帧 10 预测停止（i > min_len），帧 10 的 patch 先提交再停止 → flush 2 帧
+    // 自然停止：帧 10 预测停止（i > min_len），帧 10 的 patch 先计入 pending 再停止 → flush 2 帧
     const auto blocks = voxcpm::ar_control::simulate(/*effective_max=*/40, /*decode_every=*/3, /*min_len=*/2,
                                                      /*first_stop_flag=*/10);
     expect_blocks(blocks, {{3, false, 2}, {3, false, 5}, {3, false, 8}, {2, true, 10}}, "自然停止");
@@ -118,7 +118,7 @@ void commit_before_stop_limit() {
     // 达到上限 7：帧 6 落在不足一块的排空路径
     const auto blocks = voxcpm::ar_control::simulate(7, 3, 2, -1);
     expect_blocks(blocks, {{3, false, 2}, {3, false, 5}, {1, true, 6}}, "达到上限");
-    // 恰好整批达到上限：末块由上限帧触发，标 tail，无 flush
+    // 恰好整批达到上限：末块留到出口 flush
     expect_blocks(voxcpm::ar_control::simulate(6, 3, 2, -1), {{3, false, 2}, {3, true, 5}}, "整批达到上限");
     // 上限为 0：不生成、不提交
     vt::expect(voxcpm::ar_control::simulate(0, 3, 2, -1).empty(), "effective_max=0 无块");
@@ -127,7 +127,7 @@ void commit_before_stop_limit() {
 void commit_before_stop_both() {
     // 两者同时：帧 6 预测停止且 i + 1 == effective_max；帧 6 不足一块 → 先停止再 flush
     expect_blocks(voxcpm::ar_control::simulate(7, 3, 2, 6), {{3, false, 2}, {3, false, 5}, {1, true, 6}}, "同时发生");
-    // 停止帧恰为整批末帧：块在停止前提交并标 tail，无 flush
+    // 停止帧恰为整批末帧：末块留到出口 flush
     expect_blocks(voxcpm::ar_control::simulate(6, 3, 2, 5), {{3, false, 2}, {3, true, 5}}, "停止帧落在整批");
     // 预测停止落在 min_len：该帧继续，下一帧停止
     expect_blocks(voxcpm::ar_control::simulate(40, 3, 2, 2), {{3, false, 2}, {1, true, 3}}, "min_len 边界");
@@ -142,8 +142,10 @@ void plan_block_matches_simulation() {
     vt::expect(!none.submit && !none.tail, "pending 未满不提交");
     const BlockPlan full = voxcpm::ar_control::plan_block(2, 3, 3, 6, 2, 1);
     vt::expect(full.submit && !full.tail, "i == min_len 时预测停止不标 tail");
-    const BlockPlan stop = voxcpm::ar_control::plan_block(3, 3, 3, 6, 2, 1);
-    vt::expect(stop.submit && stop.tail, "i > min_len 预测停止标 tail");
+    const BlockPlan stop = voxcpm::ar_control::plan_block(5, 3, 3, 9, 2, 1);
+    vt::expect(!stop.submit && stop.tail, "预测停止的整块延迟到循环出口");
+    const BlockPlan limit = voxcpm::ar_control::plan_block(2, 3, 3, 3, 3, 0);
+    vt::expect(!limit.submit && limit.tail, "仅达到上限时，最后一次 LM 计算前不得提交满尾块");
 }
 
 }  // namespace

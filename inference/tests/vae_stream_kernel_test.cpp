@@ -118,6 +118,12 @@ int main(int argc, char** argv) {
             if (batch == 1) one = ref;
             same(ref.pcm, fast.pcm, -1);
             same(one.pcm, fast.pcm, -2);
+            if (ref.pcm.size() != 7 * 7056 || ref.states.size() != static_cast<size_t>(1 + (7 + batch - 1) / batch) ||
+                fast.states.size() != ref.states.size()) {
+                std::fprintf(stderr, "batch=%d pcm=%zu states=%zu fast_states=%zu\n", batch, ref.pcm.size(),
+                             ref.states.size(), fast.states.size());
+                return 1;
+            }
             for (size_t i = 0; i < ref.states.size(); ++i)
                 for (int j = 0; j < 21; ++j) {
                     same(ref.states[i].sites[j], fast.states[i].sites[j], j);

@@ -4,17 +4,20 @@
 
 ## 日常回归
 
+运行 [run_tests.sh](run_tests.sh) 会配置并增量构建主机 Release 版本，然后按标签运行 CTest。
+
 ```bash
-cmake -S . -B build-host -DCMAKE_BUILD_TYPE=Release -DVOXCPM_BUILD_TESTS=ON
-cmake --build build-host -j"$(nproc)"
-ctest --test-dir build-host -L '^(unit|graph)$' --no-tests=error --output-on-failure
+./run_tests.sh                 # unit + graph，26 项
+./run_tests.sh --integration   # 只跑真实资产测试，3 项
+./run_tests.sh --all           # 全部 29 项
 ```
 
-当前共 25 项。用 `ctest --test-dir build-host -N` 查看本次构建注册的用例。
+默认模式关闭集成测试注册。用 `ctest --test-dir build-host -N` 查看本次构建注册的用例。
 
 | 标签 | 测试 | 检查内容 |
 |---|---|---|
-| unit | `tts-cli`、`qc-env`、`seq-qc`、`dit-qc` | 参数、模型精度与影子选择，含 21 个 Q8_0 槽位 |
+| unit | `tts-cli`、`seq-qc`、`dit-qc` | 参数、模型精度与影子选择，含 21 个 Q8_0 槽位 |
+| unit | `qc-env`、`qc-guard` | 在临时目录验证文件名回退、配置覆盖和模拟 ADB 的 L4 日志，不读取本机模型 |
 | unit | `dit-row-split`、`ar-control` | 分配边界和均分回退，生成上限与停止条件 |
 | unit | `prompt-feat`、`vae-stream-layout`、`vae-pipeline`、`timestretch` | 参考特征布局、历史帧、尾包、队列与变速 |
 | unit | `tokenizer`、`model-config`、`weight-store`、`io-utils` | 分词、采样率和步长、权重加载、输入输出与异常处理 |
@@ -24,19 +27,11 @@ ctest --test-dir build-host -L '^(unit|graph)$' --no-tests=error --output-on-fai
 
 ## 真实模型与音频
 
-准备[候选模型、分词器、参考音色和转写](README.md#准备输入)。启用集成测试后，CTest 注册 [pcm-sink](tests/pcm_sink_integration_test.sh)。脚本默认使用 FP16，下面显式选择部署示例的候选，检查串行与并行解码、回调取消和异常、PCM 与 WAV 一致性及尾包采样数。
+准备[候选模型、分词器、参考音色和转写](README.md#准备输入)。音频测试默认使用 `dit_fsq_lm10`，三个影子开关全关。可用 `PCM_TEST_MODEL` 指定其他同版本 GGUF 的绝对路径。
 
-```bash
-cmake -S . -B build-host -DCMAKE_BUILD_TYPE=Release \
-  -DVOXCPM_BUILD_TESTS=ON -DVOXCPM_BUILD_INTEGRATION_TESTS=ON
-cmake --build build-host --target pcm-sink-test vae-stream-kernel-test -j"$(nproc)"
-model="$PWD/../models/voxcpm1.5-0.5b-distill-unified-dit_fsq_lm10-f16-q4_0.gguf"
-PCM_TEST_MODEL="$model" ctest --test-dir build-host -L '^integration$' --no-tests=error --output-on-failure
-VOXCPM_PREFILL_QC=off VOXCPM_LM_QC=off VOXCPM_DIT_QC=off \
-  ./build-host/examples/vae-stream-kernel-test "$model"
-```
-
-最后一条命令使用固定 latent，逐位比较每批 1、2、3、5 个 patch 的拼接音频，并在对应边界核对 21 处流式状态。完整输出为 7 × 7056 = 49,392 个采样点。
+- [pcm-sink](tests/pcm_sink_integration_test.sh) 固定生成 1、2、3、4、7 个 patch，逐次核对实际帧数和每个 patch 的 7056 个采样点。检查回调取消、异常和 PCM 与 WAV 一致性，并逐字节比较 7 个 patch 的串行与并行 WAV。
+- [vae-stream-equivalence](tests/vae_stream_integration_test.sh) 使用固定 latent，逐位比较每批 1、2、3、5 个 patch 的拼接音频，并在对应边界核对 21 处流式状态。完整输出为 7 × 7056 = 49,392 个采样点。
+- [qc-model](tests/qc_model_test.sh) 使用 `model-export/.venv` 读取 GGUF 元数据，检查别名识别与 QAT 重排限制。需要 `models/` 下的 `voxcpm1.5-0.5b-distill-unified-q4_0.gguf` 和 `voxcpm1.5-0.5b-distill-qat-P-smoke-fsq_lm10-f16-q4_0.gguf`。缺少依赖时该项失败。
 
 ## 数值与设备验收
 

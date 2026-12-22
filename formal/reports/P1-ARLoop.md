@@ -11,7 +11,7 @@
 ## 边界
 
 - stop 条件：`i > minLen` 且上一轮 BaseLM 标志为 1；break 在 LM 步之前。
-- 满 N 提交；上限帧或已预告 stop 的完整块标 tail。出口对非空 pending 补零刷新。
+- 满 N 确定逻辑分块，实际入队时机见 [InferenceProtocol](P1-InferenceProtocol.md)。上限帧或已预告 stop 的完整块标 tail。出口对非空 pending 补零刷新。
 - 每个 patch 7056 个采样点。预热与补零不计入有效输出。
 - N=1、2 只在独立模型 `M1-7_N1-3` 中探索。
 - 本模型只有安全性质。

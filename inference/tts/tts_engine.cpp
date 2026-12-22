@@ -1244,11 +1244,11 @@ void TtsEngine::run_ar_loop() {
         patches_.push_back(latent_host);  // ggml [C,P] ≡ torch latent.transpose(1,2)
         if (vae_incremental_) {
             ++vae_pending_;
-            // 达到生成上限或已预测停止时，将最后一块标为 tail。
+            // 尾块统一在循环出口提交，确保借池前所有 AR 计算已结束。
             const voxcpm::ar_control::BlockPlan plan = voxcpm::ar_control::plan_block(
                 i, vae_pending_, options_.vae_decode_every, effective_max_, options_.min_len, last_stop_flag);
             if (plan.submit) {
-                submit_vae_block(vae_pending_, /*tail=*/plan.tail);
+                submit_vae_block(vae_pending_, /*tail=*/false);
                 vae_pending_ = 0;
             }
         } else {

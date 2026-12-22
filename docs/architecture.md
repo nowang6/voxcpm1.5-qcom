@@ -4,7 +4,7 @@ VoxCPM1.5 在 Linux x86_64 主机上导出、量化和验证，在高通 ARM64 �
 VoxCPM1.5 官方 DiT 通过有条件、无条件两路计算 CFG。[蒸馏](../cfg-distill/README.md)学生 `k12_single_v1` 只算一路。默认蒸馏量化产物 `q4_0` 的 L0 通过，L1 与主机 L2 未通过，详见[量化验收快照](../quantization/README.md#验收快照)。
 唯一合成入口 `tts-bin` 接收目标文本、参考音色特征和转写，输出 44.1 kHz PCM16 WAV。
 
-主机[日常测试](../inference/unit-test-plan.md)共 25 项。`dit_fsq_lm10` 关闭三个影子开关后通过主机与 QCS8550 L4，评测特征和脚本已迁移，质量评分待实测。端侧性能见[九列内核](#75-qcs8550-九列内核)与 [P0 实验](p0-results.md)。
+主机[日常测试](../inference/unit-test-plan.md)共 26 项。`dit_fsq_lm10` 关闭三个影子开关后通过主机与 QCS8550 L4，评测特征和脚本已迁移，质量评分待实测。端侧性能见[九列内核](#75-qcs8550-九列内核)与 [P0 实验](p0-results.md)。
 
 - 修改模型或量化策略时，先核对[产物契约](../model-export/README.md#产物契约)和[验收范围](#5-验证与误差归因)。
 - 修改推理代码时，先看[生成流程](#3-一次合成如何执行)和[运行时约束](#6-推理运行时)。

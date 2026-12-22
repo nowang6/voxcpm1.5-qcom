@@ -55,7 +55,7 @@ cmake -B build-host -DCMAKE_BUILD_TYPE=Release
 cmake --build build-host -j"$(nproc)"
 ```
 
-日常运行、真实模型集成和 VAE 逐位对照见[测试说明](unit-test-plan.md)。x86 主机跳过 I8MM 影子派生，端侧需独立验证。
+在 `inference/` 下执行 `./run_tests.sh` 运行日常回归。真实模型集成和 VAE 逐位对照见[测试说明](unit-test-plan.md)。x86 主机跳过 I8MM 影子派生，端侧需独立验证。
 
 ### Ubuntu / QCS8550 交叉编译
 

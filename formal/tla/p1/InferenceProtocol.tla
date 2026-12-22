@@ -8,13 +8,12 @@
 (* P0 已检查流水线内部锁与条件变量，本模型把队列抽象为容量、closed/cancel/error  *)
 (* 与 join。AR 每张图的 compute 是一段 arPoolUsers 区间；VAE 仅在尾块且          *)
 (* BorrowEnabled 时把 AR 线程池记入同一集合。集合允许重叠，由 I01 判定。         *)
-(* HandoffExplicit=FALSE 表示当前实现：仅凭 tail 借池。TRUE 为对照：借池前等待   *)
-(* AR 交出后续使用权。不能用 tail 代替交接事件。                                *)
+(* DeferTail 为真时，完整尾块也在 AR 退出后由 Flush 入队。对照可在消费者等待交接。 *)
 (***************************************************************************)
 EXTENDS Naturals, Sequences, FiniteSets, Common
 
 CONSTANT MaxLenMax, MinLenMax, BlockN, Capacity,
-          BorrowEnabled, HandoffExplicit, Faults
+          BorrowEnabled, HandoffExplicit, DeferTail, Faults
 
 ASSUME MaxLenMax >= 1
 ASSUME MinLenMax >= 0
@@ -22,6 +21,7 @@ ASSUME BlockN \in {1, 2, 3}
 ASSUME Capacity >= 1
 ASSUME BorrowEnabled \in BOOLEAN
 ASSUME HandoffExplicit \in BOOLEAN
+ASSUME DeferTail \in BOOLEAN
 ASSUME Faults \subseteq {"decode"}
 
 Outcomes == {"running", "ok", "fail"}
@@ -153,7 +153,7 @@ ARSnapshot ==
 
 ARSubmit ==
   /\ pcAR = "Submit"
-  /\ IF pending = BlockN
+  /\ IF pending = BlockN /\ ~(DeferTail /\ LastFrame)
      THEN IF Failed
           THEN /\ pcAR' = "CatchCancel"
                /\ UNCHANGED <<pending, queue, submitted, nextBlockId, snapshotFacts>>
@@ -270,7 +270,7 @@ ARFlush ==
                /\ pending' = 0
                /\ snapshotFacts' = snapshotFacts \union
                     {[id |-> nextBlockId, snapshotted |-> TRUE, live |-> liveVersion]}
-               /\ hit' = "Flush"
+               /\ hit' = IF pending = BlockN /\ Len(genIds) = maxLen THEN "MaxTail" ELSE "Flush"
      ELSE /\ pcAR' = "FinishClose"
           /\ UNCHANGED <<pending, queue, submitted, nextBlockId, snapshotFacts>>
           /\ NoHit

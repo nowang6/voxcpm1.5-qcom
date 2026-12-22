@@ -26,6 +26,6 @@
 - M01 让工作线程在空队列上睡眠，控制者取消后直接等待回收，不再调用 finish 或发送其他通知。若工作线程持续睡眠则违反 VL04。满队列时在途任务完成后的清忙通知也可能唤醒生产者，不能据此断言 VL01 必然失败。
 - M02 提交任务 0，工作线程取出并置忙。此时队列为空但回调尚未返回。调用 wait_idle 若正常返回则违反 V07。
 - M06 记录 BaseLM 输入版本 1，ResidualLM 占用后版本为 2。BaseLM 继续计算时发现版本不匹配。
-- M16 先按[当前实现映射](implementation-mapping.md)检查原始路径。2026-12-21 的基线已经允许该交错，反例见 [InferenceProtocol 报告](../reports/P1-InferenceProtocol.md)，并与明确交接的对照模型比较。
+- M16 先按[修复前的实现映射](implementation-mapping.md)检查原始路径。修复前的基线允许该交错，反例见 [InferenceProtocol 报告](../reports/P1-InferenceProtocol.md)，并与明确交接的对照模型比较。
 
 安全性质保存首次违规前的动作和状态。活性性质保存进入循环的前缀、循环段、公平性与等待者状态。随后将轨迹映射到函数和同步点，作为确定性回归用例的设计依据。

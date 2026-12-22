@@ -54,8 +54,8 @@ inline std::string check_step_position(int pos, int n_kv_max, int kv_max_length)
     return {};
 }
 
-// 流式 VAE 节奏：当前帧推入后 pending 达到 decode_every 即提交整块。末帧（达到上限或
-// 本帧将停止）触发的块标 tail，供引擎在 AR 循环退出后借用空闲线程池解码。
+// 循环内只提交非尾整块。尾块即使已满也留给循环出口的 vae_flush，
+// 避免达到上限但未命中 stop 时，VAE 与最后一次 FeatEncoder、LM 计算共用 AR 池。
 struct BlockPlan {
     bool submit = false;
     bool tail = false;
@@ -64,14 +64,14 @@ struct BlockPlan {
 inline BlockPlan plan_block(int i, int pending, int decode_every, int effective_max, int min_len, int last_stop_flag) {
     BlockPlan p;
     if (pending != decode_every) return p;
-    p.submit = true;
     p.tail = (i + 1 == effective_max) || should_stop(i, min_len, last_stop_flag);
+    p.submit = !p.tail;
     return p;
 }
 
 // 整段模拟（测试与排错用，按 run_ar_loop 的顺序逐步决策）：first_stop_flag 为
 // last_stop_flag 首次为 1 的帧号（−1 表示从不预测停止）。返回按提交顺序的块，
-// 循环出口不足一块的 pending 走 flush（tail=true）。
+// 循环出口所有剩余 pending 走 flush（tail=true）。
 struct Block {
     int frames = 0;
     bool tail = false;
@@ -88,7 +88,7 @@ inline std::vector<Block> simulate(int effective_max, int decode_every, int min_
         ++pending;
         const BlockPlan plan = plan_block(i, pending, decode_every, effective_max, min_len, flag);
         if (plan.submit) {
-            blocks.push_back({pending, plan.tail, i});
+            blocks.push_back({pending, false, i});
             pending = 0;
         }
         if (should_stop(i, min_len, flag)) break;

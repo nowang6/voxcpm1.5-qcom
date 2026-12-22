@@ -11,24 +11,12 @@
 | ARLoop · R01～R17 | [引擎](../../inference/tts/tts_engine.cpp) | run_ar_loop、submit_vae_block、vae_flush、consume_vae_task |
 | InferenceProtocol · I01～I10、IL01～IL03 | [引擎](../../inference/tts/tts_engine.cpp)、[工作线程](../../inference/tts/vae_pipeline.cpp) | 借池、解绑、finish_audio、异常路径先销毁流水线再释放变速器 |
 
-## 待验证风险：完整尾块借用 AR 线程池
+## 完整尾块借用 AR 线程池
 
-当前完整块在 stop 分支之前提交。达到上限或已预告 stop 都会设置 tail。并行 VAE 开启、ar_threads 为正且存在 AR 线程池时，工作线程可为尾块绑定该池。仅达到上限时，生产者仍会执行本轮 FeatEncoder、BaseLM 和 ResidualLM。
+[ggml_graph_compute](../../inference/third_party/ggml/src/ggml-cpu/ggml-cpu.c) 复用线程池时直接改写同一份 cgraph、cplan 和 current_chunk，调用线程也会使用 workers[0]。两个后端不能同时在该池上执行图。
 
-最小候选场景取 N=M=3，上一轮 stop 为 0。下图是待检查的调度。2026-12-21 的 TLC 在基线模型上给出 I01/I02 反例，见 [InferenceProtocol 报告](../reports/P1-InferenceProtocol.md)；尚无设备复现。
+修复前，N=M=3 且未命中 stop 时，生产者在执行最后一次 FeatEncoder、BaseLM 和 ResidualLM 之前就提交满尾块。并行 VAE 借池时可能与这些计算重叠。M16 保留了这条路径。
 
-```mermaid
-sequenceDiagram
-    participant AR as AR 线程
-    participant V as VAE 工作线程
-    participant P as AR 线程池
-    AR->>V: 提交第 0～2 个 patch，tail=true
-    V->>P: 绑定并开始尾块解码
-    AR->>P: 仅达上限，仍进入 FeatEncoder
-    Note over AR,P: 检查计算区间是否重叠
-    V->>P: 解绑并恢复线程设置
-```
+[plan_block](../../inference/tts/ar_control.h) 现在只允许非尾整块在循环内提交。达到上限或预告停止时，尾块留在 pending，直到 [run_ar_loop](../../inference/tts/tts_engine.cpp) 退出循环后由 vae_flush 提交。命中 stop 时跳过 LM，单纯达到上限时保留最后一次 LM 更新。两条路径都先完成 AR 计算，再通过队列交付尾块。解码抛错时仍先解绑并恢复线程数。
 
-分别记录绑定区间、实际计算区间和最后一次 AR 使用事件。I01 检查独占前提下的实际重叠，I02 检查借用时是否已完成交接。还需核实后端对同一线程池并发调用的契约。即使交接规则被违反，也不能单凭模型推断设备已发生故障。
-
-对照场景包括同一轮命中 stop、上限为 4 时退出循环后才刷新不完整块，以及未配置借池。解码抛错时单独检查解绑、恢复线程数、传播原始异常与回收资源的顺序。
+在 InferenceProtocol 中，DeferTail 表示生产者延迟入队，HandoffExplicit 表示消费者额外等待。当前基线仅开启前者。I01 检查线程池互斥，I02 检查借池时 AR 已完成计算。详见[检查报告](../reports/P1-InferenceProtocol.md)。

@@ -1,61 +1,33 @@
 # P1 · InferenceProtocol 检查报告
 
-## 版本
+2026-12-22 在主机使用 TLC 1.8.0 复验。运行 `bash formal/scripts/run_all.sh --jobs 4`，本次输出目录为 `formal/out/tail-fix-095152/`。
 
-同 [P0 报告](P0-VaePipeline.md)。规格：`tla/p1/InferenceProtocol.tla`。运行目录 `formal/out/full-20261221/`。
+## 尾块交接
 
-## 复现
-
-| 配置 | 关键常量 | 期望 |
-|---|---|---|
-| IP_baseline_M1-4 | BorrowEnabled=TRUE，HandoffExplicit=FALSE，容量 1，上限 1～4 | 违反 I01 I02 |
-| IP_control_M1-4 | HandoffExplicit=TRUE | 通过 |
-| IP_noborrow_M1-4 | BorrowEnabled=FALSE | 通过 |
-| IP_decodefail_M1-4 | 对照交接，Faults={decode} | 通过 |
-| TailHandoff_M3_cap{1,2} | 对照，上限 3 | 通过 |
-| TailHandoff_M6_cap{1,2} | 对照，上限 6 | 通过 |
-
-## 边界
-
-- P0 已检查流水线锁与条件变量，本模型抽象队列、关闭、取消、异常与 join。
-- AR 每张图的 compute 占用 `arPoolUsers`；VAE 仅在尾块且允许借池时加入同一集合。集合允许重叠，由 I01 判定。
-- `HandoffExplicit=FALSE` 表示当前实现：仅凭 tail 借池。TRUE 时 VAE 等到 `arHandoff`。
-- 未建模真实 ggml 线程池并发契约，也未上板复现。
+[当前实现](../docs/implementation-mapping.md)在循环内只提交非尾整块。完整尾块和不足一块的尾块都由循环出口的 vae_flush 提交。基线采用 `DeferTail=TRUE`、`HandoffExplicit=FALSE`，消费者拿到尾块即可借池。I01～I10 和 IL01～IL03 均通过。Reach_MaxTail 和 Reach_Borrow 均命中，M=6 时还覆盖了 stop 后借池。
 
 ## 搜索
 
-| 配置 | 生成 | 不同 | 深度 | 耗时 s | 违反 |
-|---|---:|---:|---:|---:|---|
-| IP_baseline_M1-4 | 5637 | 3687 | 71 | 5 | I01 I02 |
-| IP_control_M1-4 | 3801 | 2563 | 71 | 2 | 无 |
-| IP_noborrow_M1-4 | 3773 | 2497 | 70 | 2 | 无 |
-| IP_decodefail_M1-4 | 6492 | 4201 | 72 | 2 | 无 |
-| TailHandoff_M3_cap1 | 1634 | 1224 | 54 | 1 | 无 |
-| TailHandoff_M3_cap2 | 1634 | 1224 | 54 | 2 | 无 |
-| TailHandoff_M6_cap1 | 11335 | 7049 | 97 | 3 | 无 |
-| TailHandoff_M6_cap2 | 11682 | 7196 | 97 | 3 | 无 |
+| 配置 | 场景 | 生成 | 不同 | 深度 | 耗时 s |
+|---|---|---:|---:|---:|---:|
+| IP_baseline_M1-4 | 出口提交 | 3361 | 2343 | 71 | 3 |
+| IP_control_M1-4 | 提前入队，消费者等待交接 | 3801 | 2563 | 71 | 3 |
+| IP_noborrow_M1-4 | 禁用借池 | 3193 | 2217 | 70 | 3 |
+| IP_decodefail_M1-4 | 出口提交，注入解码失败 | 5896 | 3909 | 72 | 4 |
+| TailHandoff_M3_cap1 | 上限 3，队列容量 1 | 1240 | 1028 | 54 | 1 |
+| TailHandoff_M3_cap2 | 上限 3，队列容量 2 | 1240 | 1028 | 54 | 2 |
+| TailHandoff_M6_cap1 | 上限 6，队列容量 1 | 10483 | 6617 | 97 | 3 |
+| TailHandoff_M6_cap2 | 上限 6，队列容量 2 | 10798 | 6752 | 97 | 3 |
 
-全部完整结束，无死锁、无超时。所列 Reach 均命中。
+以上配置均完整结束，所列可达目标全部命中。解码失败时覆盖了解绑、异常传播和资源回收。
 
-## 结果
+## 修复前反例与回归检查
 
-- 基线：I03～I10 与 IL01～IL03 成立；**I01、I02 不成立**。
-- 对照与 noborrow：I01～I10、IL01～IL03 全部成立。
-- decodefail：解码失败可达，失败后解绑再传播，回收顺序满足 I03/I08/I09。
+修复前的基线生成 5637 个状态，其中 3687 个不同，违反 I01、I02。M16 保留 `DeferTail=FALSE`、`HandoffExplicit=FALSE`，仍能复现两项违反。
 
-## 反例
+- [I02 轨迹](traces/M16-I02.txt)中，最大生成长度和最小停止长度均为 3。第 3 个 patch 填满尾块时，AR 尚未完成计算，VAE 已借池。
+- [I01 轨迹](traces/IP_baseline-I01.txt)中，VAE 仍绑定线程池，AR 开始执行 FeatEncoder，两个使用者同时出现在 arPoolUsers 中。
 
-轨迹见 [traces/M16-I02.txt](traces/M16-I02.txt)、[traces/IP_baseline-I01.txt](traces/IP_baseline-I01.txt)。
+## 验证范围
 
-M16 / 基线首次 I02：`maxLen=3`、`minLen=3`、`i=2`。AR 提交 `ids=<<1,2,3>>` 且 `tail=TRUE` 的满块后进入 `StopCheck`。因 `i > minLen` 不成立，即使 `lastStopFlag=1` 也不停止。VAE 仅凭 tail 借池，此时 `arNoMoreCompute=FALSE`、`arHandoff=FALSE`，违反 I02。
-
-随后基线 I01：VAE 仍绑定 AR 池（`vaeBound=TRUE`，`arPoolUsers={"AR","VAE"}`），AR 已进入 FeatEnc compute（`pcAR="FeatEnd"`，`arComputing="FeatEnc"`）。这就是“完整尾块与上限同时出现、stop 未命中、AR 继续 LM 步”的交错。
-
-## 实现对照
-
-- 提交：`run_ar_loop` 在 L1287～1292 按 `plan_block` 提交，tail 在上限帧或已预告 stop 时为真，且发生在 L1317 的 stop 判定之前。
-- 借池：`consume_vae_task` L368～387，条件为 `task.tail && parallel_vae && ar_threads>0 && ar_threadpool_`。注释写“AR 循环已退出”，但上限满块提交后循环尚未退出。
-- 仅上限且 `M=N=3` 时，提交尾块后 AR 仍执行 FeatEncoder、BaseLM、ResidualLM。
-- 对照模型要求借池前 `arHandoff`，在同一参数下 I01/I02 成立。
-- 是否修改实现（例如提交上限尾块前记录交接，或借池前等待 AR 结束）不在本次范围。模型反例不能单独证明设备已发生数据竞争。
-- 异常路径：引擎先 `vae_pipeline_.reset()` 再释放变速器，对应 I08。解码失败时实现先解绑再抛出，对应 I03。
+组合模型抽象了流水线内部锁和 ggml 工作线程，只验证有限参数下的调度。另在 x86 主机用临时 tts-bin 启用 Android 三线程配置，确认并行路径实际借池。固定 seed 42、关闭变速、限制生成 3、6、4 个 patch，三组克隆合成的 WAV 分别与串行结果逐字节一致。尚未在设备上复验。

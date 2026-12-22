@@ -6,6 +6,8 @@
 
 [DiT QAT](dit-qat/README.md) 的 P-smoke 只用于链路和性能验证。激活伪量化训练已实现（`--act_mode ggml`）；P/M/A 两路径 PTQ 与六组 2,000 步对照显示激活 STE 在 P、A 上均无增益，仅权重训练的收益迁移到含激活路径，A 训练后仍不及 P。P 完整训练配方定为仅权重 + lr 1e-7 + 固定块尺度 + 按含激活路径选模（`--select_path alt`），A 不投入长训；量化器 M/A/B 支持与端侧验收待做。见 [W8A8 方案](dit-qat/docs/qat-w8a8-plan.md) §6 与[退化分析](dit-qat/docs/training-P-lr1e-6-degradation.md)。
 
+**QCS8550 性能基线（2026-12-22）** 保留 [P-smoke 九列双内核 + P0 联合优化 AB](docs/p0-results.md#性能基线)，短句和长句五轮 RTF 中位数分别为 1.138300 和 1.095914。后续内核优化与 AB 同条件比较，保留 R0 做数值对照。P0 开关继续默认关闭，常规部署仍用 `dit_fsq_lm10`。已测 WAV 与 R0 逐字节一致，量化模型的语音质量待验收。
+
 ## 工作流与约束
 
 本机 Linux x86_64 负责开发、导出、量化、QA 和编译，主机构建仅供开发验证。导出、量化、推理三个子工程独立构建、互不链接，只通过 GGUF 和 `assets/mock/` 对接。

@@ -80,7 +80,7 @@ flowchart LR
 
 ```text
 Prefill → 首轮 mu、参考 cond、VAE 预热
-  → 生成 patch i → 加入 pending → 满 N 则提交 → 判断 stop
+  → 生成 patch i → 加入 pending → 满 N 则确定分块 → 判断 stop
       ├─ 命中 → 跳过本轮 LM → Flush
       └─ 未命中 → FeatEncoder → BaseLM → ResidualLM → 更新 cond
                     ├─ 尚有余量 → 下一轮
@@ -88,14 +88,14 @@ Prefill → 首轮 mu、参考 cond、VAE 预热
   → 等待排空 → 音频收尾 → 完成
 ```
 
-初始 lastStopFlag 为 0。第 i 轮条件为 `i > minLen 且 lastStopFlag = 1`。该标志来自上一轮 BaseLM。完整块提交前按同一条件或达到上限标记尾块。退出时仅对非空 pending 补零提交，补零和预热不计入输出。
+初始 lastStopFlag 为 0。第 i 轮条件为 `i > minLen 且 lastStopFlag = 1`。该标志来自上一轮 BaseLM。ARLoop 只记录逻辑分块，满块按同一条件或达到上限标记尾块。InferenceProtocol 单独验证实际入队时机，完整和不足一块的尾块都在循环退出后提交，补零和预热不计入输出。
 
 | 正常退出原因 | 生成数 G | 完整双 LM 更新数 |
 |---|---|---|
 | 触发 stop，包括与上限同时发生 | stopIndex + 1 | G − 1 |
 | 仅达到上限 | effectiveMax | G |
 
-提交成功和移除 pending 的逻辑归属在同一事件更新。正常路径始终满足生成序列等于展开后的提交序列拼接 pending。正常结束时有效解码序列与生成序列完全一致。每个 patch 有 4 个 latent 帧，每帧 1764 个采样点，变速前有效采样点数为 `7056 × G`。
+确定分块和移除 pending 的逻辑归属在同一事件更新。正常路径始终满足生成序列等于展开后的提交序列拼接 pending。正常结束时有效解码序列与生成序列完全一致。每个 patch 有 4 个 latent 帧，每帧 1764 个采样点，变速前有效采样点数为 `7056 × G`。
 
 | G | N=3 的块长序列 | 变速前采样点 |
 |---:|---|---:|

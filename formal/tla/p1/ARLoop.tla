@@ -6,7 +6,7 @@
 (* 性质 R01～R17。                                                              *)
 (*                                                                          *)
 (* 程序序：每轮 DiT 生成一个 patch（4 个 latent 帧，7056 个采样点）→ pending+1 → *)
-(* 满 N 则提交块（tail = 末帧或已预告 stop）→ stop 判定（i > minLen 且上一轮    *)
+(* 满 N 则划分块（tail = 末帧或已预告 stop）→ stop 判定（i > minLen 且上一轮    *)
 (* BaseLM 的 stop 标志为 1，break 在 LM 步之前）→ FeatEncoder/BaseLM/ResidualLM  *)
 (* → 下一轮。循环出口对非空 pending 补零提交（tail）。VAE 按 FIFO 解码块。       *)
 (* stop 预测每轮独立选 0/1。maxLen、minLen、N 在 Init 中非确定选取。             *)
@@ -72,7 +72,7 @@ GenPatch ==
   /\ UNCHANGED <<Params, i, blocks, consumed, decodedIds, samples, paddingSamples, warmupSamples, lmUpdates,
                  lastStopFlag, stopOrigin, exitReason, stopIndex, warmupDone>>
 
-\* 满 N 提交一个块；提交成功与移除 pending 在同一事件更新。
+\* 满 N 确定逻辑分块，blocks 记录输出顺序。尾块的实际入队时机由 InferenceProtocol 检查。
 SubmitBlock ==
   /\ phase = "Appended" /\ pending = n
   /\ blocks' = Append(blocks, [ids |-> PendingIds, tail |-> LastFrame])
