@@ -1,6 +1,6 @@
 # VoxCPM1.5-0.5B CFG 蒸馏
 
-> 2026-12-19 起本目录面向 **VoxCPM1.5-0.5B**：教师 `/data/models/VoxCPM1.5`（8 层 DiT、patch 4、44.1 kHz AudioVAE）。代码迁移完成并通过冒烟，**训练数据为 K12 教材 TTS 音频（`k12_tts_out`，单一音色，161.7 小时）**，首个学生权重 `k12_single_v1` 已训出（验证 loss 0.0226），待 ASR 评测。[旧版蒸馏记录](../docs/voxcpm-0.5b-history.md#旧版蒸馏训练与评测)中的权重和缓存不能复用。
+> 2026-12-19 起本目录面向 **VoxCPM1.5-0.5B**：教师 `/data/models/VoxCPM1.5`（8 层 DiT、patch 4、44.1 kHz AudioVAE）。代码迁移完成并通过冒烟，**训练数据为 K12 教材 TTS 音频（`k12_tts_out`，单一音色，161.7 小时）**，首个学生权重 `k12_single_v1` 已训出（验证 loss 0.0226），待 ASR 评测。旧版 VoxCPM-0.5B 的蒸馏权重和缓存不能复用。
 
 蒸馏把 LocDiT 每个 Euler 步的有条件、无条件两路计算合成一路。VoxCPM1.5 每步序列为 9 列（1 个条件向量、4 个前缀位置、4 个带噪位置），官方版每步算 2 × 9 行，蒸馏后只算 9 行；生成一个音频 patch 仍用 10 步。历史 GPU 脚本的无克隆计时已移除。端侧合成与 RTF 使用 `tts-bin` 和克隆提示，固定 10 步、0.85 倍速，按[架构 §7.2](../docs/architecture.md#72-arm64-三核-cpu-基准)复测。
 

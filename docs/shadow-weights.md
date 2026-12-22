@@ -4,6 +4,8 @@
 
 **判断实际精度要看模型、阶段和派生日志。** 默认蒸馏版在 LM 单步和 DiT 都请求 `cpu_q4 + mlp`，只有 LM 单步会降到 Q4_0。
 VoxCPM1.5 蒸馏版在 P 布局下保留 44 个 F16 矩阵，仅重排第 1～7 层已有的 21 个 Q8_0 矩阵。QCS8550 已于 2026-12-20 核对 `q8_copy=21` 且转精度计数全零。
+见 [QCS8550 双 LM 单步同精度重排实验](lm-repack-results.md)。两种实验范围均改变了闭环输出，P1-A 继续关闭 LM 影子。
+
 **FP16 和保留 F16 分组的候选默认三开关全关。** 必须显式设置 `VOXCPM_PREFILL_QC=off VOXCPM_LM_QC=off`，避免重新量化。DiT 全 F16 时必须设置 `VOXCPM_DIT_QC=off`。仅上游保留 F16、蒸馏 DiT 仍为 P 布局的候选（如 QAT `fsq_lm10`）可单独启用 `VOXCPM_DIT_QC=cpu_q4 VOXCPM_DIT_QC_SCOPE=mlp`，须核对 `q8_copy=21`、转精度计数全零并复验同配置 L4 和开环。
 VoxCPM1.5 官方 DiT 不走蒸馏版的精度保护，同样的参数会把全部 MLP 降为 Q4_0，官方版用 `VOXCPM_DIT_QC=off`。
 
@@ -60,7 +62,7 @@ export VOXCPM_DIT_QC=cpu_q4 VOXCPM_DIT_QC_SCOPE=mlp   # 官方 DiT 改为 off，
 
 ## 蒸馏 DiT 的精度保护
 
-[精度保护的实验依据](voxcpm-0.5b-history.md#42-第-0-层-mlp-的-q4-重量化2026-12-18)显示，首帧正常时后续帧仍可能出现较大误差。改动派生策略后须做同源全帧回放。
+旧版 VoxCPM-0.5B 的第 0 层 MLP 重量化实验表明，首帧正常时后续帧仍可能出现较大误差。改动派生策略后须做同源全帧回放。
 
 [保护逻辑](../inference/src/dit-qc.h)只适用于蒸馏模型。下表按默认 P 布局、未指定层号列出[实际派生范围](../inference/src/unified-cfm.cpp)。
 

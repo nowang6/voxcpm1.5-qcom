@@ -11,7 +11,8 @@
 #include "voxcpm/context.h"
 #include "voxcpm/seq-qc.h"
 using namespace voxcpm;
-bool check(int k, int m, int n, ggml_type type, int threads, bool prefill = false) {
+bool check(int k, int m, int n, ggml_type type, int threads, bool prefill = false, bool lane = false) {
+    if (lane && !p0_i8mm()) return false;
     VoxCPMBackend backend(threads);
     VoxCPMContext weights(ContextType::Graph, 64, 64), packed(ContextType::Graph, 64, 64),
         graph(ContextType::Graph, 128, 128);
@@ -41,15 +42,22 @@ bool check(int k, int m, int n, ggml_type type, int threads, bool prefill = fals
     } else {
         const bool safe = seq_all_paired(m, n, threads);
         if (p0_i8mm() && (prefill ? safe : type == GGML_TYPE_Q8_0 || (safe && m * n >= 4096))) {
-            fast = packed.new_tensor_2d(type, k, m);
-            rb = ggml_backend_alloc_ctx_tensors_from_buft(packed.raw_context(), backend.cpu_repack_buffer_type());
-            if (!rb || !fast->extra) return false;
+            fast = lane ? packed.new_tensor_2d(GGML_TYPE_I8, k / 32 * 136, m / 4) : packed.new_tensor_2d(type, k, m);
+            rb = ggml_backend_alloc_ctx_tensors_from_buft(
+                packed.raw_context(), lane ? backend.buffer_type() : backend.cpu_repack_buffer_type());
+            if (!rb || (!lane && !fast->extra)) return false;
             ggml_backend_buffer_set_usage(rb, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
-            backend.tensor_set(fast, bytes.data(), 0, bytes.size());
+            if (lane) {
+                std::vector<uint8_t> interleaved(bytes.size());
+                vae_pack_lane(interleaved.data(), bytes.data(), k, m);
+                backend.tensor_set(fast, interleaved.data(), 0, interleaved.size());
+            } else
+                backend.tensor_set(fast, bytes.data(), 0, bytes.size());
         }
         fast = type == GGML_TYPE_Q8_0 && !prefill ? vae_q8_matmul(ctx, fast, x, threads) : ggml_mul_mat(ctx, fast, x);
     }
     const bool sdot = type == GGML_TYPE_Q8_0 && fast->op == GGML_OP_CUSTOM;
+    if (lane && (!sdot || std::strcmp(fast->name, "vae_q8_lane"))) return false;
     if (sdot) ggml_set_output(fast->src[0]);
     ggml_set_output(ref);
     ggml_set_output(fast);
@@ -82,7 +90,10 @@ bool check(int k, int m, int n, ggml_type type, int threads, bool prefill = fals
                     int ref_dot = 0, packed_dot = 0;
                     for (int j = 0; j < 32; ++j) {
                         ref_dot += q[j] * orig[2 + j];
-                        packed_dot += q[j] * group[8 + 32 * (j / 8) + 8 * (row % 4) + j % 8];
+                        const int width = lane ? 4 : 8;
+                        const int offset = 8 + 4 * width * (j / width) + width * (row % 4) + j % width;
+                        if (group[offset] != orig[2 + j]) return false;
+                        packed_dot += q[j] * group[offset];
                     }
                     if (ref_dot != packed_dot) return false;
                 }
@@ -116,10 +127,29 @@ int main(int argc, char**) {
         if (!check(1024, 128, n, GGML_TYPE_Q8_0, 3)) return 5;
     }
 #ifdef TEST_VAE
+    // 无 I8MM 的主机也验证整块重排，覆盖两个四行组和相邻的两个 Q8_0 块。
+    uint8_t src[8 * 2 * 34], dst[sizeof(src)] = {};
+    for (size_t i = 0; i < sizeof(src); ++i) src[i] = static_cast<uint8_t>(i * 37);
+    vae_pack_lane(dst, src, 64, 8);
+    for (int row = 0; row < 8; ++row)
+        for (int b = 0; b < 2; ++b) {
+            const auto* block = src + (row * 2 + b) * 34;
+            const auto* group = dst + (row / 4 * 2 + b) * 136;
+            if (std::memcmp(block, group + row % 4 * 2, 2)) return 10;
+            for (int t = 0; t < 8; ++t)
+                if (std::memcmp(block + 2 + t * 4, group + 8 + (t * 4 + row % 4) * 4, 4)) return 11;
+        }
+    if (!p0_i8mm()) std::puts("SKIP lane SDOT (requires I8MM), layout verified");
+    if (p0_i8mm())
+        for (int threads : {1, 2, 3})
+            for (int n : {13, 16, 20})
+                if (!check(128, 128, n, GGML_TYPE_Q8_0, threads, false, true)) return 9;
     for (auto [k, m, n] :
          {std::tuple{2048, 14336, 13}, {1024, 7168, 85}, {512, 3072, 589}, {256, 768, 3529}, {128, 256, 10585}}) {
-        for (int t : {n, n - 1, 1, 4, 5, 9, 102})
-            if (!check(k, full ? m : 64, full ? t : std::min(t, 17), GGML_TYPE_Q8_0, 3)) return 1;
+        for (bool lane : {false, true})
+            if (!lane || p0_i8mm())
+                for (int t : {n, n - 1, 1, 4, 5, 9, 102})
+                    if (!check(k, full ? m : 64, full ? t : std::min(t, 17), GGML_TYPE_Q8_0, 3, false, lane)) return 1;
     }
     for (auto [k, m, n] : {std::tuple{64, 2048, 12},
                            {1024, 1024, 84},

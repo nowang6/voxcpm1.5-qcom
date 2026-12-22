@@ -68,6 +68,15 @@ expect_samples() {
     echo "PASS pcm-sink samples frames=$frames samples=$samples"
 }
 
+# REPACK 关闭时也要校验 lane 请求，避免主机短路吞掉拼写错误。
+for lane in ture on; do
+    if VOXCPM_VAE_REPACK=off VOXCPM_VAE_Q8_LANE="$lane" run_sink "bad-$lane" 1 2>/dev/null; then
+        echo "意外接受 VAE_REPACK=off VAE_Q8_LANE=$lane" >&2
+        exit 1
+    fi
+    grep -F "[P0] VOXCPM_VAE_Q8_LANE=$lane " "$WORKDIR/bad-$lane.log"
+done
+
 # 禁止提前 stop，固定每批 3 个 patch，覆盖整批与两种尾包长度。
 for n in 1 2 3 4 7; do
     run_sink "frames-$n" "$n" --vae-decode-every 3 --serial-vae

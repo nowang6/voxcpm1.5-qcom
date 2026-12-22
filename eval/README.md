@@ -3,7 +3,7 @@
 对设备端（SM6650 / Snapdragon 6 Gen 4 等 Android 平板）`tts-bin` 生成的音频，按
 CV3-Eval 协议计算三项客观指标：
 
-> 默认评测蒸馏版 `dit_fsq_lm10`，三个影子开关均关闭。SM6650 上的 L4 和质量评分待实测。[历史结果](../docs/voxcpm-0.5b-history.md)仅供追溯。
+> 默认评测蒸馏版 `dit_fsq_lm10`，三个影子开关均关闭。SM6650 上的 L4 和质量评分待实测。
 
 
 | 指标            | 工具                                          | 说明                       |
@@ -17,6 +17,14 @@ CV3-Eval 协议计算三项客观指标：
 `bash scripts/fetch_models.sh`，从 Microsoft DNS-Challenge 和 ModelScope 下载约 27 MiB
 的 DNSMOS 和 ERes2Net 权重并校验 SHA-256。已有文件只校验。离线环境可将已校验的
 `eval/models/` 按原路径复制到目标机。ASR 模型另在首次评分时自动下载。
+
+## 固定种子下的静音排查
+
+旧 VoxCPM-0.5B 在 seed 42 下曾出现全程或前段近静音。基线为 7/1124（约 0.6%），旧蒸馏版中文集为 7/500（1.4%）。这些比例不能外推到 VoxCPM1.5，当前版本仍待实测。
+
+1. ASR 转写为空、CER 接近 100% 时，核对原 WAV、时长和 stop 日志。旧样本有时持续解码到上限，归一化 PCM 的 RMS 约为 0.001～0.006。
+2. 分别测前 1～2 秒（短句取可用长度）和整段 RMS。任一偏低都要复听，尤其注意前段静音而尾段恢复的样本。0.02 可作为初筛参考，不能据此自动剔除样本。
+3. 保留固定 seed 的原始评分与失败样本。诊断时固定文本、音色、模型和其他参数，按 42 → 123 → 2025 → 7 → 1 逐个试验。每次用独立输出目录，记录样本 ID、seed、两段 RMS、stop 和转写，防止断点续跑复用旧 WAV。重试结果单列，若持续失败，再对照同源参考与未量化模型。
 
 ## 目录结构
 
@@ -109,7 +117,7 @@ adb pull /data/local/tmp/voxcpm-mp/eval/run_eval.sh "$RESULTS_ROOT/"
 bash eval_all.sh --decode-root "$RESULTS_ROOT/zero_shot" --langs "$EVAL_LANG"
 ```
 
-多卡 ASR 可加 `--asr-njobs N`。每个子集的 `wav_res_ref_text.wer`、`spk_simi_scores.txt`、`mos.csv` 和 `dnsmos_mean.txt` 位于 `$RESULTS_ROOT/zero_shot/$EVAL_LANG/`。比较结果时一并保留构建版本、对应的 L4 日志和本轮 `run_eval.sh`。相同模型名和启动参数在[精度保护生效前后](../docs/voxcpm-0.5b-history.md#43-蒸馏-dit-精度保护)可能对应不同的实际精度。
+多卡 ASR 可加 `--asr-njobs N`。每个子集的 `wav_res_ref_text.wer`、`spk_simi_scores.txt`、`mos.csv` 和 `dnsmos_mean.txt` 位于 `$RESULTS_ROOT/zero_shot/$EVAL_LANG/`。比较结果时一并保留构建版本、对应的 L4 日志和本轮 `run_eval.sh`。相同模型名和启动参数在[蒸馏 DiT 精度保护](../docs/shadow-weights.md#蒸馏-dit-的精度保护)生效前后可能对应不同的实际精度。
 
 ## 重新生成参考特征
 

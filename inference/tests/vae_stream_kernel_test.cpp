@@ -58,7 +58,9 @@ struct Result {
     Floats pcm;
     std::vector<AudioVAEStreamBank> states;
 };
-static Result decode(const std::shared_ptr<VoxCPMWeightStore>& store, int batch, const Floats& latent, bool fast) {
+static Result decode(const std::shared_ptr<VoxCPMWeightStore>& store, int batch, const Floats& latent, bool fast,
+                     const char* lane) {
+    setenv("VOXCPM_VAE_Q8_LANE", fast ? lane : "off", 1);
     setenv("VOXCPM_VAE_FUSE", fast ? "on" : "off", 1);
     setenv("VOXCPM_VAE_STREAM_DW", fast ? "on" : "off", 1);
     setenv("VOXCPM_VAE_REPACK", fast ? "all" : "off", 1);
@@ -113,8 +115,10 @@ int main(int argc, char** argv) {
         std::mt19937 rng(42);
         for (auto& f : z) f = (int(rng() >> 8) - 8388608) / 8388608.f;
         Result one;
+        const char* value = std::getenv("VOXCPM_VAE_Q8_LANE");
+        const std::string lane = value ? value : "off";
         for (int batch : {1, 2, 3, 5}) {
-            auto ref = decode(store, batch, z, false), fast = decode(store, batch, z, true);
+            auto ref = decode(store, batch, z, false, lane.c_str()), fast = decode(store, batch, z, true, lane.c_str());
             if (batch == 1) one = ref;
             same(ref.pcm, fast.pcm, -1);
             same(one.pcm, fast.pcm, -2);

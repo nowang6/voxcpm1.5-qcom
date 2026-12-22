@@ -6,7 +6,7 @@
 
 > **默认量化产物未通过验收。** `q4_0` 通过 L0，L1 的 `lm_hidden` 和 `seam_fsq` 超差（13/15 通过），主机 L2 和默认配置 L4 未通过。见[量化验收快照](quantization/README.md#验收快照)。
 
-部署示例使用 `dit_fsq_lm10`。该候选通过 L0、L1、主机 L2，以及主机与 [QCS8550 L4](docs/architecture.md#74-qcs8550-复测记录voxcpm152026-12-20)。SM6650 尚待上板，评测特征和脚本已迁移，质量评分待实测。[P0 实验](docs/p0-results.md)使用单独的 P-smoke 检查点，未达到实时。
+部署示例使用 `dit_fsq_lm10`。该候选通过 L0、L1、主机 L2，以及主机与 [QCS8550 L4](docs/architecture.md#74-qcs8550-复测记录voxcpm152026-12-20)。SM6650 尚待上板，评测特征和脚本已迁移，质量评分待实测。常规部署与 P-smoke 实验的分平台结果见[项目性能与验收](docs/performance-and-acceptance.md)。
 
 ## 仓库结构
 

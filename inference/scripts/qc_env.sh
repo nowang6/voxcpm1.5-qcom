@@ -7,6 +7,7 @@ set -uo pipefail
 configure_qc() {
   local dit=cpu_q4 prefill=cpu_q8 lm=cpu_q4 item key value full
   local -a overrides
+  local vae_repack=off vae_lane=off
   local root model profile
   root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd) || return 1
   model="$root/models/$MODEL"
@@ -38,7 +39,7 @@ configure_qc() {
   local -A allowed=([DIT_QC]='off|cpu_q4|cpu_q8' [LM_QC]='off|cpu_q4|cpu_q8'
     [DIT_QC_SCOPE]='all|attn|mlp' [LM_QC_SCOPE]='all|attn|mlp' [PREFILL_QC_SCOPE]='all|attn|mlp|enc|no_enc'
     [DIT_QC_LAYERS]='[0-9]+(,[0-9]+)*' [LM_QC_LAYERS]='[0-9]+(,[0-9]+)*' [PREFILL_QC_LAYERS]='[0-9]+(,[0-9]+)*')
-  local line pattern='^P0\(([A-Z_]+), "([a-z0-9_|]+)"\)$'
+  local line pattern='^P0\(([A-Z_][A-Z0-9_]*), "([a-z0-9_|]+)"\)$'
   while IFS= read -r line; do
     [[ $line =~ $pattern ]] || { echo "无效的 P0 定义: $line" >&2; return 1; }
     key=${BASH_REMATCH[1]}
@@ -49,7 +50,7 @@ configure_qc() {
   [[ ${QC_ENV:-} != *$'\n'* ]] || return 1
   read -r -a overrides <<< "${QC_ENV:-}"
   for item in "${overrides[@]}"; do
-    if [[ ! $item =~ ^VOXCPM_([A-Z_]+)=([a-zA-Z0-9_,]+)$ || -z ${allowed[${BASH_REMATCH[1]}]+x} ]]; then
+    if [[ ! $item =~ ^VOXCPM_([A-Z_][A-Z0-9_]*)=([a-zA-Z0-9_,]+)$ || -z ${allowed[${BASH_REMATCH[1]}]+x} ]]; then
       echo "无效的 QC_ENV 参数: $item" >&2
       return 1
     fi
@@ -83,8 +84,12 @@ configure_qc() {
       return 1
     fi
     if [[ $key == DIT_QC ]]; then DIT_QC=$value; fi
+    if [[ $key == VAE_REPACK ]]; then vae_repack=$value; fi
+    if [[ $key == VAE_Q8_LANE ]]; then vae_lane=$value; fi
     QC_ENV+="${QC_ENV:+ }$full=$value"
   done
+  source "$root/inference/scripts/lib/vae-options.sh" || return 1
+  validate_vae_options "$vae_lane" "$vae_repack"
 }
 configure_qc "${1:-}" || return 1
 

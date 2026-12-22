@@ -132,6 +132,36 @@ export VOXCPM_PREFILL_QC=off VOXCPM_LM_QC=off VOXCPM_DIT_QC=off
 
 ## QCS8550 部署与合成
 
+### 使用预设
+
+在主机 `inference/` 目录运行。先完成[交叉编译](#ubuntu--qcs8550-交叉编译)，准备同源 GGUF、分词器、完整 mock、克隆音色特征与转写。主机用 `model-export/.venv` 读取 GGUF，板端只需 Bash 和 Ubuntu 系统工具。P-smoke 还需要启用 `-DVOXCPM_BUILD_TESTS=ON` 构建、准备 `../assets/out/p0/smoke.npz`，见 [P0 复验](#p0-复验)。
+
+| 预设 | 模型 | 使用场景 |
+|---|---|---|
+| `deploy` | `dit_fsq_lm10` | 常规部署，三影子关闭，单独验收和测速 |
+| `reference`（R0） | P-smoke `fsq_lm10` | 九列双内核，作为同构建的数值对照 |
+| `baseline`（AB） | 同上 | A4 和 B4 联合优化，作为性能基线 |
+| `fast`（P1A 或 P1-A） | 同上 | AB 加转置卷积 Q8 Lane，仅用于实验 |
+
+```bash
+bash scripts/profile.sh --list                     # 离线输出全部配置的 TSV 对照表
+bash scripts/profile.sh fast                       # 查看模型与完整开关
+bash scripts/run.sh --profile deploy --text '你好，欢迎体验语音合成。'
+bash scripts/verify.sh --profile fast              # 含 R0 对照
+bash scripts/bench.sh --profiles baseline,fast --rounds 5
+bash scripts/bench.sh --profiles R0,A4,B4,AB,P1A
+```
+
+[预设定义](scripts/profile.sh)在独立进程内清除外部 `VOXCPM_*` 覆盖，固定九列 `all`、行分配 `auto`。直接调用 `tts-bin` 和原有手动流程仍沿用各自默认值。合成和验收默认 `deploy`，测速默认 AB、P1A 各五轮。轮数用正奇数，按 RTF 选取中位轮。仅需验收的 R0 不参与计时，显式列入时才计时。不同模型分开运行。
+
+需要分开验收和测速时，先运行 `bash scripts/verify.sh --profiles baseline,fast`，再将返回的目录名传给 `bash scripts/bench.sh --profiles baseline,fast --reuse profiles-XXXXXXXX`。默认每次重新验收。显式复用只接受同一板端启动期间通过的 verify，核对有序验收组、构建、脚本、模型、完整 mock、固定文本、音色与验收产物哈希。任何不匹配都会中止，去掉 `--reuse` 可重新验收。每轮计时仍检查实际路径、行分配和 WAV。
+
+三个主机入口都通过 `ssh qu` 在 `~/code/voxcpm1.5-qcom/profiles-XXXXXXXX/` 创建独立目录，同步模型、动态库及链接目标、输入与脚本。同步使用 rsync 硬链接复用板端根目录或最近一次同模型成功部署中内容和属性一致的文件。请勿原地修改部署文件。板端串行执行，先通过同配置 L2 和 L4，再进行合成或计时。P-smoke 还要通过开环、克隆帧哈希、WAV 和并行 VAE 对照。测速要求 CPU5～7 已设为 performance。全 F16 DiT 核对 4 种形状，P-smoke 核对 6 种，均检查实测 CPU 和加权边界。
+
+主机自动取回 `../assets/out/profiles-XXXXXXXX/`，板端保留对应目录。先检查 `status` 为 `PASS`。配置表在 `profiles.tsv`，构建与模型 SHA-256 在 `checksums`，逐组验收在 `acceptance.txt`。合成音频在 `<组名>/output.wav`，测速中位轮在 `summary.tsv`，每轮保留日志、WAV、温度、频率和行分配。失败时检查 `run.log` 与对应组的日志。找不到可用的 CPU 热区或温度读数无效时测速失败。手动核对行分配时运行 `awk -v profile=deploy -f scripts/p0_split.awk ../results/deploy/short-r3.log`。P-smoke 须传实际组名，如 `-v profile=P1A`，不从日志推断预期形状。
+
+以下手动步骤可单独用于定位。
+
 ### QCS8550 同步文件与 L2
 
 `rsync -aR` 保留目录结构，同时传输 `libggml-cpu.so.0` 符号链接及其目标。板端目标目录为 `~/code/voxcpm1.5-qcom/`。同步 `assets/mock/` 时 `--delete` 会删除板端该目录内多余的文件，避免混入其他批次的捕获帧。
@@ -260,6 +290,7 @@ awk -f scripts/rtf.awk ../assets/out/sm6650.log
 | `VOXCPM_PREFILL_QC=repack_only` | 仅复制已有的连续二维 Q8_0，沿用 scope 和层过滤。L2 命令对应 `--qc repack_only`。核对各模块 `q8_copy`、转精度计数、`paired`、`fallback-reduction` 和释放量。 |
 | `VOXCPM_PREFILL_FMLAL=on` | 仅 BaseLM 序列投影使用 FMLAL，四列一组，共享同源激活转换。P-smoke 应命中 70 个矩阵，转换 40 次。 |
 | `VOXCPM_VAE_REPACK=q8\|q4\|all` | 选择五个转置卷积、16 个逐点卷积或二者。奇数列 W_cat 用兼容单行归约的 SDOT。核对 `vae_q8_sdot`、`pointwise`、重排字节及实际回退。 |
+| `VOXCPM_VAE_Q8_LANE=on` | P1-A 实验。显式开启要求 I8MM、CPU_REPACK 和所有转置卷积层符合布局要求，否则派生失败。与 `VOXCPM_VAE_REPACK=q8` 或 `all` 配合，用四行、每行四字节交错的 W_cat 和按通道广播的 SDOT。预热与稳态共应记录 10 条 `vae_q8_sdot ... lane=1`，画像中为 `custom:vae_q8_lane`。默认关闭。 |
 | `VOXCPM_VAE_STREAM_DW=on` | 在残差深度卷积中分开读取当前块和历史。预热和稳态图均应记录 `stream_dw=15 sites=21`。 |
 | `VOXCPM_VAE_FUSE=on` | 增量图融合逐点偏置与残差、转置卷积重叠相加与偏置。预热和稳态图各应记录 `fuse residual=15 overlap=5`。 |
 
@@ -282,13 +313,19 @@ rsync -aR "models/$model" models/voxcpm-tokenizer.gguf assets/mock \
   assets/out/zero_shot_prompt_feat.npz assets/zero_shot_prompt.txt \
   inference/build-qcs8550/examples/{tts-bin,voxcpm-prefill-forward,voxcpm-dit-replay,*-test} \
   inference/build-qcs8550/ggml/src/libggml*.so* \
-  inference/scripts/{p0_qcs8550.sh,rtf.awk,p0_split.awk} "qu:$remote/"
+  inference/scripts/{p0_qcs8550.sh,board.sh,profile.sh,lib,rtf.awk,p0_split.awk} "qu:$remote/"
 rsync -a assets/out/p0/smoke.npz "qu:$remote/assets/"
 ssh qu "cd '$remote/inference' && bash scripts/p0_qcs8550.sh A4 B4 AB"
 rsync -a "qu:$remote/results/" assets/out/p0/results/
 ```
 
-脚本先跑 R0。可选 A1、A2、A3 分别为序列重排、FMLAL、音频后缀，A4 为三项组合。B1、B2、B3 分别为转置卷积、逐点卷积、历史分读，B12 为前两项，B4 为三项组合并开启两处融合。AB 同时启用 A4 和 B4。逐组检查 L2、L4、同源开环、克隆长短句的帧哈希和 WAV 后，单独画像，再轮换顺序各跑五轮。查看 `short-rtf.txt` 和 `long-rtf.txt` 的第三行，并核对计时日志和温度。见[板端验证记录](../docs/p0-results.md)。
+脚本先跑 R0。可选 A1、A2、A3 分别为序列重排、FMLAL、音频后缀，A4 为三项组合。B1、B2、B3 分别为转置卷积、逐点卷积、历史分读，B12 为前两项，B4 为三项组合并开启两处融合。AB 同时启用 A4 和 B4。逐组检查 L2、L4、同源开环、克隆长短句的帧哈希和 WAV 后，单独画像，再轮换顺序各跑五轮。查看 `short-rtf.txt` 和 `long-rtf.txt` 的第三行，并核对计时日志和温度。见[板端验证记录](../docs/performance-and-acceptance.md#p0-性能基线)。
+
+### P1-A 转置卷积复验
+
+按上方 P0 步骤同步到独立目录。将板端命令改为 `bash scripts/p0_qcs8550.sh AB P1A`，保留 R0 数值对照，只对 AB 和 P1A 交错计时。P1A 仅在 AB 上增加 `VOXCPM_VAE_Q8_LANE=on`。检查 `vae-repack.log`、`vae-stream-lane.log`、两组的 `profile.csv` 和五轮计时。短句的五层转置卷积耗时取 `vae_steady` 下对应自定义算子的 `total_ms` 之和除以 30，预热单列。见[项目性能与验收](../docs/performance-and-acceptance.md#p1-a-耗时分解)。
+
+新布局在模型派生阶段生成，保留原有 Q8_0 尺度和量化字节。每组四行、每行 32 个值共占 136 字节，使用 I8 张量保存整组原始字节，避免通用矩阵乘误读。运行时每条 SDOT 将激活的同一个四字节片段广播给四行。奇数列保留四路部分和与奇偶块的分别归约，偶数列按 ggml 实际分块选用单行或双行归约。无 I8MM 的主机走原路径。
 
 ## DiT 九列矩阵乘法
 

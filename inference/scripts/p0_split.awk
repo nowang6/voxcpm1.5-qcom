@@ -1,11 +1,14 @@
-# P-smoke 的六种九列矩阵。只接受有完整测量窗和实际绑核记录的加权结果。
+# 全 F16 DiT 使用四种形状，P-smoke 再加两种 Q8 形状。按预设校验，禁止按日志降级。
 BEGIN {
-    split("1024x1024 1024x128 1024x4096 4096x1024 32x1024 128x256", expected)
+    if (profile == "") { print "请指定 -v profile=deploy 或实际 P-smoke 组名（如 P1A）" > "/dev/stderr"; bad=1; exit 2 }
+    shapes = "1024x1024 1024x128 1024x4096 4096x1024"
+    if (profile != "deploy") shapes = shapes " 32x1024 128x256"
+    n = split(shapes, expected)
     for (i in expected) needed[expected[i]] = 1
 }
 /^\[dit-split\]/ { print }
 /^\[dit-split\] mode=/ {
-    if ($0 != "[dit-split] mode=auto pin_requested=1 shapes=6" || header++) bad = 1
+    if ($0 != ("[dit-split] mode=auto pin_requested=1 shapes=" n) || header++) bad = 1
 }
 /^\[dit-split\] k=/ {
     key = substr($2, 3) "x" substr($3, 3)

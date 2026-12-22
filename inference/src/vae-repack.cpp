@@ -2,9 +2,23 @@
 
 #include <cstdio>
 #include <cstring>
+#include <type_traits>
 
 #include "ggml-cpu.h"
 #include "voxcpm/seq-qc.h"
+namespace voxcpm {
+void vae_pack_lane(void* out, const void* src, int k, int m) {
+    GGML_ASSERT(vae_q8_valid_width(k) && m % 4 == 0);
+    auto* dst = static_cast<uint8_t*>(out);
+    const int nb = k / 32;
+    for (int g = 0; g < m; g += 4)
+        for (int b = 0; b < nb; ++b, dst += 136)
+            for (int r = 0; r < 4; ++r) {
+                const auto* block = static_cast<const uint8_t*>(src) + ((g + r) * nb + b) * 34;
+                vae_store_lane_block(dst, r, block);
+            }
+}
+}  // namespace voxcpm
 #if defined(__aarch64__) && defined(__linux__) && defined(__ARM_FEATURE_MATMUL_INT8)
 #include <arm_neon.h>
 #include <asm/hwcap.h>
@@ -69,7 +83,7 @@ void rows(const int8_t* w, const Block* a, float* y, int m, int nb) {
         }
 }
 // 非流式解码可能出现单双行混合分块，双行部分按每块一次 FMA 归约。
-void paired(const int8_t* w, const Block* a, float* y, int nb) {
+void paired(const int8_t* w, const Block* a, float* y, int, int nb) {
     float32x4_t sum = {};
     for (int b = 0; b < nb; ++b, w += 136) {
         int32x4_t lo = {}, hi = {};
@@ -84,10 +98,65 @@ void paired(const int8_t* w, const Block* a, float* y, int nb) {
     }
     vst1q_f32(y, sum);
 }
+// 每块四行，先放四个原始尺度，再按 4 字节交错。每条 SDOT 的四个
+// lane 对应四行，同一激活字可广播给四行，无需复制激活或展开尺度。
+template <int N, bool Paired = false>
+void lane_rows(const int8_t* w, const Block* a, float* y, int m, int nb) {
+    float32x4_t sums[2][N][4] = {};
+    float32x4_t paired_sum = {};
+    for (int b = 0; b < nb; b += 2) {
+#pragma GCC unroll 2
+        for (int j = 0; j < 2; ++j, w += 136) {
+            auto d = vcvt_f32_f16(vreinterpret_f16_s8(vld1_s8(w)));
+#pragma GCC unroll 2
+            for (int c = 0; c < N; ++c) {
+                const auto& x = a[c * nb + b + j];
+                auto scale = vmulq_n_f32(d, vreinterpret_f16_u16(vdup_n_u16(x.d))[0]);
+                auto l = vld1q_s8(x.q), h = vld1q_s8(x.q + 16);
+                auto lane = [&](auto index) {
+                    constexpr int t = decltype(index)::value;
+                    auto v = vdotq_laneq_s32(vdupq_n_s32(0), vld1q_s8(w + 8 + t * 16), l, t);
+                    return vdotq_laneq_s32(v, vld1q_s8(w + 72 + t * 16), h, t);
+                };
+                auto v0 = lane(std::integral_constant<int, 0>{});
+                auto v1 = lane(std::integral_constant<int, 1>{});
+                auto v2 = lane(std::integral_constant<int, 2>{});
+                auto v3 = lane(std::integral_constant<int, 3>{});
+                if constexpr (Paired) {
+                    auto total = vaddq_s32(vaddq_s32(v0, v1), vaddq_s32(v2, v3));
+                    paired_sum = vfmaq_f32(paired_sum, vcvtq_f32_s32(total), scale);
+                } else {
+                    auto* s = sums[j][c];
+                    s[0] = vaddq_f32(s[0], vmulq_f32(vcvtq_f32_s32(v0), scale));
+                    s[1] = vaddq_f32(s[1], vmulq_f32(vcvtq_f32_s32(v1), scale));
+                    s[2] = vaddq_f32(s[2], vmulq_f32(vcvtq_f32_s32(v2), scale));
+                    s[3] = vaddq_f32(s[3], vmulq_f32(vcvtq_f32_s32(v3), scale));
+                }
+            }
+        }
+    }
+    if constexpr (Paired) {
+        static_assert(N == 1);
+        vst1q_f32(y, paired_sum);
+    } else {
+        for (int c = 0; c < N; ++c) {
+            float32x4_t pair[2];
+            for (int j = 0; j < 2; ++j) {
+                auto* v = sums[j][c];
+                pair[j] = vaddq_f32(vaddq_f32(v[0], v[1]), vaddq_f32(v[2], v[3]));
+            }
+            vst1q_f32(y + c * m, vaddq_f32(pair[0], pair[1]));
+        }
+    }
+}
+template <bool Lane>
 void dot(ggml_tensor* dst, int ith, int nth, void* data) {
     auto* w = static_cast<ggml_tensor*>(data);
-    int nb = w->ne[0] / 32, m = w->ne[1], n = dst->ne[1];
+    int nb = dst->src[0]->ne[0] / 34, m = dst->ne[0], n = dst->ne[1];
     const SeqChunks chunks(m, n, nth);
+    constexpr auto single = Lane ? lane_rows<1> : rows<1>;
+    constexpr auto dual = Lane ? lane_rows<1, true> : paired;
+    constexpr auto two_columns = Lane ? lane_rows<2> : rows<2>;
     const int groups = m / 4, tasks = groups * ((n + 1) / 2);
     for (int i = tasks * ith / nth; i < tasks * (ith + 1) / nth; ++i) {
         int col = i / groups * 2, g = i % groups;
@@ -98,39 +167,40 @@ void dot(ggml_tensor* dst, int ith, int nth, void* data) {
             for (int t = 0; t < 2; ++t) {
                 auto* out = y + t * m;
                 const bool first = chunks.paired(g * 4, col + t);
-                if (first)
-                    paired(p, a + t * nb, out, nb);
-                else
-                    rows<1>(p, a + t * nb, out, m, nb);
+                (first ? dual : single)(p, a + t * nb, out, m, nb);
                 // 4 行可能跨过奇数高度分块和最后一个偶数高度分块的边界。
                 if (first != chunks.paired(g * 4 + 3, col + t)) {
                     float other[4];
-                    if (first)
-                        rows<1>(p, a + t * nb, other, m, nb);
-                    else
-                        paired(p, a + t * nb, other, nb);
+                    (first ? single : dual)(p, a + t * nb, other, m, nb);
                     for (int r = 1; r < 4; ++r)
                         if (first != chunks.paired(g * 4 + r, col + t)) out[r] = other[r];
                 }
             }
         } else if (n - col >= 2)
-            rows<2>(p, a, y, m, nb);
+            two_columns(p, a, y, m, nb);
         else
-            rows<1>(p, a, y, m, nb);
+            single(p, a, y, m, nb);
     }
 }
 }  // namespace
 ggml_tensor* vae_q8_matmul(ggml_context* ctx, ggml_tensor* w, ggml_tensor* x, int threads) {
-    if (!w->buffer || std::strcmp(ggml_backend_buffer_name(w->buffer), "CPU_REPACK")) return ggml_mul_mat(ctx, w, x);
-    GGML_ASSERT(w->type == GGML_TYPE_Q8_0 && vae_q8_valid_width(w->ne[0]));
-    if (seq_all_paired(w->ne[1], x->ne[1], threads)) return ggml_mul_mat(ctx, w, x);
-    std::fprintf(stderr, "[VAE] vae_q8_sdot K=%lld M=%lld N=%lld\n", (long long)w->ne[0], (long long)w->ne[1],
-                 (long long)x->ne[1]);
+    const bool lane = w->type == GGML_TYPE_I8;
+    const int64_t k = x->ne[0], m = lane ? w->ne[1] * 4 : w->ne[1];
+    if (lane) {
+        GGML_ASSERT(vae_q8_valid_width(k) && w->ne[0] == k / 32 * 136);
+    } else {
+        if (!w->buffer || std::strcmp(ggml_backend_buffer_name(w->buffer), "CPU_REPACK"))
+            return ggml_mul_mat(ctx, w, x);
+        GGML_ASSERT(w->type == GGML_TYPE_Q8_0 && w->ne[0] == k && vae_q8_valid_width(k));
+        if (seq_all_paired(m, x->ne[1], threads)) return ggml_mul_mat(ctx, w, x);
+    }
+    std::fprintf(stderr, "[VAE] vae_q8_sdot K=%lld M=%lld N=%lld lane=%d\n", (long long)k, (long long)m,
+                 (long long)x->ne[1], lane);
     auto* packed =
-        ggml_custom_4d(ctx, GGML_TYPE_I8, w->ne[0] / 32 * 34, x->ne[1], 1, 1, &x, 1, pack, GGML_N_TASKS_MAX, nullptr);
-    return ggml_set_name(
-        ggml_custom_4d(ctx, GGML_TYPE_F32, w->ne[1], x->ne[1], 1, 1, &packed, 1, dot, GGML_N_TASKS_MAX, w),
-        "vae_q8_sdot");
+        ggml_custom_4d(ctx, GGML_TYPE_I8, k / 32 * 34, x->ne[1], 1, 1, &x, 1, pack, GGML_N_TASKS_MAX, nullptr);
+    return ggml_set_name(ggml_custom_4d(ctx, GGML_TYPE_F32, m, x->ne[1], 1, 1, &packed, 1,
+                                        lane ? dot<true> : dot<false>, GGML_N_TASKS_MAX, w),
+                         lane ? "vae_q8_lane" : "vae_q8_sdot");
 }
 }  // namespace voxcpm
 #else

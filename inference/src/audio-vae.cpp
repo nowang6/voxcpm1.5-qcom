@@ -461,7 +461,7 @@ namespace {
 //  - 统一模型 GGUF（torch state_dict 原样导出）：3D ne=[K, Cout, Cin] F16。
 //    ggml 列主序展平（dim0=k 最快）的元素序恰为 (j = k + cout*K, ci) =
 //    f32[ci][j] 的行主序，与 2D 布局同一寻址 —— to_float 后直接使用。
-void reorder_convt_weight_q8_0(const ggml_tensor* w, int s, std::vector<uint8_t>& out) {
+void reorder_convt_weight_q8_0(const ggml_tensor* w, int s, std::vector<uint8_t>& out, bool lane) {
     const int K = 2 * s;
     const bool file_2d = ggml_n_dims(w) == 2;
     const int64_t j_n = file_2d ? w->ne[0]              // = K*Cout（块维）
@@ -495,12 +495,14 @@ void reorder_convt_weight_q8_0(const ggml_tensor* w, int s, std::vector<uint8_t>
             }
             const float d = amax / 127.0f;
             const ggml_fp16_t d16 = ggml_fp32_to_fp16(d);
-            uint8_t* o = out.data() + (static_cast<size_t>(r) * nblk_out + static_cast<size_t>(b)) * 34;
+            uint8_t block[34];
+            uint8_t* o = lane ? block : out.data() + (r * nblk_out + b) * 34;
             memcpy(o, &d16, 2);
             const float inv_d = d > 0.0f ? 1.0f / d : 0.0f;
             for (int i = 0; i < 32; ++i) {
                 o[2 + i] = static_cast<uint8_t>(static_cast<int>(std::lrintf(blk[i] * inv_d)));
             }
+            if (lane) vae_store_lane_block(out.data() + (r / 4 * nblk_out + b) * 136, r % 4, block);
         }
     }
 }
@@ -560,6 +562,16 @@ bool AudioVAE::ensure_derived_weights(VoxCPMBackend& backend, int alternate_thre
     const std::string mode = p0_option("VOXCPM_VAE_REPACK");
     auto* buft = mode != "off" && p0_i8mm() ? backend.cpu_repack_buffer_type() : nullptr;
     size_t bytes = 0;
+    const bool lane = p0_enabled("VOXCPM_VAE_Q8_LANE");
+    if (lane && (mode != "all" && mode != "q8")) {
+        std::fprintf(stderr, "[P0] VOXCPM_VAE_Q8_LANE=on 要求 VOXCPM_VAE_REPACK=q8 或 all\n");
+        return false;
+    }
+    if (lane && !buft) {
+        std::fprintf(stderr, "[VAE] lane=1 要求 I8MM 和 CPU_REPACK 支持\n");
+        return false;
+    }
+    size_t lane_count = 0;
     auto repack = [&](ggml_type type, int64_t k, int64_t m, const void* data, const char* name) -> ggml_tensor* {
         if (!buft || k % 32 || m % 4) return nullptr;
         auto* ctx = ggml_init({ggml_tensor_overhead() + 4096, nullptr, true});
@@ -605,8 +617,24 @@ bool AudioVAE::ensure_derived_weights(VoxCPMBackend& backend, int alternate_thre
         const int64_t j_n = file_2d ? w->ne[0] : w->ne[0] * w->ne[1];  // K*Cout
         const int64_t cin = file_2d ? w->ne[1] : w->ne[2];
         std::vector<uint8_t> wcat;
-        reorder_convt_weight_q8_0(w, s, wcat);
-        if ((mode == "all" || mode == "q8") && vae_q8_valid_width(cin) && w->type == GGML_TYPE_Q8_0) {
+        const bool q8 = (mode == "all" || mode == "q8") && vae_q8_valid_width(cin) && w->type == GGML_TYPE_Q8_0;
+        if (lane && (!q8 || j_n % 4)) {
+            std::fprintf(
+                stderr,
+                "[VAE] convT[%zu] %s lane 布局不支持 type=%s Cin=%lld K*Cout=%lld，要求 Q8_0、64 对齐输入和四行组\n",
+                bi, w->name, ggml_type_name(w->type), (long long)cin, (long long)j_n);
+            return false;
+        }
+        reorder_convt_weight_q8_0(w, s, wcat, lane);
+        if (q8) {
+            if (lane) {
+                auto& p = pending.emplace_back();
+                p.tensor = new_derived_2d(std::string(w->name) + "/wcat", GGML_TYPE_I8, cin / 32 * 136, j_n / 4);
+                p.bytes = std::move(wcat);
+                bytes += p.bytes.size();
+                ++lane_count;
+                continue;
+            }
             if (auto* t = repack(GGML_TYPE_Q8_0, cin, j_n, wcat.data(), w->name)) {
                 derived_.tensors.emplace(std::string(w->name) + "/wcat", t);
                 continue;
@@ -703,7 +731,8 @@ bool AudioVAE::ensure_derived_weights(VoxCPMBackend& backend, int alternate_thre
     }
     std::fprintf(stderr, "[VAE] repack=%s supported=%d q4=%zu q8=%zu bytes=%zu conversions=0 derive_ms=%.2f\n",
                  mode.c_str(), buft != nullptr, derived_.pointwise.size(),
-                 derived_.packed.size() - derived_.pointwise.size(), bytes, (ggml_time_us() - start) / 1000.);
+                 derived_.packed.size() - derived_.pointwise.size() + lane_count, bytes,
+                 (ggml_time_us() - start) / 1000.);
     derived_.ready = true;
     return true;
 }
@@ -1504,8 +1533,9 @@ ggml_tensor* AudioVAE::decode_tensor_l2(ggml_context* ctx, ggml_tensor* z, ggml_
 // 列恰为新增帧输出（Y'[(τ'+1)s+i]=w_i·x_new[τ']+w_{s+i}·(τ'==0 ? x_prev : …)）。
 ggml_tensor* AudioVAE::causal_transpose_conv1d_l2(ggml_context* ctx, ggml_tensor* x, ggml_tensor* wcat,
                                                   ggml_tensor* bias_f32, int stride, int64_t drop_head_cols) const {
-    const int64_t cin = wcat->ne[0];
-    const int64_t k_cout = wcat->ne[1];  // K*Cout
+    const bool lane = wcat->type == GGML_TYPE_I8;
+    const int64_t cin = lane ? wcat->ne[0] / 136 * 32 : wcat->ne[0];
+    const int64_t k_cout = lane ? wcat->ne[1] * 4 : wcat->ne[1];  // K*Cout
     const int64_t t_len = x->ne[1];
     const int K = 2 * stride;
     VOXCPM_ASSERT(x->ne[0] == cin);

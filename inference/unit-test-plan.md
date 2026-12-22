@@ -7,10 +7,12 @@
 运行 [run_tests.sh](run_tests.sh) 会配置并增量构建主机 Release 版本，然后按标签运行 CTest。
 
 ```bash
-./run_tests.sh                 # unit + graph，26 项
+./run_tests.sh                 # unit + graph，27 项
 ./run_tests.sh --integration   # 只跑真实资产测试，3 项
-./run_tests.sh --all           # 全部 29 项
+./run_tests.sh --all           # 全部 30 项
 ```
+
+x86_64 Linux 上安装 AArch64 交叉工具链和 QEMU 用户态模拟器（`qemu-aarch64` 或 `qemu-aarch64-static`）后，默认和 `--all` 还会执行 [ARM lane 回归](tests/vae_lane_arm_test.sh)。该测试在独立目录交叉构建并用 QEMU 运行真实 SDOT，须命中 `lane=1` 并与 ggml 逐位一致。缺少工具时明确报告跳过，原生 x86 只验证 lane 布局。单独执行 `bash tests/vae_lane_arm_test.sh` 时缺少依赖会失败。QCS8550 的 full 和流式对照仍须实测。
 
 默认模式关闭集成测试注册。用 `ctest --test-dir build-host -N` 查看本次构建注册的用例。
 
@@ -18,6 +20,7 @@
 |---|---|---|
 | unit | `tts-cli`、`seq-qc`、`dit-qc` | 参数、模型精度与影子选择，含 21 个 Q8_0 槽位 |
 | unit | `qc-env`、`qc-guard` | 在临时目录验证文件名回退、配置覆盖和模拟 ADB 的 L4 日志，不读取本机模型 |
+| unit | `qcs-profiles` | 检查 12 个实验组合、常用别名、环境隔离、L4 拒绝路径、行分配和中位轮汇总 |
 | unit | `dit-row-split`、`ar-control` | 分配边界和均分回退，生成上限与停止条件 |
 | unit | `prompt-feat`、`vae-stream-layout`、`vae-pipeline`、`timestretch` | 参考特征布局、历史帧、尾包、队列与变速 |
 | unit | `tokenizer`、`model-config`、`weight-store`、`io-utils` | 分词、采样率和步长、权重加载、输入输出与异常处理 |

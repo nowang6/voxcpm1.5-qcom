@@ -1,15 +1,17 @@
 #!/usr/bin/env bash
 set -euo pipefail
 unset QC_ENV LATENT_BAR DIT_Q8_COPY_EXPECT
-for key in {DIT,LM,PREFILL}_QC{,_SCOPE,_LAYERS} PREFILL_AUDIO_ONLY PREFILL_FMLAL VAE_REPACK VAE_STREAM_DW VAE_FUSE; do
+ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+mapfile -t p0_keys < <(sed -n "s/^P0(\([^,]*\),.*/\1/p" "$ROOT/src/p0-options.def")
+for key in {DIT,LM,PREFILL}_QC{,_SCOPE,_LAYERS} "${p0_keys[@]}"; do
     unset "$key" "VOXCPM_$key"
 done
-ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 # 在临时目录复现脚本相对路径。单测始终走文件名回退，集成测试显式链接 GGUF。
-mkdir -p "$tmp/inference/scripts" "$tmp/inference/src" "$tmp/models"
+mkdir -p "$tmp/inference/scripts/lib" "$tmp/inference/src" "$tmp/models"
 cp "$ROOT"/scripts/{qc_env.sh,guard_device_l4.sh} "$tmp/inference/scripts/"
+cp "$ROOT/scripts/lib/vae-options.sh" "$tmp/inference/scripts/lib/"
 cp "$ROOT/src/p0-options.def" "$tmp/inference/src/"
 cd "$tmp/inference"
 export MODEL=voxcpm1.5-0.5b-distill-unified-q4_0.gguf
