@@ -28,7 +28,7 @@ DEFAULT_CKPT = Path("/data/models/voxcpm1.5-0.5b-distill/k12_single_v1/final/mod
 DEFAULT_CKPT_SHA256 = "0b5c9f2ebc1cc2e46363e3209ee3b0ab7acca04e2203dd9b52a5dee6de1b464e"
 DISTILL_DIT_TOTAL = 91
 
-MOCK_NPZ = ROOT / "assets" / "mock" / "dit_distill.npz"  # 128 帧开环 FP32 参考
+MOCK_NPZ = ROOT / "assets" / "mock" / "references/cfg/k12_single_v1/dit.npz"
 TRAIN_LMDB = Path("/data/datasets/cfg-distill/voxcpm1.5/lmdb-v2-k12")
 DEV_LMDB = Path("/data/datasets/cfg-distill/voxcpm1.5/lmdb-v2-k12-val")
 
@@ -108,13 +108,14 @@ def sha256_file(path: Path) -> str:
 
 
 def git_commit() -> dict:
-    """当前提交与 dit-qat 工作区是否干净；记录到 manifest 便于追溯。"""
+    """当前提交与 dit-qat-distill 工作区是否干净；记录到 manifest 便于追溯。"""
     try:
         commit = subprocess.run(
             ["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True, text=True, check=True
         ).stdout.strip()
         status = subprocess.run(
-            ["git", "status", "--porcelain", "--", "dit-qat"], cwd=ROOT, capture_output=True, text=True, check=True
+            ["git", "status", "--porcelain", "--", "dit-qat-distill"],
+            cwd=ROOT, capture_output=True, text=True, check=True
         ).stdout.strip()
     except (OSError, subprocess.CalledProcessError):
         return {"commit": None, "dirty": None}

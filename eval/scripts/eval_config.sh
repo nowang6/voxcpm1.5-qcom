@@ -2,8 +2,9 @@
 # 串行和并行评测共用。保留调用者的 errexit 设置。
 # lint: no-set-e: run_full_eval.sh 自行检查各阶段退出码
 set -uo pipefail
+source "$(dirname "${BASH_SOURCE[0]}")/../../config/model-defaults.env" || return 1
 
-MODEL=${MODEL:-voxcpm1.5-0.5b-distill-unified-dit_fsq_lm10-f16-q4_0.gguf}
+MODEL=${MODEL:-$CFG_DEPLOY}
 DIT_QC=${DIT_QC:-${VOXCPM_DIT_QC:-off}}
 PREFILL_QC=${PREFILL_QC:-${VOXCPM_PREFILL_QC:-off}}
 LM_QC=${LM_QC:-${VOXCPM_LM_QC:-off}}

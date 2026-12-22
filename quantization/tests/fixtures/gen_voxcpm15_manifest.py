@@ -9,7 +9,7 @@
 用法（在 model-export 的 .venv 下，于 quantization/ 目录）:
     python tests/fixtures/gen_voxcpm15_manifest.py            # 写头文件
     python tests/fixtures/gen_voxcpm15_manifest.py --check-product \\
-        ../models/voxcpm1.5-0.5b-distill-unified-q4_0.gguf    # 只核对
+        ../models/voxcpm1.5-0.5b-cfg-k12_single_v1-q4_0.gguf    # 只核对
 生成后运行 clang-format -i tests/fixtures/voxcpm15_distill_manifest.h。
 """
 from __future__ import annotations
@@ -23,7 +23,9 @@ from pathlib import Path
 from gguf import GGUFReader
 
 HERE = Path(__file__).resolve().parent
-DEFAULT_FP16 = HERE.parents[2] / "models" / "voxcpm1.5-0.5b-distill-unified-fp16.gguf"
+ROOT = HERE.parents[2]
+MODELS = dict(line.split("=", 1) for line in (ROOT / "config/model-defaults.env").read_text().splitlines())
+DEFAULT_FP16 = ROOT / "models" / MODELS["CFG_FP16"]
 DEFAULT_OUT = HERE / "voxcpm15_distill_manifest.h"
 
 QK = 32  # Q4_0 / Q8_0 块大小：折叠后行宽须整除

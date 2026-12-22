@@ -1,10 +1,10 @@
 """逐帧逐步转储 10 步轨迹（FP32 教师、按布局伪量化的学生、可选模拟 ggml 激活处理的学生）。
 
-ggml 侧用 `VOXCPM_DIT_STEP_DUMP=<path> voxcpm-dit-replay <GGUF> <dit_distill.npz>` 得到 [N, steps, C·T]；
-本工具输出 x_fp32 / x_<layout> [/ x_emul] 均为 [N, steps+1, 64, 4]（索引 0 为 x0），按 dit_distill.npz 的帧序。
+ggml 侧用 `VOXCPM_DIT_STEP_DUMP=<path> voxcpm-dit-replay <GGUF> <dit.npz>` 得到 [N, steps, C·T]；
+本工具输出 x_fp32 / x_<layout> [/ x_emul] 均为 [N, steps+1, 64, 4]（索引 0 为 x0），按 dit.npz 的帧序。
 用于 docs/training-P-lr1e-6-degradation.md §5.4 的帧 13 归因。
 
-用法：cd dit-qat && python -m dit_qat.step_dump --layout P --out ../assets/qat/frame13/pytorch-steps.npz
+用法：cd dit-qat-distill && python -m dit_qat.step_dump --layout P --out ../assets/qat/frame13/pytorch-steps.npz
 """
 
 from __future__ import annotations

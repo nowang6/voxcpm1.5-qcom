@@ -1,6 +1,6 @@
 """本机真实产物的只读契约检查（TESTING_GUIDE §7 集成检查表）。
 
-依赖 assets/weights*/unified.safetensors 与 models/*.gguf，缺失时跳过；
+依赖 assets/weights/**/unified.safetensors 与 models/*.gguf，缺失时跳过；
 只用 safe_open / GGUFReader 读 header 与张量，不写任何文件。
 """
 
@@ -10,12 +10,12 @@ import gguf
 import pytest
 import torch
 from safetensors import safe_open
+from tools import common
 
-ROOT = Path(__file__).resolve().parents[2]
-OFFICIAL_SD = ROOT / "assets" / "weights" / "unified.safetensors"
-DISTILL_SD = ROOT / "assets" / "weights-distill" / "unified.safetensors"
-OFFICIAL_GGUF = ROOT / "models" / "voxcpm1.5-0.5b-unified-fp16.gguf"
-DISTILL_GGUF = ROOT / "models" / "voxcpm1.5-0.5b-distill-unified-fp16.gguf"
+OFFICIAL_SD = common.UNIFIED_WEIGHTS_PATH
+DISTILL_SD = common.UNIFIED_DISTILL_WEIGHTS_PATH
+OFFICIAL_GGUF = common.DEFAULT_GGUF_OFFICIAL
+DISTILL_GGUF = common.DEFAULT_GGUF_CFG
 CFG_KEYS = {f"dit.cfg_mlp.linear_{i}.{p}" for i in (1, 2) for p in ("weight", "bias")}
 
 

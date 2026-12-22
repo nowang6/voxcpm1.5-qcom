@@ -16,7 +16,7 @@ while read -r name expected; do
   [[ ! -v VOXCPM_PROFILE_OPS && ! -v VOXCPM_DIT_QC_LAYERS ]]
   [[ $VOXCPM_LM_QC == off && $VOXCPM_DIT_QC == cpu_q4 && $VOXCPM_DIT_QC_SCOPE == mlp ]]
   [[ $VOXCPM_DIT_MATMUL9 == all && $VOXCPM_DIT_ROW_SPLIT == auto ]]
-  [[ $model == *-qat-P-smoke-fsq_lm10-f16-q4_0.gguf ]]
+  [[ $model == *-qat-P-smoke-fsq_lm10.gguf ]]
   actual="$VOXCPM_PREFILL_QC $VOXCPM_PREFILL_FMLAL $VOXCPM_PREFILL_AUDIO_ONLY"
   actual+=" $VOXCPM_VAE_REPACK $VOXCPM_VAE_STREAM_DW $VOXCPM_VAE_FUSE $VOXCPM_VAE_Q8_LANE"
   [[ $actual == "$expected" ]]
@@ -36,7 +36,7 @@ AB repack_only on on all on on off
 CASES
 
 parse_request run
-[[ $model == *-unified-dit_fsq_lm10-f16-q4_0.gguf ]]
+[[ $model == *-cfg-k12_single_v1-dit_fsq_lm10.gguf ]]
 [[ $VOXCPM_DIT_QC == off && $VOXCPM_PREFILL_QC == off && $VOXCPM_LM_QC == off ]]
 parse_request bench
 [[ ${profiles[*]} == 'AB P1A' && $rounds == 5 ]]
@@ -100,6 +100,7 @@ if awk -v profile=deploy -f scripts/p0_split.awk "$tmp/P1A.split"; then exit 1; 
 mkdir -p "$tmp/inference" "$tmp/bin" "$tmp/assets/mock"
 echo mock >"$tmp/assets/zero_shot_prompt.txt"
 cp -r scripts "$tmp/inference/"
+cp -r ../config "$tmp/"
 cat >"$tmp/bin/taskset" <<'STUB'
 #!/usr/bin/env bash
 set -euo pipefail

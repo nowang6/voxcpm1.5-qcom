@@ -4,7 +4,6 @@
 # exit 0 = PASS。
 set -euo pipefail
 
-MODEL=${MODEL:-voxcpm1.5-0.5b-distill-unified-q4_0.gguf}
 DEV_DIR=/data/local/tmp/voxcpm-mp
 
 source "$(dirname "$0")/qc_env.sh"

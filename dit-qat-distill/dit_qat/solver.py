@@ -2,7 +2,8 @@
 
 镜像 model-export/tools/verify_distill.py:76-97（distill_solver_reference）与 dit/sampler.py:21-29
 （make_t_span）：FP32 网格 linspace(1,0,n+1) 经 sway=1 弯曲；每步单次前向，t 取 t_span[step]，
-dt 嵌入恒为零，w=2 烘焙；更新 x_next = x − (t − t_next)·v。assets/mock/dit_distill.npz 的 latent_ref
+dt 嵌入恒为零，w=2 烘焙；更新 x_next = x − (t − t_next)·v。
+assets/mock/references/cfg/k12_single_v1/dit.npz 的 latent_ref
 即由该参考在 CPU FP32 逐帧（B=1）生成。
 """
 

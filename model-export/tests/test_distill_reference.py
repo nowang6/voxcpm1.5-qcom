@@ -118,14 +118,12 @@ def test_detect_layout_rejects_wrong_types():
         detect_layout(bad)
 
 
-@pytest.mark.parametrize("name,layout", [("q4_0", "P"), ("fp16", "F")])
+@pytest.mark.parametrize("name,layout", [("CFG_Q4", "P"), ("CFG_FP16", "F")])
 def test_detect_layout_on_inservice_gguf(name, layout):
     """在役 GGUF 若存在，其 DiT 布局须分别识别为 P / F。"""
-    from pathlib import Path
-
     from gguf import GGUFReader
 
-    path = Path(__file__).resolve().parents[2] / "models" / f"voxcpm1.5-0.5b-distill-unified-{name}.gguf"
+    path = common.ROOT / "models" / common.MODEL_NAMES[name]
     if not path.exists():
         pytest.skip(f"{path.name} 不存在")
     tensors = {t.name[4:]: t for t in GGUFReader(str(path)).tensors if t.name.startswith("dit.")}

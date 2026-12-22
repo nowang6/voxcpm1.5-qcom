@@ -237,7 +237,7 @@ nvtx = [
 ]
 
 [[package]]
-name = "dit-qat"
+name = "dit-qat-distill"
 version = "0.1.0"
 source = { virtual = "." }
 dependencies = [

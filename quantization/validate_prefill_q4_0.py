@@ -6,10 +6,10 @@
 
 用法（在 model-export 的 .venv 下）:
     python ../quantization/validate_prefill_q4_0.py \
-        --gguf ../models/voxcpm1.5-0.5b-distill-unified-q4_0.gguf
+        --gguf ../models/voxcpm1.5-0.5b-cfg-k12_single_v1-q4_0.gguf
     # fp16 舍入基线（主验收轨自对照，应全零）：
     python ../quantization/validate_prefill_q4_0.py \
-        --gguf ../models/voxcpm1.5-0.5b-distill-unified-fp16.gguf
+        --gguf ../models/voxcpm1.5-0.5b-cfg-k12_single_v1-fp16.gguf
 """
 from __future__ import annotations
 
@@ -30,6 +30,7 @@ from feat import EncConfig, FeatureEncoderStep
 from gguf import GGUFReader
 from gguf.quants import dequantize
 from lm import BaseLMStep, LmConfig, PromptPrefill, ResidualLMStep, build_prefill_inputs
+from tools.common import DEFAULT_GGUF_CFG
 from tools.verify import (
     build_orig_base_lm_parts,
     build_orig_feat_encoder,
@@ -73,28 +74,52 @@ def count_distill_extra(names) -> int:
     return n
 
 
+# 独立于量化器，从声明展开受保护的 Q8_0 矩阵，同时用于类型和直方图验收。
+ATTENTION = ("self_attn.q", "self_attn.k", "self_attn.v", "self_attn.o")
+MLP = ("mlp.gate", "mlp.up", "mlp.down")
+
+
+def build_f16_groups() -> dict[str, set[str]]:
+    groups = {
+        "dit": {f"dit.decoder.layers.{i}.{p}_proj.weight" for i in range(1, 8) for p in MLP},
+        "fsq": {"fsq_layer.in_proj.weight", "fsq_layer.out_proj.weight"},
+        "enc-proj": {"enc_to_lm_proj.weight"},
+    }
+    for layer in range(24):
+        groups[f"base-{layer}"] = set()
+        for projection in ATTENTION + MLP:
+            matrix = f"base_lm.layers.{layer}.{projection}_proj.weight"
+            groups[f"base-{layer}"].add(matrix)
+            groups[f"base-{layer}-{projection.split('.')[1]}"] = {matrix}
+    return groups
+
+
+F16_GROUPS = build_f16_groups()
+
+
+def selected_matrices(groups) -> set[str]:
+    selected = set()
+    for group in groups:
+        weights = F16_GROUPS.get(group)
+        if not weights or selected.intersection(weights):
+            raise ValueError(f"无效的 quantize.keep_f16: {groups}")
+        selected.update(weights)
+    return selected
+
+
 def checked_f16_groups(reader: GGUFReader) -> set[str]:
     """只认可显式声明的实验。按模型结构逐张量核对，不能由候选直方图反推策略。"""
     field = reader.fields.get("quantize.keep_f16")
     if field is None:
         return set()
     names = field.contents().split(",")
+    selected = selected_matrices(names)
     groups = set(names)
-    projections = ("self_attn.q", "self_attn.k", "self_attn.v", "self_attn.o", "mlp.gate", "mlp.up", "mlp.down")
-    matrices = {
-        "dit": {f"dit.decoder.layers.{i}.{p}_proj.weight" for i in range(1, 8) for p in projections[4:]},
-        "fsq": {"fsq_layer.in_proj.weight", "fsq_layer.out_proj.weight"},
-        "enc-proj": {"enc_to_lm_proj.weight"},
-        **{f"base-{i}": {f"base_lm.layers.{i}.{p}_proj.weight" for p in projections} for i in range(24)},
-    }
-    if len(names) != len(groups) or groups - matrices.keys():
-        raise ValueError(f"无效的 quantize.keep_f16: {names}")
     types = {t.name: t.tensor_type.name for t in reader.tensors}
-    for group, weights in matrices.items():
-        expected = "F16" if group in groups else "Q8_0"
-        for key in weights:
-            if types.get(key) != expected:
-                raise ValueError(f"{key} 应为 {expected}，实得 {types.get(key)}")
+    for key in sorted(set().union(*F16_GROUPS.values())):
+        expected = "F16" if key in selected else "Q8_0"
+        if types.get(key) != expected:
+            raise ValueError(f"{key} 应为 {expected}，实得 {types.get(key)}")
     if "dit" in groups and any(v != "F16" for k, v in types.items() if k.startswith("dit.")):
         raise ValueError("DiT 全 F16 实验中仍存在其他精度")
     print(f"[QA] quantize.keep_f16={field.contents()}")
@@ -106,8 +131,9 @@ def expected_histograms(
 ) -> tuple[dict[str, int], dict[str, int]]:
     f16 = N_F16 + distill_extra
     if groups:
-        sub = 2 * ("fsq" in groups) + ("enc-proj" in groups) + 7 * sum(g.startswith("base-") for g in groups)
-        total = sub + 21 * ("dit" in groups)
+        selected = selected_matrices(groups)
+        sub = len(selected - F16_GROUPS["dit"])
+        total = len(selected)
         return (
             {"Q4_0": N_Q4_0, "Q8_0": N_Q8_0 - total, "F16": f16 + total},
             {"Q8_0": N_SUB_Q8_0 - sub, "F16": N_SUB_F16 + sub},
@@ -595,7 +621,7 @@ def main() -> None:
     ap.add_argument("--device", default="cpu")
     ap.add_argument(
         "--fp16",
-        default=str(Path(__file__).resolve().parent.parent / "models" / "voxcpm1.5-0.5b-distill-unified-fp16.gguf"),
+        default=str(DEFAULT_GGUF_CFG),
         help="主验收轨 fp16 对照模型 + embed_tokens 块级对照的输入 GGUF",
     )
     ap.add_argument(
@@ -642,7 +668,7 @@ def main() -> None:
         for name, expect in (
             ("base_lm.embed_tokens.weight", "Q8_0"),
             ("fsq_layer.in_proj.weight", "F16" if "fsq" in groups else "Q8_0"),
-            ("base_lm.layers.0.self_attn.v_proj.weight", "F16" if "base-0" in groups else "Q8_0"),
+            ("base_lm.layers.0.self_attn.v_proj.weight", "F16" if {"base-0", "base-0-v"} & groups else "Q8_0"),
         ):
             t = next(t for t in reader.tensors if t.name == name)
             assert t.tensor_type.name == expect, f"{name} 应为 {expect}，实得 {t.tensor_type.name}"

@@ -9,7 +9,7 @@
 | [导出与 CFG 蒸馏](../model-export/README.md) | 官方六项对拍、学生单步和十步轨迹最大绝对误差均为 0，门槛为 `1e-6` |
 | [默认量化](../quantization/README.md#验收快照) `q4_0` | L0 通过。L1 仅 13/15，`lm_hidden`、`seam_fsq` 超差。主机 L2 和默认配置 L4 未通过 |
 | 常规部署 `dit_fsq_lm10`（1,103.76 MiB） | L0、L1、主机 L2 和 L4 通过。首帧 mu cos 0.999373，141 帧正常停止 |
-| [DiT QAT](../dit-qat/README.md) P-smoke `fsq_lm10`（1,025.01 MiB） | 40 步检查点，主机 L2、L4 通过，仅用于链路和性能验证 |
+| [DiT 量化感知蒸馏](../dit-qat-distill/README.md) P-smoke `fsq_lm10`（1,025.01 MiB） | 40 步检查点，主机 L2、L4 通过，仅用于链路和性能验证 |
 | [推理回归](../inference/unit-test-plan.md) | 主机 30 项 CTest 全部通过，含 3 项真实资产集成测试 |
 
 ## 端侧验收与质量
@@ -113,7 +113,7 @@ CPU5～7 使用 performance，启动前频率分别为 2.8032、2.8032、3.1872 
 最终构建、同源输入和对照输出如下。板端的 `assets/smoke.npz` 对应主机的 `assets/out/p0/smoke.npz`。日志、画像和音频保存在本地 `assets/out/p0/results/`。未融合实验另存于 `assets/out/p0/unfused/`。
 
 ```text
-f16c163ac3cb6542b900b278a2566c03f42935374fa28a795ca36b29ae55a1fb  models/voxcpm1.5-0.5b-distill-qat-P-smoke-fsq_lm10-f16-q4_0.gguf
+f16c163ac3cb6542b900b278a2566c03f42935374fa28a795ca36b29ae55a1fb  models/voxcpm1.5-0.5b-cfg-qat-P-smoke-fsq_lm10.gguf
 12355b98cbfdf94b99062e8ec324bbda30efdbc0b1344ae3fc7df22a07e49b7e  inference/build-qcs8550/examples/tts-bin
 124575c58d7fa4459b6467cf1b8cf2b1f8ebdc1c4699625f0c031e4d5d0fd33e  inference/build-qcs8550/examples/voxcpm-prefill-forward
 e2e4034ee460c9f07a3f233f6f3f861cccb8609808b9812d7d3223332359dcf8  inference/build-qcs8550/examples/voxcpm-dit-replay

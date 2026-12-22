@@ -28,7 +28,7 @@ from dit import VoxCPMLocDiT, sample_patch
 from lm.prefill import STREAMING_PREFIX_LEN
 from vae import AudioVAE
 
-from tools.common import ASSETS, MOCK_DIR, decode_window, read_manifest
+from tools.common import ASSETS, MOCK_DIR, WEIGHTS_DIR, decode_window, read_manifest
 
 MANIFEST_PATH = MOCK_DIR / "manifest.json"
 OUT_DIR = ASSETS / "out"
@@ -67,8 +67,8 @@ def main() -> None:
         raise ValueError("录制窗口长度与推理配置不一致，请检查 mock")
 
     print(f"加载独立 AudioVAE + VoxCPMLocDiT（device={device}）…")
-    vae = AudioVAE.from_weights(ASSETS / "weights", device=device)
-    dit = VoxCPMLocDiT.from_weights(ASSETS / "weights", device=device)
+    vae = AudioVAE.from_weights(WEIGHTS_DIR, device=device)
+    dit = VoxCPMLocDiT.from_weights(WEIGHTS_DIR, device=device)
 
     # ---------------- sanity：捕获窗口 → 本仓 VAE（隔离 DiT） ----------------
     wav_sanity = decode_streaming(vae, ref_windows, patch_len)

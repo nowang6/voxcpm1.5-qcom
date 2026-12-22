@@ -1,6 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 source "$(dirname "$0")/qc_fixture.sh"
+for legacy in distill-unified distill-qat-P-smoke cfg-qat-P-smoke; do
+  (
+    MODEL=voxcpm1.5-0.5b-$legacy-q4_0.gguf
+    source scripts/qc_env.sh
+    [[ $DIT_QC == cpu_q4 && $DIT_Q8_COPY_EXPECT == 21 ]]
+  )
+done
 (
   source scripts/qc_env.sh
   [[ $DIT_QC == cpu_q4 ]]
@@ -12,7 +19,7 @@ source "$(dirname "$0")/qc_fixture.sh"
   check_dit_shadow </dev/null
 )
 (
-  MODEL=${MODEL/-distill/}
+  MODEL=${MODEL/cfg-k12_single_v1/official}
   source scripts/qc_env.sh
   [[ $DIT_QC == off ]]
 )
@@ -21,7 +28,7 @@ source "$(dirname "$0")/qc_fixture.sh"
   source scripts/qc_env.sh
   [[ $DIT_QC == off && $QC_ENV == *LM_QC=cpu_q8* ]]
 )
-for suffix in fp16 dit_fsq_lm10-f16-q4_0; do
+for suffix in fp16 dit_fsq_lm10 dit_fsq_lm10-f16-q4_0; do
   (
     MODEL=${MODEL/q4_0/$suffix}
     source scripts/qc_env.sh
@@ -34,7 +41,7 @@ done
   [[ $QC_ENV == *DIT_QC=cpu_q8*DIT_QC_SCOPE=all*DIT_QC_LAYERS=1,2* ]]
 )
 if (export MODEL=${MODEL/q4_0/fp16} LM_QC=cpu_q4; source scripts/qc_env.sh); then exit 1; fi
-if (MODEL=${MODEL/-distill/} DIT_QC=cpu_q4; source scripts/qc_env.sh); then exit 1; fi
+if (MODEL=${MODEL/cfg-k12_single_v1/official} DIT_QC=cpu_q4; source scripts/qc_env.sh); then exit 1; fi
 
 if (MODEL=unknown-no-local-copy.gguf; source scripts/qc_env.sh); then exit 1; fi
 
@@ -56,4 +63,34 @@ for invalid in VAE_Q8_LANE=yes VAE_FUSE=true VAE_REPACK=q88 UNKNOWN=on PREFILL_Q
 done
 for repack in off q4; do
   if (QC_ENV="VOXCPM_VAE_REPACK=$repack VOXCPM_VAE_Q8_LANE=on"; source scripts/qc_env.sh); then exit 1; fi
+done
+
+# 无主机副本时，与 qc_model_test.sh 的 P 布局相同，须允许显式重排。
+for suffix in cfg-qat-P-smoke-fsq_lm10 distill-qat-P-smoke-fsq_lm10-f16-q4_0; do
+  (
+    MODEL=voxcpm1.5-0.5b-$suffix.gguf
+    source scripts/qc_env.sh
+    [[ $QC_ENV == *DIT_QC=off*PREFILL_QC=off*LM_QC=off* && $DIT_Q8_COPY_EXPECT == 21 ]]
+  )
+  (
+    MODEL=voxcpm1.5-0.5b-$suffix.gguf
+    DIT_QC=cpu_q4
+    source scripts/qc_env.sh
+    [[ $QC_ENV == *DIT_QC=cpu_q4*PREFILL_QC=off*LM_QC=off* ]]
+    check_dit_shadow <<< "$SHADOW_LOG"
+    if check_dit_shadow </dev/null; then exit 1; fi
+  )
+  if (MODEL=voxcpm1.5-0.5b-$suffix.gguf LM_QC=cpu_q4; source scripts/qc_env.sh); then exit 1; fi
+done
+(
+  MODEL=${MODEL/q4_0/dit_fsq_lm10-q4_0}
+  source scripts/qc_env.sh
+  [[ $DIT_QC == cpu_q4 && $DIT_Q8_COPY_EXPECT == 21 ]]
+)
+for suffix in dit_fsq_lm10 dit_fsq_mat19; do
+  (
+    MODEL=voxcpm1.5-0.5b-official-$suffix.gguf
+    source scripts/qc_env.sh
+    [[ $QC_ENV == *DIT_QC=off*PREFILL_QC=off*LM_QC=off* ]]
+  )
 done

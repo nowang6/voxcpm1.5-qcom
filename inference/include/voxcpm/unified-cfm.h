@@ -285,7 +285,7 @@ class UnifiedCFM {
     }
     /** 调试（蒸馏分支）：set_trace_steps(true) 后 forward 收集每个 Euler 步更新后的 x，
      *  末项即返回值。调用方在 build_forward 前对各项 ggml_set_output，计算后 tensor_get。
-     *  用于逐步比较 ggml 执行路径与 PyTorch 参考（量化 QA §4.1 / dit-qat 帧 13 归因）。 */
+     *  用于逐步比较 ggml 执行路径与 PyTorch 参考（量化 QA §4.1 / dit-qat-distill 帧 13 归因）。 */
     void set_trace_steps(bool on) {
         trace_steps_ = on;
     }

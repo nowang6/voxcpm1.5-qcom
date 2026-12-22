@@ -222,3 +222,82 @@ def test_export_cli_rejects_conflicting_modes(monkeypatch):
     with pytest.raises(SystemExit) as exc:
         export_weights.main()
     assert exc.value.code == 2
+
+
+def test_experiment_cannot_replace_cfg_defaults(tmp_path, monkeypatch):
+    from tools import export_gguf, record_distill_dit
+
+    ckpt = tmp_path / "model.safetensors"
+    with pytest.raises(ValueError, match="--output"):
+        export(dit_weights=ckpt)
+    monkeypatch.setattr(sys, "argv", ["record_distill_dit", "--dit-weights", str(ckpt)])
+    with pytest.raises(SystemExit, match="2"):
+        record_distill_dit.main()
+    monkeypatch.setattr(sys, "argv", ["export_gguf", "--weights-dir", str(tmp_path)])
+    monkeypatch.setattr(export_gguf, "detect_use_distill", lambda _: True)
+    with pytest.raises(SystemExit, match="2"):
+        export_gguf.main()
+
+
+@pytest.mark.parametrize("distill", [False, True])
+def test_gguf_reserved_paths(tmp_path, monkeypatch, distill):
+    from tools import export_gguf
+
+    save_file({FLAG_KEY if distill else "x": torch.ones(1)}, tmp_path / "unified.safetensors")
+    monkeypatch.setattr(export_gguf, "export_unified", lambda *a, **kw: pytest.fail("覆盖默认 GGUF"))
+    for output in (None, common.DEFAULT_GGUF_CFG, common.DEFAULT_GGUF_OFFICIAL):
+        args = ["export_gguf", "--weights-dir", str(tmp_path)]
+        if output:
+            link = tmp_path / output.name
+            link.symlink_to(output)
+            args.extend(["--output", str(link)])
+        monkeypatch.setattr(sys, "argv", args)
+        with pytest.raises(SystemExit, match="2"):
+            export_gguf.main()
+
+
+def test_archive_names_and_override(tmp_path, monkeypatch):
+    from tools import export_gguf
+
+    names = []
+    monkeypatch.setattr(export_gguf, "export_unified", lambda path, name, **kw: names.append(name))
+    for folder, distill, expected in (
+        ("official", False, "Unified"),
+        ("cfg/k12_single_v1", True, "Distill-Unified"),
+        ("cfg-qat/P-smoke", True, "Distill-QAT-P-smoke"),
+    ):
+        weights = tmp_path / folder
+        weights.mkdir(parents=True)
+        save_file({FLAG_KEY if distill else "x": torch.ones(1)}, weights / "unified.safetensors")
+        args = ["export_gguf", "--weights-dir", str(weights), "--output", str(tmp_path / "other.gguf")]
+        monkeypatch.setattr(sys, "argv", args)
+        export_gguf.main()
+        assert names[-1] == f"VoxCPM1.5-0.5B-{expected}-fp16"
+        monkeypatch.setattr(sys, "argv", [*args, "--model-name", "custom"])
+        export_gguf.main()
+        assert names[-1] == "custom"
+
+
+def test_cross_mode_and_reference_guard(tmp_path, monkeypatch):
+    from tools import record_distill_dit
+
+    with pytest.raises(common.OutputConflict):
+        export(dit_weights=None, output=common.UNIFIED_DISTILL_WEIGHTS_PATH)
+    with pytest.raises(common.OutputConflict):
+        export(output=common.UNIFIED_WEIGHTS_PATH)
+    alias = tmp_path / "old.npz"
+    alias.symlink_to(record_distill_dit.REFERENCE)
+    monkeypatch.setattr(sys, "argv", ["record", "--weights-dir", str(tmp_path), "--out", str(alias)])
+    with pytest.raises(SystemExit, match="2"):
+        record_distill_dit.main()
+    # 旧参考仍是独立文件时也不能通过旧路径写入第二份参考。
+    monkeypatch.setattr(record_distill_dit, "MOCK_DIR", tmp_path)
+    legacy = tmp_path / "dit_distill.npz"
+    legacy.write_bytes(b"local")
+    monkeypatch.setattr(sys, "argv", ["record", "--out", str(legacy)])
+    with pytest.raises(SystemExit, match="2"):
+        record_distill_dit.main()
+    assert legacy.read_bytes() == b"local"
+    monkeypatch.setattr(sys, "argv", ["export", "--dit-weights", str(tmp_path / "experiment")])
+    with pytest.raises(SystemExit, match="2"):
+        export_weights.main()

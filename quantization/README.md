@@ -1,15 +1,17 @@
 # quantization —— VoxCPM1.5 统一 GGUF 离线量化与质量保障
 
-从同源 FP16 GGUF 生成混合精度 GGUF，按[量化验收标准](../docs/quantization-qa.md)验证文件和模型精度。以下命令在 `quantization/` 目录执行，默认验收 [VoxCPM1.5 CFG 蒸馏版](../README.md#1-导出模型和分词器)。
+从同源 FP16 GGUF 生成混合精度 GGUF，按[量化验收标准](../docs/quantization-qa.md)验证文件和模型精度。以下命令在 `quantization/` 目录执行，默认验收 [VoxCPM1.5 CFG 学生模型](../README.md#1-导出模型和分词器)。
 
 > L0 通过，L1 有 13/15 项通过，`lm_hidden` 和 `seam_fsq` 超差。主机 L2 已能运行，按原门槛未通过。默认量化版也未通过 L4，见[验收快照](#验收快照)。
 
 | 版本 | GGUF 张量数 | Q4_0 / Q8_0 / F16 | FP16 → 量化后大小 |
 |---|---:|---:|---:|
-| VoxCPM1.5 蒸馏版（k12_single_v1，当前目标） | 583 | 16 / 313 / 254 | 1615.00 → 890.95 MiB |
+| VoxCPM1.5 CFG 单分支模型（k12_single_v1，当前目标） | 583 | 16 / 313 / 254 | 1615.00 → 890.95 MiB |
 | VoxCPM1.5 官方版 | 579 | 16 / 313 / 250（dry-run 推算，未生成） | 约 1611 MiB → 约 887 MiB |
 
 另有两份 [FP16 分组实验](#lm10-选层依据)候选已通过 L0、L1 和主机 L2，原默认产物保持不变。其中 `dit_fsq_lm10` 保留 DiT、FSQ 与 10 个 Base LM 层的 F16 权重，大小 1,103.76 MiB，已通过主机和 [QCS8550 的 L4](../docs/architecture.md#74-qcs8550-复测记录voxcpm152026-12-20)。
+
+[单矩阵实验 mat19](#base-lm-矩阵级混合精度) 将 Base LM 保留 F16 的层内投影从 70 个降至 19 个，比 `lm10` 节省 100.66 MiB，已通过主机及 QCS8550 L4，语音质量待评测。
 
 ## 目录结构
 
@@ -24,7 +26,7 @@
 ├── third_party/ggml/         # vendored ggml（量化算法实现，纯 CPU 流程）
 ├── tests/                    # 快速单元测试（见下文「快速测试」，CTest 默认随构建编译）
 │   ├── cpp/                  #   策略 / DiT / keep-f16 / 布局 / 数值 / 并行（7 个 CTest 项）
-│   ├── fixtures/             #   VoxCPM1.5 蒸馏版 583 张量静态清单及其生成脚本
+│   ├── fixtures/             #   VoxCPM1.5 CFG 单分支模型 583 张量静态清单及其生成脚本
 │   ├── python/               #   L0/L1 校验纯函数单测（unittest）
 │   └── integration/          #   微型 GGUF + 真实 CLI 集成测试
 ├── validate_block_level.py   # L0：全文件反量化 vs fp16，格式理论上界 + 结构断言
@@ -55,10 +57,10 @@ cmake --build build -j$(nproc)                     # 连同快速单元测试（
 ## 量化
 
 ```bash
-# F16 → 在役 q4_0 策略产物（以 VoxCPM1.5 蒸馏版为例）
+# F16 → 在役 q4_0 策略产物（以 VoxCPM1.5 CFG 单分支模型为例）
 ./build/quantize \
-    --input ../models/voxcpm1.5-0.5b-distill-unified-fp16.gguf \
-    --output ../models/voxcpm1.5-0.5b-distill-unified-q4_0.gguf \
+    --input ../models/voxcpm1.5-0.5b-cfg-k12_single_v1-fp16.gguf \
+    --output ../models/voxcpm1.5-0.5b-cfg-k12_single_v1-q4_0.gguf \
     --threads 8
 
 ./build/quantize --input ... --type q8_0 --output ...   # Q8_0 基础策略，仍保留 DiT 精度规则
@@ -68,7 +70,7 @@ cmake --build build -j$(nproc)                     # 连同快速单元测试（
 | 参数 | 说明 | 默认 |
 |---|---|---|
 | `--type {q4_0\|q8_0}` | 基础量化类型，日常验收使用 `q4_0` | `q4_0` |
-| `--keep-f16 dit,fsq,enc-proj,base-23` | 仅用于 q4_0。可选 DiT、FSQ 两个投影、编码器输出投影、Base LM 指定层（从 0 计），组名用逗号分隔 | 空 |
+| `--keep-f16 dit,fsq,enc-proj,base-23` | 仅用于 q4_0。可选 DiT、FSQ 两个投影、编码器输出投影、Base LM 指定层（从 0 计）或[单个投影](#base-lm-矩阵级混合精度)，组名用逗号分隔 | 空 |
 | `--threads INT` / `--dry-run` | 并行线程 / 只统计 | 4 / 关 |
 
 ## 在役量化策略
@@ -89,7 +91,7 @@ cmake --build build -j$(nproc)                     # 连同快速单元测试（
 不整除块大小。折叠是纯 reshape，反量化后扁平元素序与原 F16 完全一致；折叠后行宽
 不整除 32 的走形状兜底（regular conv 降级 F16，其余原样保留并计入 `skipped_for_shape`）。
 
-表中只统计 GGUF 文件。设备端的[影子权重](../docs/shadow-weights.md)在加载后派生。蒸馏版 DiT 仅重排已有的 21 个 Q8_0 矩阵，官方版 DiT 影子关闭。保留 F16 分组的候选须关闭 DiT、Prefill 和 LM 三个影子开关。
+表中只统计 GGUF 文件。设备端的[影子权重](../docs/shadow-weights.md)在加载后派生。CFG 单分支模型 DiT 仅重排已有的 21 个 Q8_0 矩阵，官方版 DiT 影子关闭。保留 F16 分组的候选须关闭 DiT、Prefill 和 LM 三个影子开关。
 
 DiT 层保护沿用[架构决策 D4](../docs/architecture.md#8-设计决策记录)，仍须在 1.5 上重新校准。L0 核对全文件，L1 覆盖 prefill 和首步衔接。DiT 与 AudioVAE 的数值验证见[量化 QA](../docs/quantization-qa.md)。
 
@@ -130,9 +132,9 @@ cd ../model-export && source .venv/bin/activate && cd ../quantization
 
 | 组 | 入口 | 依赖 | 实测耗时 | 覆盖 |
 |---|---|---|---:|---|
-| C++ | `ctest`（`build/`） | 本工程 ggml 0.9.7、Threads | 7 项共 0.1 s | 583 张量静态清单逐项核对 `decide_tensor` 的类型与布局（含互换两层期望类型的反例自检）、DiT 21/44、8 种 `--keep-f16` 分组直方图与非法组拒绝、折叠/回退表与折叠前后逐字节一致、L0 上界内的量化数值与逐块断言、分块边界 × 线程数与单次参考逐字节一致；独立进程验证 NaN/Inf 拒绝路径 |
-| Python | `python -m unittest discover -s tests/python -v` | model-export 的 uv 环境 | 49 项约 1 s | `expected_histograms`、`checked_f16_groups`（含直方图正确但精度互换的反例）、`count_distill_extra`、L0 保留组/量化组/名称集合/report-only、L1 `gate_verdict` 三条合取与闭区间边界、`grid_flips` 与 `exact_flips` |
-| 集成 | `python -m unittest discover -s tests/integration -v` | 已构建的 `build/quantize`、同一 uv 环境 | 15 项约 0.4 s | 微型 GGUF（138 张量，真实命名）经真实 CLI 的默认/q8_0/`--keep-f16 dit,fsq` 产物对照手写预期；dry-run 不动哨兵文件且统计与实跑一致；线程 1/8 产物逐字节相同；架构字段保留；参数/格式报错均为退出码 1 |
+| C++ | `ctest`（`build/`） | 本工程 ggml 0.9.7、Threads | 7 项共 0.1 s | 583 张量静态清单逐项核对 `decide_tensor` 的类型与布局（含互换两层期望类型的反例自检）、DiT 21/44、9 种 `--keep-f16` 分组直方图与非法组拒绝、折叠/回退表与折叠前后逐字节一致、L0 上界内的量化数值与逐块断言、分块边界 × 线程数与单次参考逐字节一致；独立进程验证 NaN/Inf 拒绝路径 |
+| Python | `python -m unittest discover -s tests/python -v` | model-export 的 uv 环境 | 58 项约 0.6 s | Q8_0 尺度搜索与误差约束、`expected_histograms`、`checked_f16_groups`（含直方图正确但精度互换的反例）、`count_distill_extra`、L0 保留组/量化组/名称集合/report-only、L1 `gate_verdict` 三条合取与闭区间边界、`grid_flips` 与 `exact_flips` |
+| 集成 | `python -m unittest discover -s tests/integration -v` | 已构建的 `build/quantize`、同一 uv 环境 | 16 项约 0.5 s | 微型 GGUF（138 张量，真实命名）经真实 CLI 的默认/q8_0/`--keep-f16 dit,fsq` 产物对照手写预期，单投影保护逐张量比对原始字节。dry-run 不动哨兵文件且统计与实跑一致；线程 1/8 产物逐字节相同；架构字段保留；参数/格式报错均为退出码 1 |
 
 静态清单 `tests/fixtures/voxcpm15_distill_manifest.h` 由 `gen_voxcpm15_manifest.py` 按本页策略表独立推算（并与在役产物交叉核对 583/583 一致），模型更新后重新生成并复核；禁止用量化器输出覆盖。
 
@@ -148,15 +150,15 @@ cd ../model-export && source .venv/bin/activate && cd ../quantization
 
 以下记录 VoxCPM1.5 各产物在对应录制批次上的结果。
 
-### dit-qat 冒烟候选（2026-12-20，链路验证，不代表 QAT 质量）
+### dit-qat-distill 冒烟候选（2026-12-20，链路验证，不代表 QAT 质量）
 
-[dit-qat](../dit-qat/README.md#06-导出与推理链路p-smoke2026-12-20) 的 40 步冒烟检查点经 model-export 显式路径导出后量化，只有 DiT 第 1～7 层的 21 个 Q8_0 矩阵与在役不同。`voxcpm1.5-0.5b-distill-qat-P-smoke-q4_0.gguf`（16 / 313 / 254，890.95 MiB）：非 DiT 492/492 张量与默认 `q4_0` 逐字节一致，L0 通过（最差值同在役），L1 13/15 同在役，主机 L2 2 项 FAIL 同在役。`…-qat-P-smoke-fsq_lm10-f16-q4_0.gguf`（`--keep-f16 fsq,base-3,base-7,base-9,base-13,base-16,base-18,base-19,base-20,base-21,base-23`，16 / 241 / 326，1025.01 MiB）：非 DiT 与 `dit_fsq_lm10` 候选逐字节一致，主机与 QCS8550 L2 均 PASS，L4 通过（QCS8550 frame0 mu cos 0.999239）。`record_distill_dit --check --layout P` 对两份产物均识别布局 P 并逐张量同源。
+[dit-qat-distill](../dit-qat-distill/README.md#06-导出与推理链路p-smoke2026-12-20) 的 40 步冒烟检查点经 model-export 显式路径导出后量化，只有 DiT 第 1～7 层的 21 个 Q8_0 矩阵与在役不同。`voxcpm1.5-0.5b-cfg-qat-P-smoke-q4_0.gguf`（16 / 313 / 254，890.95 MiB）：非 DiT 492/492 张量与默认 `q4_0` 逐字节一致，L0 通过（最差值同在役），L1 13/15 同在役，主机 L2 2 项 FAIL 同在役。`…-qat-P-smoke-fsq_lm10.gguf`（`--keep-f16 fsq,base-3,base-7,base-9,base-13,base-16,base-18,base-19,base-20,base-21,base-23`，16 / 241 / 326，1025.01 MiB）：非 DiT 与 `dit_fsq_lm10` 候选逐字节一致，主机与 QCS8550 L2 均 PASS，L4 通过（QCS8550 frame0 mu cos 0.999239）。`record_distill_dit --check --layout P` 对两份产物均识别布局 P 并逐张量同源。
 
 ### VoxCPM1.5 蒸馏产物（2026-12-20，L0 通过，L1、主机 L2 未通过）
 
-产物 `../models/voxcpm1.5-0.5b-distill-unified-q4_0.gguf`（583 张量 = 官方 579 + `dit.cfg_mlp.*` 4；
+产物 `../models/voxcpm1.5-0.5b-cfg-k12_single_v1-q4_0.gguf`（583 张量 = 官方 579 + `dit.cfg_mlp.*` 4；
 **16 Q4_0 + 313 Q8_0 + 254 F16**，1615.00 → 890.95 MiB），fp16 基准为同日导出的
-`voxcpm1.5-0.5b-distill-unified-fp16.gguf`，学生检查点 `k12_single_v1/final`（sha256 `0b5c9f2e…`）。
+`voxcpm1.5-0.5b-cfg-k12_single_v1-fp16.gguf`，学生检查点 `k12_single_v1/final`（sha256 `0b5c9f2e…`）。
 环境：torch 2.15.0+cu132 / transformers 5.27.1，`prefill.npz` T=141（text 119 / audio 22，sha256 `e0ccb978…`），
 两次同机重录的 `prefill.npz` 逐位一致。当时采用 128 帧录制，重录间曾观察到 116～128 帧。旧工具未向原仓显式传入生成种子，原仓会重新抽取种子。修复后的复测见[导出回归记录](../model-export/README.md#导出回归记录)。
 复现命令见[主机回归](../docs/quantization-qa.md#1-主机回归)。
@@ -195,3 +197,67 @@ cd ../model-export && source .venv/bin/activate && cd ../quantization
 **适用范围**。贪心搜索未证明全局最优，选层和复验共用同一批录制，存在过拟合风险。其余层可用 Q8_0 的结论仅限于该组合在这批输入上通过既定门槛，不能据此推断任意文本上的语音质量无损。
 
 完整组合表与复现命令见 Git 历史中的实验原文，可用 `git show 2fb5c51:docs/precision-voxcpm15-20261220.md` 查看。
+
+### Base LM 矩阵级混合精度
+
+`--keep-f16 base-N` 保留整层的 7 个矩阵。`base-N-q`、`base-N-k`、`base-N-v`、`base-N-o` 分别保留注意力的四个投影，`base-N-gate`、`base-N-up`、`base-N-down` 分别保留 MLP 的三个投影。层号从 0 起。同一层可以指定多个不同的投影，不能和该整层重复声明。其余 Base LM 投影仍为 Q8_0。L0 和 L1 按 GGUF 的 `quantize.keep_f16` 逐个检查矩阵类型及直方图。
+
+以下命令从仓库根目录运行。实验候选保留 DiT 和 FSQ 的 F16 权重，推理时显式关闭三个影子开关。
+
+```bash
+source model-export/.venv/bin/activate
+prefix=models/voxcpm1.5-0.5b-cfg-k12_single_v1
+export FP16_GGUF="$prefix-fp16.gguf"
+export VOXCPM_PREFILL_QC=off VOXCPM_LM_QC=off VOXCPM_DIT_QC=off
+keep=dit,fsq,base-13-down,base-13-o,base-13-v,base-16-o,base-18-v,base-19-down,base-19-up,base-19-v,base-20-v,base-21-up,base-21-v,base-23-down,base-23-v,base-7-down,base-7-v,base-9-gate,base-9-k,base-9-up,base-9-v
+model="$prefix-dit_fsq_mat19.gguf"
+quantization/build/quantize --input "$FP16_GGUF" --type q4_0 --keep-f16 "$keep" --threads 8 --output "$model"
+bash quantization/run_qa.sh "$model"
+```
+
+#### mat19 实验记录（2026-12-22）
+
+从 `lm10` 保留的 70 个投影开始，每轮分别将一个 F16 矩阵改回默认 GGUF 中的 Q8_0。在 `prefill.npz` 上用 CUDA FP32 初筛，沿用 L1 相对误差、Pearson 和双 KV 门槛。首轮贪心路径依次优先选择节省字节多、末位与首步 FSQ 格点变化总数少、最大相对误差占门槛比例低的组合。最后剩余 19 个矩阵时，再单独量化一个都不能通过初筛。该路径未证明全局最优。
+另外两轮搜索使用固定随机种子 42，从每轮排名最靠前的至多四个可行选择中抽取一个，分别留下 24 和 18 个 F16 矩阵。按保留矩阵总参数量折算，相对全 Q8_0 的 Base LM 分别增加 39.96 和 36.45 MiB，均高于 `mat19` 的 32.93 MiB。两组仅作初筛。
+
+| Base LM 层号 | 保留 F16 的投影 |
+|---|---|
+| 7、23 | v、down |
+| 9 | k、v、gate、up |
+| 13 | v、o、down |
+| 16 | o |
+| 18、20 | v |
+| 19 | v、up、down |
+| 21 | v、up |
+
+第 3 层的 7 个投影全部恢复为 Q8_0。Base LM 共 168 个层内投影，其中 149 个为 Q8_0。相对 `lm10` 改变的 51 个矩阵与默认 Q8_0 权重逐字节一致，其余 532 个张量与 `lm10` 逐字节一致。整文件 Q4_0 / Q8_0 / F16 为 16 / 271 / 296，大小从 1,103.76 降至 1,003.10 MiB。SHA-256 为 `9ae80f0c9847485b12e7aec86f14483d63c9c2a54893a461a941b3c9c4c9419a`。
+
+`mat19` 通过 L0、L1 全部 15 项、单步辅验和主机 L2。`lm_hidden` 和 `seam_fsq` 相对误差分别为 1.37% 和 1.54%，预填末位和首步 FSQ 格点变化分别为 1 和 4。搜索与验收共用一批录制，存在过拟合风险，常规部署仍用 `lm10`。
+
+主机 L4 首帧 mu cos 为 0.999461，128 帧停止。QCS8550 的 L2 和 L4 均通过，首帧 mu cos 为 0.999377，137 帧停止。两端 cond0 最大误差为 0。同期板端 `lm10` 为 0.999239，133 帧停止。
+
+同批 `lm_steps.npz` 的 141 步 CPU 辅助回放如下，分母为 36,096 个 FSQ 潜变量。与此前 127 步记录分开统计。`mat53` 是同一路径中恢复 17 个 MLP 矩阵为 Q8_0 的中间候选。
+
+| 候选 | GGUF MiB | FSQ 格点变化 | 单步最多变化 | mu 平均 cos | mu 最低 cos |
+|---|---:|---:|---:|---:|---:|
+| lm10 | 1,103.76 | 509 | 21 | 0.99991125 | 0.99972028 |
+| mat53 | 1,040.01 | 544 | 25 | 0.99990849 | 0.99963085 |
+| mat19 | 1,003.10 | 576 | 26 | 0.99990841 | 0.99964508 |
+
+`mat19` 的格点变化比 `lm10` 多 67 个。两者的闭环停止位置也不同，仍需多文本评测 CER/WER、SIM、DNSMOS 和停止行为。
+
+[Q8_0 尺度对照](q8-scale-results.md)固定 mat19 布局。MSE 和激活感知两组均通过 L0，但未通过 L1 的 `lm_hidden`。保留 AbsMax 编码。
+[固定尺度误差补偿实验](q8-rounding-results.md)中，混合 GPTQ 对 77 个投影使用误差反馈，保留原始文件大小。主机和 QCS8550 的 L2、L4 均通过，128 条 K12 留出录音的 FSQ 格点变化比 mat19 少 13.55%。L1 最大误差余量缩小，仍为实验候选。
+
+[AWQ 通道缩放实验](q8-awq-results.md)中，仅缩放 Q/K/V 的留出集格点变化比 mat19 少 4.33%，但三组方案的 L1 均未通过。
+
+#### QCS8550 短句性能
+
+Ubuntu ARM64，CPU5～7 performance，3 线程，三个影子开关全关，九列 `all`，行分配 `auto`。固定克隆音色，文本“你好，欢迎体验 VoxCPM 语音合成模型。”，seed 42、10 步、tempo 0.85。两组交错各跑五轮，表中均取 RTF 中位轮。启动前 CPU 热区最高温度为 38.0～65.2 °C，全部通过四种形状的加权边界和 CPU 映射检查。组内五份 WAV 逐字节一致。
+
+| 版本 | 帧数 | Prefill ms | Decode ms | 合计 ms | 变速后时长 s | RTF | 双 LM ms/次 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| lm10 | 30 | 1,815 | 9,154 | 10,969 | 5.649932 | 1.941439 | 26.6 |
+| mat19 | 32 | 1,385 | 9,632 | 11,017 | 6.023878 | 1.828888 | 19.1 |
+
+`mat19` 的 Prefill 耗时降低 23.7%，双 LM 单步耗时降低 28.2%，RTF 降低 5.8%。该句多生成两帧，整句计算耗时增加 48 ms。以上结果限于本次短句，未验证长句。实验日志、音频与分组清单保存在本机 `assets/out/lm-matrix/19/`。

@@ -1,4 +1,4 @@
-"""六种 DiT 二维权重布局（dit-qat/README.md §2）及目标类型规则。
+"""六种 DiT 二维权重布局（dit-qat-distill/README.md §2）及目标类型规则。
 
 表内只计 DiT 的 65 个二维权重（9 个顶层矩阵 + 8 层 × 7）。26 个一维张量和 9 个顶层矩阵
 （输入、条件、输出三个投影及 time / delta_time / cfg 三个 MLP）始终 F16，不参与布局。

@@ -2,12 +2,12 @@
 
 影子权重是推理时为特定计算阶段准备的矩阵副本。同一个 BaseLM 的 MLP 矩阵，磁盘上是 Q8_0，prefill 用重排后的 Q8_0，逐帧解码用重新量化的 Q4_0。三者可以同时存在，GGUF 文件保持不变。
 
-**判断实际精度要看模型、阶段和派生日志。** 默认蒸馏版在 LM 单步和 DiT 都请求 `cpu_q4 + mlp`，只有 LM 单步会降到 Q4_0。
-VoxCPM1.5 蒸馏版在 P 布局下保留 44 个 F16 矩阵，仅重排第 1～7 层已有的 21 个 Q8_0 矩阵。QCS8550 已于 2026-12-20 核对 `q8_copy=21` 且转精度计数全零。
+**判断实际精度要看模型、阶段和派生日志。** 默认 CFG 单分支模型在 LM 单步和 DiT 都请求 `cpu_q4 + mlp`，只有 LM 单步会降到 Q4_0。
+VoxCPM1.5 CFG 单分支模型在 P 布局下保留 44 个 F16 矩阵，仅重排第 1～7 层已有的 21 个 Q8_0 矩阵。QCS8550 已于 2026-12-20 核对 `q8_copy=21` 且转精度计数全零。
 见 [QCS8550 双 LM 单步同精度重排实验](lm-repack-results.md)。两种实验范围均改变了闭环输出，P1-A 继续关闭 LM 影子。
 
-**FP16 和保留 F16 分组的候选默认三开关全关。** 必须显式设置 `VOXCPM_PREFILL_QC=off VOXCPM_LM_QC=off`，避免重新量化。DiT 全 F16 时必须设置 `VOXCPM_DIT_QC=off`。仅上游保留 F16、蒸馏 DiT 仍为 P 布局的候选（如 QAT `fsq_lm10`）可单独启用 `VOXCPM_DIT_QC=cpu_q4 VOXCPM_DIT_QC_SCOPE=mlp`，须核对 `q8_copy=21`、转精度计数全零并复验同配置 L4 和开环。
-VoxCPM1.5 官方 DiT 不走蒸馏版的精度保护，同样的参数会把全部 MLP 降为 Q4_0，官方版用 `VOXCPM_DIT_QC=off`。
+**FP16 和保留 F16 分组的候选默认三开关全关。** 必须显式设置 `VOXCPM_PREFILL_QC=off VOXCPM_LM_QC=off`，避免重新量化。DiT 全 F16 时必须设置 `VOXCPM_DIT_QC=off`。仅上游保留 F16、CFG 单分支 DiT 仍为 P 布局的候选（如 QAT `fsq_lm10`）可单独启用 `VOXCPM_DIT_QC=cpu_q4 VOXCPM_DIT_QC_SCOPE=mlp`，须核对 `q8_copy=21`、转精度计数全零并复验同配置 L4 和开环。
+VoxCPM1.5 官方 DiT 不走 CFG 单分支模型的精度保护，同样的参数会把全部 MLP 降为 Q4_0，官方版用 `VOXCPM_DIT_QC=off`。
 
 ## 在役配置与日志
 
@@ -17,7 +17,7 @@ VoxCPM1.5 官方 DiT 不走蒸馏版的精度保护，同样的参数会把全�
 export VOXCPM_PREFILL_QC=off VOXCPM_LM_QC=off VOXCPM_DIT_QC=off
 ```
 
-下面的配置仅用于复验默认蒸馏 `q4_0` 的影子派生。先在独立会话执行 L2，避免继承 prefill 影子设置。未通过 L4 时不得用该配置合成或测速。
+下面的配置仅用于复验默认 CFG-PTQ `q4_0` 的影子派生。先在独立会话执行 L2，避免继承 prefill 影子设置。未通过 L4 时不得用该配置合成或测速。
 
 ```bash
 unset VOXCPM_PREFILL_QC_LAYERS VOXCPM_LM_QC_LAYERS VOXCPM_DIT_QC_LAYERS
@@ -26,9 +26,9 @@ export VOXCPM_LM_QC=cpu_q4 VOXCPM_LM_QC_SCOPE=mlp
 export VOXCPM_DIT_QC=cpu_q4 VOXCPM_DIT_QC_SCOPE=mlp   # 官方 DiT 改为 off，保留 F16 分组时按上文设置
 ```
 
-在标准错误和标准输出中查找 `QC 影子派生`。下表来自 QCS8550 在 2026-12-20 的默认蒸馏版 L4 日志，仅用于核对派生行为。该配置的首帧 mu 未通过 L4。
+在标准错误和标准输出中查找 `QC 影子派生`。下表来自 QCS8550 在 2026-12-20 的默认 CFG 单分支模型 L4 日志，仅用于核对派生行为。该配置的首帧 mu 未通过 L4。
 
-| 阶段 | VoxCPM1.5 实测日志（默认 `q4_0` 蒸馏版） |
+| 阶段 | VoxCPM1.5 实测日志（默认 `q4_0` CFG 单分支模型） |
 |---|---|
 | Prefill 双 LM | `[BaseLM] q8_copy=168`，`[ResLM] q8_copy=56` |
 | Prefill FeatEncoder | `[FeatEnc] q8_copy=58` |
@@ -60,11 +60,11 @@ export VOXCPM_DIT_QC=cpu_q4 VOXCPM_DIT_QC_SCOPE=mlp   # 官方 DiT 改为 off，
 - `VOXCPM_DIT_FMLAL=off` 关闭九列 F16 内核，九列 I8MM 由 [VOXCPM_DIT_MATMUL9](../inference/README.md#dit-九列矩阵乘法) 独立选择，不改变影子精度。
 - `VOXCPM_DIT_ROW_SPLIT` 控制九列内核的[输出行分配](../inference/README.md#输出行按核加权voxcpm_dit_row_split)，影响耗时，不改变数值和影子精度。
 
-## 蒸馏 DiT 的精度保护
+## CFG 单分支 DiT 的精度保护
 
 旧版 VoxCPM-0.5B 的第 0 层 MLP 重量化实验表明，首帧正常时后续帧仍可能出现较大误差。改动派生策略后须做同源全帧回放。
 
-[保护逻辑](../inference/src/dit-qc.h)只适用于蒸馏模型。下表按默认 P 布局、未指定层号列出[实际派生范围](../inference/src/unified-cfm.cpp)。
+[保护逻辑](../inference/src/dit-qc.h)只适用于 CFG 单分支模型。下表按默认 P 布局、未指定层号列出[实际派生范围](../inference/src/unified-cfm.cpp)。
 
 | 请求 | 范围 | 结果 |
 |---|---|---|
@@ -74,7 +74,7 @@ export VOXCPM_DIT_QC=cpu_q4 VOXCPM_DIT_QC_SCOPE=mlp   # 官方 DiT 改为 off，
 | `cpu_q8` | `attn` | 仅供诊断，会将注意力矩阵转为 Q8_0，不用于部署 |
 | `cpu_q8` | `all` | 仅供诊断，会将 F16 候选转为 Q8_0，不用于部署 |
 
-VoxCPM1.5 蒸馏 DiT 为 65 个二维权重，44 个 F16、21 个 Q8_0。通用派生代码收集除两个 `cfg_mlp` 之外的候选矩阵，`cfg_mlp` 始终保留 F16。纯 FP16 文件或 `--keep-f16 dit` 导出的候选在精度保护路径下没有可重排的 Q8_0，派生被跳过。官方非蒸馏版不走这条保护路径。
+VoxCPM1.5 CFG 单分支 DiT 为 65 个二维权重，44 个 F16、21 个 Q8_0。通用派生代码收集除两个 `cfg_mlp` 之外的候选矩阵，`cfg_mlp` 始终保留 F16。纯 FP16 文件或 `--keep-f16 dit` 导出的候选在精度保护路径下没有可重排的 Q8_0，派生被跳过。官方非 CFG 单分支模型不走这条保护路径。
 
 ## 内存与执行顺序
 
@@ -86,5 +86,5 @@ VoxCPM1.5 蒸馏 DiT 为 65 个二维权重，44 个 F16、21 个 Q8_0。通用�
 
 - **缺少派生日志**时先检查开关、层号、I8MM 编译支持和 CPU REPACK 缓冲区。x86 主机会跳过派生。QCS8550 还要确认实际加载了同一构建的 `libggml-cpu.so.0` 及其链接目标。
 - **换板、重建或改配置**后，按 [QCS8550](../inference/README.md#qcs8550-l4-对拍) 或 [SM6650](../inference/README.md#sm6650-部署与合成) 的命令跑 L4。须同时满足 cond0 校验通过、首帧 mu cos ≥ 0.999、stop 正常触发。未通过的配置，其音频和 RTF 均无效。
-- **改动 DiT** 时，首帧 mu 只能验证 DiT 的输入。按[专项验收](quantization-qa.md#67-蒸馏-dit-专项验收)回放同源蒸馏参考并检查全部录制帧。
+- **改动 DiT** 时，首帧 mu 只能验证 DiT 的输入。按[专项验收](quantization-qa.md#67-cfg-单分支-dit-专项验收)回放同源 CFG 开环参考并检查全部录制帧。
 - **比较性能**时，每次只改一个变量。两组分别通过 L4 后再做[克隆合成 A/B](quantization-qa.md#33-比较两组性能)。保留默认 `VOXCPM_KV_MAX_LEN`，收缩 KV 容量可能改变浮点结果。

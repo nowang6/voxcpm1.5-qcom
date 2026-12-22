@@ -1,6 +1,6 @@
 """从原始录制输入生成蒸馏 DiT 开环 FP32 对拍数据，不修改官方 captures。
 
-默认用在役检查点与 assets/mock/dit_distill.npz。实验检查点（如 dit-qat 产物）用
+默认用在役检查点与 assets/mock/references/cfg/k12_single_v1/dit.npz。实验检查点（如 dit-qat-distill 产物）用
 --dit-weights / --weights-dir / --out 显式指定，生成独立参考，不覆盖在役文件。
 """
 
@@ -21,6 +21,8 @@ from tools.common import (
     MOCK_DIR,
     PASS_THRESHOLD,
     WEIGHTS_DISTILL_DIR,
+    OutputConflict,
+    guard_output,
     read_manifest,
     sha256_file,
 )
@@ -37,9 +39,9 @@ from tools.verify_distill import (
     distill_solver_reference,
 )
 
-REFERENCE = MOCK_DIR / "dit_distill.npz"
+REFERENCE = MOCK_DIR / "references/cfg/k12_single_v1/dit.npz"
 
-# 与 dit-qat 共用规则数据，三列依次为第 0 层 MLP、后续层 MLP、全部注意力矩阵。
+# 与 dit-qat-distill 共用规则数据，三列依次为第 0 层 MLP、后续层 MLP、全部注意力矩阵。
 LAYOUTS = json.loads((Path(__file__).resolve().parents[2] / "config/dit_layouts.json").read_text())
 TYPE_ORDER = ("F16", "Q8_0", "Q4_0")
 TOP_LEVEL = (
@@ -214,6 +216,17 @@ def main() -> None:
         help=f"参考文件路径；默认 {REFERENCE}，实验检查点须另给路径以免覆盖在役参考",
     )
     args = parser.parse_args()
+    if not args.check:
+        sources = (
+            (args.dit_weights, DISTILL_DIT_SAFETENSORS),
+            (args.weights_dir / "unified.safetensors", WEIGHTS_DISTILL_DIR / "unified.safetensors"),
+        )
+        try:
+            args.out = guard_output(
+                args.out, REFERENCE, sources, reserved=(MOCK_DIR / "dit_distill.npz",), option="--out",
+            )
+        except OutputConflict as exc:
+            parser.error(str(exc))
     torch.set_num_threads(4)
     data = generate(args.gguf, ckpt=args.dit_weights, weights_dir=args.weights_dir, layout=args.layout)
     if args.check:

@@ -100,6 +100,40 @@ class TestQuantizeCli(unittest.TestCase):
         self.assertIn("policy=79, shape=1", stats)
         self.assertIn("keep_f16: dit,fsq", self.stdouts["keep"])
 
+    def test_matrix_keep_changes_only_requested_weights(self):
+        from cli_common import reader_tensors
+
+        out = self.tmp_path / "matrix.gguf"
+        groups = "base-0-q,base-1-down"
+        proc = self.cli("--input", str(self.tiny), "--output", str(out), "--keep-f16", groups)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(GGUFReader(out).fields["quantize.keep_f16"].contents(), groups)
+        selected = {"base_lm.layers.0.self_attn.q_proj.weight", "base_lm.layers.1.mlp.down_proj.weight"}
+        original = reader_tensors(self.tiny)
+        default = reader_tensors(self.outputs["q4_0"])
+        actual = reader_tensors(out)
+        self.assertEqual(actual.keys(), default.keys())
+        self.assertTrue(selected <= actual.keys())
+        for name, tensor in actual.items():
+            expected = original[name] if name in selected else default[name]
+            self.assertEqual(tensor.tensor_type, expected.tensor_type, name)
+            self.assertEqual(tensor.data.tobytes(), expected.data.tobytes(), name)
+
+    def test_projection_groups_match_python_qa(self):
+        sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+        from validate_prefill_q4_0 import F16_GROUPS, selected_matrices
+
+        default = {t.name: t.tensor_type for t in GGUFReader(self.outputs["q4_0"]).tensors}
+        groups = [g for g in F16_GROUPS if g.startswith("base-0-")]
+        self.assertEqual(selected_matrices(groups), F16_GROUPS["base-0"])
+        for group in groups:
+            with self.subTest(group=group):
+                out = self.tmp_path / f"{group}.gguf"
+                proc = self.cli("--input", str(self.tiny), "--output", str(out), "--keep-f16", group)
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                changed = {t.name for t in GGUFReader(out).tensors if t.tensor_type != default[t.name]}
+                self.assertEqual(changed, selected_matrices([group]))
+
     # ---- 2. dry-run ----
     def test_dry_run_leaves_sentinel_and_matches_real_stats(self):
         sentinel = self.tmp_path / "sentinel.bin"

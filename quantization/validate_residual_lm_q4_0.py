@@ -12,7 +12,7 @@ randn input_embed / randn past_kv），与原仓库 fp32 参考
 
 用法（在 model-export 的 .venv 下）:
     python ../quantization/validate_residual_lm_q4_0.py \
-        --gguf ../models/voxcpm1.5-0.5b-distill-unified-q4_0.gguf
+        --gguf ../models/voxcpm1.5-0.5b-cfg-k12_single_v1-q4_0.gguf
 """
 from __future__ import annotations
 

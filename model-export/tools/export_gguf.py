@@ -3,7 +3,7 @@
 只依赖本仓代码，零 voxcpm 依赖：
     1. 用 vae.AudioVAEConfig() / dit.DitConfig() / lm.LmConfig() / feat.EncConfig()
        构建模型（结构与原仓对齐）；
-    2. from_weights 加载 assets/weights/unified.safetensors
+    2. from_weights 加载 assets/weights/official/unified.safetensors
        （由 `python -m tools.export_weights --official` 导出）；
     3. 提取权重写入单个 GGUF：
        - audio_vae.decoder.*（112 张量）：旧式 weight_norm（hook 机制）的
@@ -46,9 +46,13 @@ from torch.nn.utils.weight_norm import WeightNorm
 from vae import AudioVAE, AudioVAEConfig
 
 from tools.common import (
+    DEFAULT_GGUF_CFG,
+    DEFAULT_GGUF_OFFICIAL,
     WEIGHTS_DIR,
     WEIGHTS_DISTILL_DIR,
+    OutputConflict,
     detect_use_distill,
+    guard_output,
 )
 
 # GGUF 架构标识与张量名前缀（audio_vae.decoder.* / dit.* / lm 系 7 个前缀 / feat 系 2 个前缀）
@@ -338,7 +342,7 @@ def write_gguf_info_json(gguf_path: str, output_dir: str | None = None) -> str:
     return str(json_path)
 
 
-def parse_args() -> argparse.Namespace:
+def build_parser() -> argparse.ArgumentParser:
     """解析命令行参数（均有默认值，零参数即可按默认路径导出）。"""
     parser = argparse.ArgumentParser(
         description=(
@@ -352,8 +356,7 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--output", type=Path, default=None,
-        help="输出 GGUF 路径（默认按模式：<仓库根>/models/voxcpm1.5-0.5b-unified-fp16.gguf，"
-             "蒸馏版 voxcpm1.5-0.5b-distill-unified-fp16.gguf）",
+        help=f"输出 GGUF 路径（官方默认 {DEFAULT_GGUF_OFFICIAL}，CFG 默认 {DEFAULT_GGUF_CFG}）",
     )
     parser.add_argument(
         "--model-name", default=None,
@@ -363,7 +366,7 @@ def parse_args() -> argparse.Namespace:
         "--skip-info", action="store_true",
         help="跳过生成 <output>_info.json 验证信息",
     )
-    return parser.parse_args()
+    return parser
 
 
 def export_unified(
@@ -459,20 +462,28 @@ def export_unified(
 
 def main():
     """主函数：加载统一权重，提取各子模块张量写入 GGUF，并生成验证信息。"""
-    args = parse_args()
-    repo_root = Path(__file__).resolve().parent.parent.parent  # 仓库根 voxcpm1.5-qcom/
+    parser = build_parser()
+    args = parser.parse_args()
     weights_dir = args.weights_dir or WEIGHTS_DIR
     distill = detect_use_distill(weights_dir)
     if distill:
-        default_output = repo_root / "models" / "voxcpm1.5-0.5b-distill-unified-fp16.gguf"
-        default_name = "VoxCPM1.5-0.5B-Distill-Unified-fp16"
+        default, other = DEFAULT_GGUF_CFG, DEFAULT_GGUF_OFFICIAL
+        expected = WEIGHTS_DISTILL_DIR
+        name = "VoxCPM1.5-0.5B-Distill-Unified-fp16"
+        if weights_dir.resolve().parent.name == "cfg-qat":
+            name = f"VoxCPM1.5-0.5B-Distill-QAT-{weights_dir.resolve().name}-fp16"
     else:
-        default_output = repo_root / "models" / "voxcpm1.5-0.5b-unified-fp16.gguf"
-        default_name = "VoxCPM1.5-0.5B-Unified-fp16"
-    output_path = args.output or default_output
+        default, other = DEFAULT_GGUF_OFFICIAL, DEFAULT_GGUF_CFG
+        expected = WEIGHTS_DIR
+        name = "VoxCPM1.5-0.5B-Unified-fp16"
+    sources = ((weights_dir / "unified.safetensors", expected / "unified.safetensors"),)
+    try:
+        output_path = guard_output(args.output or default, default, sources, reserved=(other,))
+    except OutputConflict as exc:
+        parser.error(str(exc))
     export_unified(
         output_path,
-        args.model_name or default_name,
+        args.model_name or name,
         skip_info=args.skip_info,
         weights_dir=weights_dir,
     )

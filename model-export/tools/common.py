@@ -18,11 +18,14 @@ if TYPE_CHECKING:
 
 ROOT = Path(__file__).resolve().parent.parent.parent  # 仓库根 voxcpm1.5-qcom/
 ASSETS = ROOT / "assets"
-WEIGHTS_DIR = ASSETS / "weights"
+MODEL_NAMES = dict(line.split("=", 1) for line in (ROOT / "config/model-defaults.env").read_text().splitlines())
+DEFAULT_GGUF_CFG = ROOT / "models" / MODEL_NAMES["CFG_FP16"]
+DEFAULT_GGUF_OFFICIAL = ROOT / "models" / MODEL_NAMES["OFFICIAL_FP16"]
+WEIGHTS_DIR = ASSETS / "weights/official"
 UNIFIED_WEIGHTS_PATH = WEIGHTS_DIR / "unified.safetensors"
 # CFG 蒸馏权重目录（dit.* 91 张量，含 cfg_mlp 4 键；其余 8 组仍取官方 checkpoint）。
 # 独立于 base 的 weights/，verify/test_unified/test_dit/e2e 的 base 链不受影响。
-WEIGHTS_DISTILL_DIR = ASSETS / "weights-distill"
+WEIGHTS_DISTILL_DIR = ASSETS / "weights/cfg/k12_single_v1"
 UNIFIED_DISTILL_WEIGHTS_PATH = WEIGHTS_DISTILL_DIR / "unified.safetensors"
 # CFG 蒸馏权重（cfg-distill 训练产物：estimator 裸键名 safetensors，8 层 patch 4）。
 # k12_single_v1/final 为 cfg-distill/README 的默认检查点；换检查点时同步更新摘要并重录参考。
@@ -54,6 +57,24 @@ ORIG_LOCDIT_PY = VOXCPM_REPO / "voxcpm" / "modules" / "locdit" / "local_dit.py"
 ORIG_LOCENC_PY = VOXCPM_REPO / "voxcpm" / "modules" / "locenc" / "local_encoder.py"
 
 PASS_THRESHOLD = 1e-6  # 同权重同 dtype 复算，预期 bit 级一致
+
+
+class OutputConflict(ValueError):
+    """输出路径指向其他来源的在役产物。"""
+
+
+def guard_output(
+    output: Path, default: Path, sources: tuple[tuple[Path, Path], ...],
+    *, reserved: tuple[Path, ...] = (), option: str = "--output",
+) -> Path:
+    """默认产物只接受同源输入。通过兼容链接写入时保留链接。"""
+    target = output.resolve()
+    for path in (default, *reserved):
+        if target == path.resolve() or (target.exists() and path.exists() and target.samefile(path)):
+            if path != default or any(src.resolve() != expected.resolve() for src, expected in sources):
+                raise OutputConflict(f"请用 {option} 指定独立输出路径，不能覆盖 {path}")
+            return default
+    return output
 
 
 def validate_prompt(feat: torch.Tensor, manifest: dict | None = None) -> None:

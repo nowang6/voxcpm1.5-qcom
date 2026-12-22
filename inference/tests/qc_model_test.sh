@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 source "$(dirname "$0")/qc_fixture.sh"
-qat=voxcpm1.5-0.5b-distill-qat-P-smoke-fsq_lm10-f16-q4_0.gguf
+qat=$QAT_SMOKE
 for file in "$ROOT/../models/$MODEL" "$ROOT/../models/$qat" "$ROOT/../model-export/.venv/bin/activate"; do
   [[ -f $file ]] || { echo "缺少 QC 集成测试依赖 $file" >&2; exit 1; }
 done

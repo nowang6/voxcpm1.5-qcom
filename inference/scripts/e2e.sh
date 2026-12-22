@@ -7,7 +7,8 @@ set -euo pipefail
 BASE="$(cd "$(dirname "$0")/.." && pwd)"   # inference/
 
 # 可用 MODEL 指定其他 GGUF 文件名。
-MODEL=${MODEL:-voxcpm1.5-0.5b-distill-unified-q4_0.gguf}
+source "$BASE/../config/model-defaults.env"
+MODEL=${MODEL:-$CFG_Q4}
 
 TOK_MODEL=voxcpm-tokenizer.gguf
 DEV_DIR=/data/local/tmp/voxcpm-mp
@@ -34,7 +35,7 @@ step "1. 编译"
 
 # 发布前先用本次构建和同一 GGUF 验证 L2（L2 工具不读取影子开关），失败时不清理设备目录。
 # 注意：默认 q4_0 在现行 L2 门槛下未通过（见 quantization/README.md 的验收快照），
-# 需要 L2 通过的候选时用 MODEL=voxcpm1.5-0.5b-distill-unified-dit_fsq_lm10-f16-q4_0.gguf。
+# 需要 L2 通过的候选时用 MODEL=voxcpm1.5-0.5b-cfg-k12_single_v1-dit_fsq_lm10.gguf。
 ( cd "$BASE" && \
   ./build-host/examples/voxcpm-prefill-forward --threads 3 --model "../models/$MODEL" )
 

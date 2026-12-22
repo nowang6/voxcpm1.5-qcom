@@ -12,11 +12,11 @@
                                          lm_to_dit_proj.*/res_to_dit_proj.* → 原样
                                          feat_encoder.*           → 原样
                                          enc_to_lm_proj.*         → 原样
-    → assets/weights/unified.safetensors（617 张量，fp32）
+    → assets/weights/official/unified.safetensors（617 张量，fp32）
 
 CFG 蒸馏（默认）：dit.* 改由蒸馏 safetensors（estimator 裸键名，
 91 张量 = 87 同名覆盖 + cfg_mlp 4 键）整体提供，其余 8 组仍取官方 checkpoint
-（LM 栈/VAE 冻结未变）→ assets/weights-distill/unified.safetensors（621 张量，fp32）。
+（LM 栈/VAE 冻结未变）→ assets/weights/cfg/k12_single_v1/unified.safetensors（621 张量，fp32）。
 
 fp32 不降精度（DiT 侧 bf16→fp32 无损上转）；VAE weight_norm 旧式
 weight_g/weight_v 键名原样保留（load_state_dict 直接兼容，GGUF 导出时才合并）。
@@ -41,6 +41,8 @@ from .common import (
     DISTILL_DIT_TOTAL,
     UNIFIED_DISTILL_WEIGHTS_PATH,
     UNIFIED_WEIGHTS_PATH,
+    OutputConflict,
+    guard_output,
     load_distill_state_dict,
     load_orig_state_dict,
 )
@@ -85,7 +87,12 @@ def collect_dit_distill(path) -> dict[str, torch.Tensor]:
 
 
 def export(dit_weights=DISTILL_DIT_SAFETENSORS, output=None) -> None:
-    out_path = output or (UNIFIED_DISTILL_WEIGHTS_PATH if dit_weights else UNIFIED_WEIGHTS_PATH)
+    default, other = UNIFIED_WEIGHTS_PATH, UNIFIED_DISTILL_WEIGHTS_PATH
+    sources = ()
+    if dit_weights:
+        default, other = other, default
+        sources = ((Path(dit_weights), DISTILL_DIT_SAFETENSORS),)
+    out_path = guard_output(output or default, default, sources, reserved=(other,))
     out_path.parent.mkdir(parents=True, exist_ok=True)
 
     vae_payload = torch.load(AUDIOVAE_PTH, map_location="cpu", weights_only=True)
@@ -162,16 +169,19 @@ def main() -> None:
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument(
         "--official", dest="dit_weights", action="store_const", const=None,
-        help="使用官方 DiT，默认输出到 weights 目录",
+        help="使用官方 DiT，默认输出到 weights/official 目录",
     )
     mode.add_argument(
         "--dit-weights", type=Path, nargs="?", const=DISTILL_DIT_SAFETENSORS,
-        help=f"CFG 蒸馏 DiT 检查点（默认 {DISTILL_DIT_SAFETENSORS}），默认输出到 weights-distill 目录",
+        help=f"CFG 蒸馏 DiT 检查点（默认 {DISTILL_DIT_SAFETENSORS}），默认输出到 weights/cfg/k12_single_v1 目录",
     )
     parser.set_defaults(dit_weights=DISTILL_DIT_SAFETENSORS)
     parser.add_argument("--output", type=Path, help="输出 safetensors 路径（默认按模式选择）")
     args = parser.parse_args()
-    export(dit_weights=args.dit_weights, output=args.output)
+    try:
+        export(dit_weights=args.dit_weights, output=args.output)
+    except OutputConflict as exc:
+        parser.error(str(exc))
 
 
 

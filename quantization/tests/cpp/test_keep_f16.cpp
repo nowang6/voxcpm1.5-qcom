@@ -67,14 +67,9 @@ int main() {
 
     // ---- 直方图：每种分组对 583 项清单跑 decide_tensor ----
     const std::vector<std::pair<std::string, std::array<int64_t, 3>>> table = {
-        {"", {16, 313, 254}},
-        {"dit", {16, 292, 275}},
-        {"fsq", {16, 311, 256}},
-        {"enc-proj", {16, 312, 255}},
-        {"base-23", {16, 306, 261}},
-        {"dit,fsq", {16, 290, 277}},
-        {"fsq," + kLm10, {16, 241, 326}},
-        {"dit,fsq," + kLm10, {16, 220, 347}},
+        {"", {16, 313, 254}},         {"dit", {16, 292, 275}},          {"fsq", {16, 311, 256}},
+        {"enc-proj", {16, 312, 255}}, {"base-23", {16, 306, 261}},      {"base-0-v,base-23-gate", {16, 311, 256}},
+        {"dit,fsq", {16, 290, 277}},  {"fsq," + kLm10, {16, 241, 326}}, {"dit,fsq," + kLm10, {16, 220, 347}},
     };
     for (const auto& [groups, expected] : table) {
         c.begin("HIST");
@@ -115,6 +110,11 @@ int main() {
             expect.insert(prefix + "mlp." + p + "_proj.weight");
         }
         c.truth(std::set<std::string>(changed.begin(), changed.end()) == expect, "应恰为该层 7 个投影矩阵");
+        for (const auto& projection : {"q", "k", "v", "o", "gate", "up", "down"}) {
+            const std::string part = std::string(projection).size() == 1 ? "self_attn." : "mlp.";
+            c.eq(changed_names(groups + "-" + projection),
+                 std::vector<std::string>{prefix + part + projection + "_proj.weight"}, "只改变指定投影");
+        }
     }
     {
         c.begin("BOUND");
@@ -147,10 +147,17 @@ int main() {
         const char* message;
     };
     const std::vector<Reject> rejects = {
-        {"base-24", "invalid --keep-f16 group: base-24"}, {"base--1", "invalid --keep-f16 group: base--1"},
-        {"base-02", "invalid --keep-f16 group: base-02"}, {"base-+3", "invalid --keep-f16 group: base-+3"},
-        {"base-3x", "invalid --keep-f16 group: base-3x"}, {"base-", "invalid --keep-f16 group: base-"},
-        {"dit,dit", "duplicate --keep-f16 group: dit"},   {"foo", "unknown --keep-f16 group: foo"},
+        {"base-3-foo", "invalid --keep-f16 group: base-3-foo"},
+        {"base-3,base-3-q", "overlapping --keep-f16 group: base-3-q"},
+        {"base-3-up,base-3", "overlapping --keep-f16 group: base-3"},
+        {"base-24", "invalid --keep-f16 group: base-24"},
+        {"base--1", "invalid --keep-f16 group: base--1"},
+        {"base-02", "invalid --keep-f16 group: base-02"},
+        {"base-+3", "invalid --keep-f16 group: base-+3"},
+        {"base-3x", "invalid --keep-f16 group: base-3x"},
+        {"base-", "invalid --keep-f16 group: base-"},
+        {"dit,dit", "duplicate --keep-f16 group: dit"},
+        {"foo", "unknown --keep-f16 group: foo"},
         {"dit,,fsq", "unknown --keep-f16 group: "},
     };
     for (const Reject& r : rejects) {

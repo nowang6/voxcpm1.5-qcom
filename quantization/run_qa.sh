@@ -6,18 +6,19 @@
 #   4. L1 单步辅验（vs 原仓 fp32）
 #   5. L2 C++ 实现对拍（可选：inference 构建后生效，隔离实现差异）
 #
-# 用法（需先构建 quantize 并产出 models/<系列>-unified-{fp16,q4_0}.gguf）：
+# 用法（需先构建 quantize 并产出 models/<来源与实验名>-{fp16,q4_0}.gguf）：
 #   cd model-export && source .venv/bin/activate && cd ..
 #   ./quantization/run_qa.sh [候选产物.gguf] [--report-only]
-# 默认验收蒸馏候选（VoxCPM1.5）；fp16 基准按产物名自动联动（-q4_0.gguf → -fp16.gguf），
-# FP16_GGUF 显式覆盖（官方口径：./quantization/run_qa.sh models/voxcpm1.5-0.5b-unified-q4_0.gguf）。
+# 默认验收 CFG-PTQ 候选（VoxCPM1.5）；fp16 基准按产物名自动联动（-q4_0.gguf → -fp16.gguf），
+# FP16_GGUF 显式覆盖（官方口径：./quantization/run_qa.sh models/voxcpm1.5-0.5b-official-q4_0.gguf）。
 # SKIP_L2=1 显式跳过 L2（仅检查量化时使用；日志会标明"L2 未运行"）。
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+source "$ROOT/scripts/lib/model-paths.sh"
 MODELS="$ROOT/models"
 FP16_GGUF="${FP16_GGUF:-}"
-PRODUCT="$MODELS/voxcpm1.5-0.5b-distill-unified-q4_0.gguf"
+PRODUCT="$MODELS/$CFG_Q4"
 if [[ $# -gt 0 && "$1" != --* ]]; then
     PRODUCT="$1"
     shift
@@ -26,7 +27,9 @@ if [[ $# -gt 1 || ( $# -eq 1 && "$1" != --report-only ) ]]; then
     echo "用法: $0 [候选产物.gguf] [--report-only]" >&2
     exit 2
 fi
-[[ -n "$FP16_GGUF" ]] || FP16_GGUF="${PRODUCT/-q4_0.gguf/-fp16.gguf}"
+if [[ -z "$FP16_GGUF" ]]; then
+    FP16_GGUF=$(fp16_baseline "$PRODUCT")
+fi
 REPORT_ONLY="${1:-}"
 SKIP_L2="${SKIP_L2:-0}"
 PY="${PYTHON:-python}"

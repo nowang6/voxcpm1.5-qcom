@@ -22,8 +22,9 @@ from gguf import quantize as gguf_quantize
 
 REQUIRE_GGML = os.environ.get("DIT_QAT_REQUIRE_GGML") == "1"
 QT_BY_KIND = {"q8_0": QT.Q8_0, "q4_0": QT.Q4_0}
-FP16_GGUF = ROOT / "models" / "voxcpm1.5-0.5b-distill-unified-fp16.gguf"
-Q4_GGUF = ROOT / "models" / "voxcpm1.5-0.5b-distill-unified-q4_0.gguf"
+MODELS = dict(line.split("=", 1) for line in (ROOT / "config/model-defaults.env").read_text().splitlines())
+FP16_GGUF = ROOT / "models" / MODELS["CFG_FP16"]
+Q4_GGUF = ROOT / "models" / MODELS["CFG_Q4"]
 
 
 @pytest.fixture(scope="session")

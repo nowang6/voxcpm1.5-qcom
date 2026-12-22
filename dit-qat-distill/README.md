@@ -1,4 +1,6 @@
-# VoxCPM1.5 蒸馏 DiT 量化感知训练方案
+# VoxCPM1.5 第二阶段 · DiT 量化感知蒸馏
+
+本阶段冻结[第一阶段 CFG 学生](../cfg-distill/README.md)作为教师，训练同结构的伪量化学生匹配教师速度场。PTQ 回放提供同布局的免训练对照。见[两阶段蒸馏](../docs/distillation.md)、[模型命名](../docs/model-variants.md)和[实验检查点导出](../model-export/README.md#实验检查点)。
 
 [下一轮 W8A8 训练与验收方案](docs/qat-w8a8-plan.md)涵盖 P 布局激活模拟补测、A 布局 56 个矩阵的训练对照及板端验收；训练侧能力与六组短程对照已完成（§0.8，方案 §6）。
 
@@ -9,13 +11,13 @@
 ### 0.1 环境
 
 ```bash
-cd dit-qat && uv sync && source .venv/bin/activate     # Python 3.12，torch 2.15.0，gguf 0.19.0
+cd dit-qat-distill && uv sync && source .venv/bin/activate     # Python 3.12，torch 2.15.0，gguf 0.19.0
 ```
 
-本工程不装为包，CLI 一律从 `dit-qat/` 目录以 `python -m dit_qat.xxx` 运行。模型定义不 vendoring：`env.locdit_module()` 用合成包按文件加载 cfg-distill 的 `local_dit.py` 与 `minicpm4/{config,cache,model}.py`（镜像 `model-export/tools/common.py:103-211`），绕过 `voxcpm/__init__.py`（→ transformers）和 `locdit/__init__.py`（→ `torch.func`）。LMDB 读取移植自 `cfg-distill/scripts/train_voxcpm_distill.py:41-194`。
+本工程不装为包，CLI 一律从 `dit-qat-distill/` 目录以 `python -m dit_qat.xxx` 运行。模型定义不 vendoring：`env.locdit_module()` 用合成包按文件加载 cfg-distill 的 `local_dit.py` 与 `minicpm4/{config,cache,model}.py`（镜像 `model-export/tools/common.py:103-211`），绕过 `voxcpm/__init__.py`（→ transformers）和 `locdit/__init__.py`（→ `torch.func`）。LMDB 读取移植自 `cfg-distill/scripts/train_voxcpm_distill.py:41-194`。
 
 ```
-dit-qat/
+dit-qat-distill/
 ├── pyproject.toml / .python-version / .gitignore
 ├── dit_qat/
 │   ├── env.py        路径常量、合成包加载、精度设置（TF32 关、matmul 最高精度、SDPA 固定 MATH 后端）
@@ -48,8 +50,8 @@ pytest -q                    # + slow：真实检查点逐帧复现全部 latent
 ruff check .                 # 根 ruff.toml，行宽 120
 
 # PTQ 回放（CPU 与参考位级可比；F 用 fp16.gguf，P 用默认 q4_0.gguf，二者 DiT 布局分别就是 F 与 P）
-python -m dit_qat.ptq_replay --layout F --out runs/ptq/F --gguf ../models/voxcpm1.5-0.5b-distill-unified-fp16.gguf
-python -m dit_qat.ptq_replay --layout P --out runs/ptq/P --gguf ../models/voxcpm1.5-0.5b-distill-unified-q4_0.gguf
+python -m dit_qat.ptq_replay --layout F --out runs/ptq/F --gguf ../models/voxcpm1.5-0.5b-cfg-k12_single_v1-fp16.gguf
+python -m dit_qat.ptq_replay --layout P --out runs/ptq/P --gguf ../models/voxcpm1.5-0.5b-cfg-k12_single_v1-q4_0.gguf
 python -m dit_qat.ptq_replay --layout A --out runs/ptq/A          # M/A/B/C 无 GGUF 可对拍，只对 ggml / gguf.quants
 
 # QAT（完整：--num_iters auto = floor(2·3,663,405/256) = 28,620，前半单步后半联合，每 500 步评估）
@@ -78,7 +80,7 @@ python -m dit_qat.train --layout P --save_path runs/P-full --lr 1e-7 --fix_block
 
 # 导出核对：step_0000000 与检查点等价，应与同布局 GGUF 逐字节一致；final 只记录（训练后自然不同）
 python -m dit_qat.export --ckpt runs/smoke/P/step_0000000/model.safetensors --layout P \
-    --gguf ../models/voxcpm1.5-0.5b-distill-unified-q4_0.gguf --require_parity
+    --gguf ../models/voxcpm1.5-0.5b-cfg-k12_single_v1-q4_0.gguf --require_parity
 
 # 逐步归因：ggml 侧 VOXCPM_DIT_STEP_DUMP=<path> inference/build-host/examples/voxcpm-dit-replay <GGUF> <npz>，
 # PyTorch 侧输出 FP32 / 伪量化 / 模拟 ggml 激活处理的逐步轨迹
@@ -128,20 +130,20 @@ GPU 冒烟（RTX 5060 Ti 16 GB）：预检恒等 0、前向值核对通过、第
 
 ### 0.6 导出与推理链路（P-smoke，2026-12-20）
 
-用 40 步冒烟检查点 `runs/smoke/P/final`（sha256 `a91208b4…`，仅 21 个 Q8_0 矩阵与 PTQ 不同，其余 70 个张量逐字节不变）打通全链路。**冒烟只验证链路，其数值接近 PTQ，不代表 QAT 质量。** 实验目录 `assets/qat/P-smoke/`（不入库），GGUF 在 `models/voxcpm1.5-0.5b-distill-qat-P-smoke-{fp16,q4_0,fsq_lm10-f16-q4_0}.gguf`。model-export 的显式路径用法见[实验检查点](../model-export/README.md#实验检查点)。
+用 40 步冒烟检查点 `runs/smoke/P/final`（sha256 `a91208b4…`，仅 21 个 Q8_0 矩阵与 PTQ 不同，其余 70 个张量逐字节不变）打通全链路。**冒烟只验证链路，其数值接近 PTQ，不代表 QAT 质量。** 统一权重目录 `assets/weights/cfg-qat/P-smoke/`（不入库），GGUF 在 `models/voxcpm1.5-0.5b-cfg-qat-P-smoke-{fp16,q4_0,fsq_lm10}.gguf`。model-export 的显式路径用法见[实验检查点](../model-export/README.md#实验检查点)。
 
-**导出**：`export_weights --dit-weights … --output`（621 张量）→ `verify_distill` 三腿 max|Δ|=0 → `export_gguf`（583 张量）→ `record_distill_dit --out --layout F` 生成 128 帧独立 FP32 参考，`checkpoint_sha256` 取自实际检查点。回归：默认检查点走显式路径生成的参考与 `assets/mock/dit_distill.npz` 九个数组逐元素一致。`step_0000000` 经 `export_weights` 后与在役 `weights-distill/unified.safetensors` 相比，617/621 张量逐位一致，4 个一维偏置共 12 个元素相差 ≤ 3e-8（F16 次正规预舍入，§0.3），GGUF 层面 91/91 一致。
+**导出**：`export_weights --dit-weights … --output`（621 张量）→ `verify_distill` 三腿 max|Δ|=0 → `export_gguf`（583 张量）→ `record_distill_dit --out --layout F` 生成 128 帧独立 FP32 参考，`checkpoint_sha256` 取自实际检查点。回归：默认检查点走显式路径生成的参考与 `assets/mock/references/cfg/k12_single_v1/dit.npz` 九个数组逐元素一致。`step_0000000` 经 `export_weights` 后与在役 `weights/cfg/k12_single_v1/unified.safetensors` 相比，617/621 张量逐位一致，4 个一维偏置共 12 个元素相差 ≤ 3e-8（F16 次正规预舍入，§0.3），GGUF 层面 91/91 一致。
 
 **量化**（`quantize.cpp`，P 布局即默认 DiT 规则）：
 
 | 产物 | keep-f16 | Q4_0 / Q8_0 / F16 | 大小 | 字节核对 |
 |---|---|---|---:|---|
-| `qat-P-smoke-q4_0` | 无 | 16 / 313 / 254 | 890.95 MiB | 非 DiT 492/492 对默认 `q4_0` 一致 |
-| `qat-P-smoke-fsq_lm10-f16-q4_0` | `fsq,base-3,7,9,13,16,18,19,20,21,23` | 16 / 241 / 326 | 1025.01 MiB | 非 DiT 492/492 对 `dit_fsq_lm10` 一致 |
+| `cfg-qat-P-smoke-q4_0` | 无 | 16 / 313 / 254 | 890.95 MiB | 非 DiT 492/492 对默认 `q4_0` 一致 |
+| `cfg-qat-P-smoke-fsq_lm10` | `fsq,base-3,7,9,13,16,18,19,20,21,23` | 16 / 241 / 326 | 1025.01 MiB | 非 DiT 492/492 对 `dit_fsq_lm10` 一致 |
 
 两者 DiT 91/91 互相一致；对在役 GGUF 只有 21 个可训练矩阵不同。`record_distill_dit --check --layout P` 识别布局 P（44/21/0）并逐张量同源通过；`ptq_replay --gguf` 对 QAT 产物字节对拍 91/91（quantize.cpp、ggml 0.9.7/0.22.0 `_ref`、gguf 包四方一致，`forward_value_ok`），即伪量化前向值就是产物字节。
 
-**L0/L1/L2**：`run_qa.sh` 对 `qat-P-smoke-q4_0` L0 通过（最差值与在役相同），L1 13/15 同在役（`lm_hidden` 2.82e-2、`seam_fsq` 3.71e-2，非 DiT 字节一致所致），主机 L2 2 项 FAIL 同在役；`fsq_lm10` 变体主机 L2 与 QCS8550 L2 均 PASS。
+**L0/L1/L2**：`run_qa.sh` 对 `cfg-qat-P-smoke-q4_0` L0 通过（最差值与在役相同），L1 13/15 同在役（`lm_hidden` 2.82e-2、`seam_fsq` 3.71e-2，非 DiT 字节一致所致），主机 L2 2 项 FAIL 同在役；`fsq_lm10` 变体主机 L2 与 QCS8550 L2 均 PASS。
 
 **L4**（cond0 全部通过，stop=1）：
 
@@ -156,7 +158,7 @@ GPU 冒烟（RTX 5060 Ti 16 GB）：预检恒等 0、前向值核对通过、第
 
 同一份默认策略 `q4_0` 在 QCS8550 全关时通过、开在役影子时失败，说明默认版 L4 未过的首帧 mu 偏差来自 LM MLP → Q4_0 的运行时影子，而不是文件里的 Q8_0。
 
-**蒸馏开环**（`voxcpm-dit-replay`，128 帧连续有限；① 对候选自身 FP32，② 对原冻结教师 `assets/mock/dit_distill.npz`）：
+**单分支 DiT 开环**（`voxcpm-dit-replay`，128 帧连续有限；① 对候选自身 FP32，② 对原冻结教师 `assets/mock/references/cfg/k12_single_v1/dit.npz`）：
 
 | 平台 / 配置 | 模型 | 比较 | mean | min | 最差帧 |
 |---|---|---|---:|---:|---:|
@@ -219,7 +221,7 @@ PyTorch 侧：伪量化前向对 FP32 主权重 mean 0.999656、min 0.964849@67�
 ## 1. 先隔离两种误差
 
 - **首帧 mu 来自上游。** [默认量化版](../quantization/README.md#验收快照)的 L1 有 `lm_hidden`、`seam_fsq` 超差，主机 L2 未过，主机与 QCS8550 的 L4 首帧 mu cos 分别为 0.998857 和 0.998910。首帧 mu 在 DiT 前生成，更新 DiT 无法修复。该版只用于定位问题。
-- **DiT 本身也有风险。** [主机开环索引 13](../docs/quantization-qa.md#67-蒸馏-dit-专项验收)已有明显偏差。固定 mu、cond、x0 比较全 F16、现有混合精度与新方案，逐步找出首次偏离。录制数据只做回归，不据此训练、选模或定门槛。
+- **DiT 本身也有风险。** [主机开环索引 13](../docs/quantization-qa.md#67-cfg-单分支-dit-专项验收)已有明显偏差。固定 mu、cond、x0 比较全 F16、现有混合精度与新方案，逐步找出首次偏离。录制数据只做回归，不据此训练、选模或定门槛。
 - **九列性能需要重测。** 每轮 1 个条件 token、4 个 cond 和 4 个带噪 latent，单分支求解 10 步。旧五列内核不命中。[QCS8550 记录](../docs/architecture.md#74-qcs8550-复测记录voxcpm152026-12-20)中默认版每轮 418 ms，DiT 占 332 ms，RTF 2.287 因 L4 失败仅供诊断。通过 L4 的 `dit_fsq_lm10` 三开关全关，RTF 6.106，须重新拆分耗时。两行的差值不能归因于 DiT。
 
 每轮音频为 7056 / 44100 = 160 ms，0.85 倍速后约 188.2 ms。按每句 N 轮估算，实时所需的 DiT 平均预算约为 `188.2 − (prefill + 非 DiT decode) / N` 毫秒。若该值非正，单独优化 DiT 无法达到实时，应另立上游性能实验。最终 RTF 用实际 WAV 时长。
@@ -234,7 +236,7 @@ PyTorch 侧：伪量化前向对 FP32 主权重 mean 0.999656、min 0.964849@67�
 
 ## 2. 对照组和实验顺序
 
-已从本机 `*-dit_fsq_lm10-f16-q4_0.gguf` 核对，除 DiT 外相对默认版恢复了 FSQ 两个投影和 BaseLM 第 **3、7、9、13、16、18、19、20、21、23** 层的 70 个矩阵（从 0 计）。各组锁定全部 492 个非 DiT 张量的名称、形状、类型和数据字节。完整 GGUF 共 583 个张量，基线 F16 / Q8_0 / Q4_0 为 347 / 220 / 16。
+已从本机 `*-dit_fsq_lm10.gguf` 核对，除 DiT 外相对默认版恢复了 FSQ 两个投影和 BaseLM 第 **3、7、9、13、16、18、19、20、21、23** 层的 70 个矩阵（从 0 计）。各组锁定全部 492 个非 DiT 张量的名称、形状、类型和数据字节。完整 GGUF 共 583 个张量，基线 F16 / Q8_0 / Q4_0 为 347 / 220 / 16。
 
 表内只计 DiT 的 65 个二维权重。Q8、Q4 均指 ggml 的 `_0` 格式。26 个一维张量和 9 个顶层矩阵始终 F16，后者包括输入、条件、输出三个投影及 time、delta_time、cfg 三个 MLP 各两个矩阵。首轮聚焦每层处理九列的 decoder，保留条件路径精度。
 
@@ -258,7 +260,7 @@ PyTorch 侧：伪量化前向对 FP32 主权重 mean 0.999656、min 0.964849@67�
 
 计划新增独立 uv 子工程，先激活本目录的 `.venv`。复用 [cfg-distill](../cfg-distill/README.md) 的 LocDiT、LMDB 读取和检查点格式。导出、量化、推理仍独立构建。
 
-- 教师和学生均严格加载 `/data/models/voxcpm1.5-0.5b-distill/k12_single_v1/final/model.safetensors` 的 91 个张量。本机 SHA-256 为 `0b5c9f2ebc1cc2e46363e3209ee3b0ab7acca04e2203dd9b52a5dee6de1b464e`，与 `assets/mock/dit_distill.npz` 一致。保留已学得的 cfg_mlp，不再零初始化。教师冻结、eval、无梯度、FP32 单路前向。学生只更新表中目标量化矩阵，其余参数冻结。
+- 教师和学生均严格加载 `/data/models/voxcpm1.5-0.5b-distill/k12_single_v1/final/model.safetensors` 的 91 个张量。本机 SHA-256 为 `0b5c9f2ebc1cc2e46363e3209ee3b0ab7acca04e2203dd9b52a5dee6de1b464e`，与 `assets/mock/references/cfg/k12_single_v1/dit.npz` 一致。保留已学得的 cfg_mlp，不再零初始化。教师冻结、eval、无梯度、FP32 单路前向。学生只更新表中目标量化矩阵，其余参数冻结。
 - 根目录 `/data/datasets/cfg-distill/voxcpm1.5/` 下，`lmdb-v2-k12` 训练集有 3,663,405 个 patch，`lmdb-v2-k12-val` 有 500 句、20,152 个 patch。核对元数据、清单摘要、重复文本和续跑重复块。读取 BF16 后转 FP32，检查 44.1 kHz、mu [1024]、cond 和 x1 [64,4]、mask [1,4]。按原始语句划分，避免相邻 patch 或相同音频跨集。
 - 已使用的验证集只作开发集。另从未参与训练和选模的 K12 新语句建立独立校准、盲测清单，按教材来源去重，覆盖中英文、标题、正文及长句。若缓存无法追溯语句，按清单另建缓存。K12 为单音色，另留多音色克隆样本检查泛化，CV3-Eval 仅作通用对照。
 
@@ -292,8 +294,8 @@ PyTorch 侧：伪量化前向对 FP32 主权重 mean 0.999656、min 0.964849@67�
 
 | 工程 | 需要交付或扩展的能力 |
 |---|---|
-| dit-qat | 量化单测、固定输入 PTQ 回放、训练与恢复、开发集逐步指标、91 张量的 model.safetensors |
-| [model-export](../model-export/README.md#蒸馏-dit-开环参考) | 显式指定学生、独立输出目录和参考路径，扩展 record_distill_dit 的类型校验，生成同源 FP16 GGUF 和独立 FP32 参考 |
+| dit-qat-distill | 量化单测、固定输入 PTQ 回放、训练与恢复、开发集逐步指标、91 张量的 model.safetensors |
+| [model-export](../model-export/README.md#cfg-单分支-dit-开环参考) | 显式指定学生、独立输出目录和参考路径，扩展 record_distill_dit 的类型校验，生成同源 FP16 GGUF 和独立 FP32 参考 |
 | [quantization](../quantization/README.md) | 对 M～C 新增显式策略及标识，按全名选择目标类型，拒绝与 keep-f16 冲突的设置。dry-run 和写盘后检查全量清单、张量数、字节以及非 DiT 一致性 |
 | [inference](../inference/README.md) | 先用原精度、影子全关路径，核对实际类型和九列执行内核。实验策略与模型标识不符时拒绝计入。保留逐帧 CSV、分模块耗时和完整日志 |
 | [eval](../eval/README.md) | 先完成 1.5 迁移，核实 44.1 kHz、参考特征 [T,4,64]、转写、分句和评分重采样。迁移完成前闭环质量标为待验 |
@@ -302,7 +304,7 @@ PyTorch 侧：伪量化前向对 FP32 主权重 mean 0.999656、min 0.964849@67�
 
 1. **导出和量化。** 各工程使用各自激活的 uv 环境。`python -m tools.verify` 核对官方六腿，蒸馏候选另用 `tools.verify_distill` 与同源浮点检查点对拍，最大绝对误差 ≤ 1e−6。量化构建 `-DGGML_OPENMP=OFF`，用 `run_qa.sh` 跑 L0/L1，主验收只用原始 `prefill.npz`（T=141）。任何失败均保留，禁止事后调门槛。
 2. **主机和每块板的 L2/L4。** 换构建或配置后用原始 `assets/mock/` 整包，L2 要求 `voxcpm-prefill-forward` 退出码 0。L4 用 `tts-bin --timesteps 10 --x0-dir ../assets/mock/captures`，检查 cond0、首帧 mu cos ≥ 0.999、latent 和正常停止。相同上游的首帧 mu 若变化，先查非 DiT 字节、影子及输入。L4 未过的音频和 RTF 无效。
-3. **蒸馏开环。** 按同批 `manifest.json` 的 `num_frames` 取 N 帧，固定索引 0 至 N−1 的全部输入，三组比较分别为端侧对原冻结教师（行为保真）、对候选自身 FP32（同源量化误差）、对伪量化前向（执行差异）。逐帧检查索引、有限值、latent cos 和最大绝对误差，报告均值、第 1 百分位、最低值和索引。并列 F、P、PTQ、QAT 在各自最差帧上的结果，追踪 10 步误差。复查 §0.6 的索引 13 时须使用当时的 128 帧录制，更换录制后同一索引的输入可能不同。缺帧、重复或非有限值直接失败。另用多语句、多音色独立校准，遵守[专项验收](../docs/quantization-qa.md#67-蒸馏-dit-专项验收)，不移植旧模型阈值。
+3. **单分支 DiT 开环。** 按同批 `manifest.json` 的 `num_frames` 取 N 帧，固定索引 0 至 N−1 的全部输入，三组比较分别为端侧对原冻结教师（行为保真）、对候选自身 FP32（同源量化误差）、对伪量化前向（执行差异）。逐帧检查索引、有限值、latent cos 和最大绝对误差，报告均值、第 1 百分位、最低值和索引。并列 F、P、PTQ、QAT 在各自最差帧上的结果，追踪 10 步误差。复查 §0.6 的索引 13 时须使用当时的 128 帧录制，更换录制后同一索引的输入可能不同。缺帧、重复或非有限值直接失败。另用多语句、多音色独立校准，遵守[专项验收](../docs/quantization-qa.md#67-cfg-单分支-dit-专项验收)，不移植旧模型阈值。
 4. **闭环质量。** 仅用 `tts-bin` 克隆，关闭变速，固定提示特征、转写、文本、种子和 10 步参数。用 `eval_all.sh` 分语言计算 CER/WER、SIM、DNSMOS，逐句配对报告变化及静音、重复、漏读、过早或超长停止。K12 主评，CV3 单列。`device_eval.sh` 仅用于 SM6650。
 5. **性能。** 同一构建、同一克隆输入，显式指定三开关全关、`--backend cpu --threads 3 --timesteps 10 --enable-time-stretch --tempo 0.85`，使用 `../assets/out/zero_shot_prompt_feat.npz` 与 `../assets/zero_shot_prompt.txt`。QCS8550 用 `OMP_NUM_THREADS=3 taskset -c 5-7`，SM6650 用 `OMP_NUM_THREADS=3 taskset e0`，performance 锁频，记录温度和降频，测后恢复 walt。每句各组交错至少三轮，取回 WAV 与日志，按板报告后端、绑核、线程、prefill、decode、合计、轮数、DiT 毫秒/轮、变速后时长及 RTF 中位数。RTF = (prefill + decode) / 变速后时长，排除加载、建图和预热。核对停止长度，九列无需五列行分配报告。
 

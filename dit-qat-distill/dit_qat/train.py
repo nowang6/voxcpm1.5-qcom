@@ -1,6 +1,6 @@
 """QAT 训练 CLI：AdamW 只更新布局目标矩阵，前半单步 Lv，后半 Lv + λ·Ltraj，每 val_every 步在开发集评估。
 
-用法（在 dit-qat/ 下激活 .venv）：
+用法（在 dit-qat-distill/ 下激活 .venv）：
     python -m dit_qat.train --layout P --save_path runs/P --step0_baseline runs/ptq/P/step0_lv.json
 
 预检（首次启动）：无舍入恒等（同设备逐位）、冻结参数哈希、第零步 Lv 与同布局 PTQ 基线 ±10%。
@@ -625,6 +625,8 @@ def run(args: argparse.Namespace) -> int:
 
     n_keys = len(student.state_dict())
     manifest_base = {
+        "model_variant": "cfg-qat",
+        "teacher_variant": "cfg",
         "git": git_commit(),
         "torch": torch.__version__,
         "device": str(device),

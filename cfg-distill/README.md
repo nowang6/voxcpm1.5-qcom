@@ -1,4 +1,6 @@
-# VoxCPM1.5-0.5B CFG 蒸馏
+# VoxCPM1.5-0.5B 第一阶段 · CFG 蒸馏
+
+本阶段的教师是官方双分支 DiT。学生 `k12_single_v1/final` 可以[直接导出做 PTQ](../model-export/README.md)，也可以作为[第二阶段 DiT 量化感知蒸馏](../dit-qat-distill/README.md)的冻结教师。见[两阶段蒸馏](../docs/distillation.md)。
 
 > 2026-12-19 起本目录面向 **VoxCPM1.5-0.5B**：教师 `/data/models/VoxCPM1.5`（8 层 DiT、patch 4、44.1 kHz AudioVAE）。代码迁移完成并通过冒烟，**训练数据为 K12 教材 TTS 音频（`k12_tts_out`，单一音色，161.7 小时）**，首个学生权重 `k12_single_v1` 已训出（验证 loss 0.0226），待 ASR 评测。旧版 VoxCPM-0.5B 的蒸馏权重和缓存不能复用。
 
@@ -180,7 +182,7 @@ PYTHONPATH=. python scripts/train_voxcpm_distill.py \
 
 训练产物只包含学生 DiT 的 estimator 权重，91 个张量，键名不带 `feat_decoder.estimator.` 前缀，包含 `cfg_mlp`。其余模块继续使用官方权重。
 
-- **导出和量化已适配**。用 `--dit-weights`、`tools.verify_distill` 和 `tools.record_distill_dit` 处理 1.5 学生。FP32 共 621 个张量，GGUF 共 583 个。主机回放使用[同批参考](../model-export/README.md#蒸馏-dit-开环参考)的全部 N 帧，每帧 `cond` 和 `x0` 均为 `[64,4]`，候选的数值问题见 [量化验收快照](../quantization/README.md#验收快照)。
+- **导出和量化已适配**。用 `--dit-weights`、`tools.verify_distill` 和 `tools.record_distill_dit` 处理 1.5 学生。FP32 共 621 个张量，GGUF 共 583 个。主机回放使用[同批参考](../model-export/README.md#cfg-单分支-dit-开环参考)的全部 N 帧，每帧 `cond` 和 `x0` 均为 `[64,4]`，候选的数值问题见 [量化验收快照](../quantization/README.md#验收快照)。
 - **本机推理对比**用 `PYTHONPATH=. python scripts/test_distill_inference.py --prompt_wav ../assets/zero_shot_prompt.wav --prompt_text "$(cat ../assets/zero_shot_prompt.txt)"`。脚本只报告生成耗时和音频统计。基线走教师 + CFG 双前向，再加载学生切到 `distill_solver`。`--dit_weights ""` 不加载学生，只切换求解器（零初始化学生 == 教师条件分支），用于训练前核对接线。推理须保持 `distill_use_dt=False`（学生恒以 dt=0 训练），并传 `cfg_value=2.0`。
 - **评测**用 `scripts/gen_cv3_audio.py` 生成 CV3-Eval 音频，再按[评测流程](../eval/README.md)用 `eval_all.sh` 计算 CER/WER、SIM、DNSMOS。输出为 44.1 kHz，评分模型的输入为 16 kHz，核对各脚本是否自行重采样。
 

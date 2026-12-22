@@ -157,7 +157,7 @@ verify_profiles() {
     ../models/voxcpm-tokenizer.gguf ../assets/out/zero_shot_prompt_feat.npz ../assets/zero_shot_prompt.txt)
   if [[ $group != deploy ]]; then files+=(../assets/smoke.npz); fi
   {
-    sha256sum "$model" "${files[@]}" scripts/{board,profile}.sh scripts/lib/*.sh scripts/{p0_split,rtf}.awk
+    sha256sum ../config/model-defaults.env "$model" "${files[@]}" scripts/{board,profile}.sh scripts/lib/*.sh scripts/{p0_split,rtf}.awk
     find -L ../assets/mock -type f -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum
   } >../results/checksums
   cat /proc/sys/kernel/random/boot_id >../results/boot-id

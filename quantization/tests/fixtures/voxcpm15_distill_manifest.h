@@ -1,8 +1,8 @@
 // VoxCPM1.5 蒸馏版 583 张量元信息清单（仅供 CTest，运行时无需读取模型）。
-// 来源：voxcpm1.5-0.5b-distill-unified-fp16.gguf（VoxCPM1.5 蒸馏版，583 张量，全 F16 输入）。
+// 来源：voxcpm1.5-0.5b-cfg-k12_single_v1-fp16.gguf（VoxCPM1.5 蒸馏版，583 张量，全 F16 输入）。
 // 生成：tests/fixtures/gen_voxcpm15_manifest.py（model-export 的 .venv），
 //       预期类型与布局按 README「在役量化策略」表用 Python 独立推算并经人工复核。
-// 交叉核对：与在役 models/voxcpm1.5-0.5b-distill-unified-q4_0.gguf 逐张量类型/形状 583/583 一致（2026-12-21）；16 个
+// 交叉核对：与在役 models/voxcpm1.5-0.5b-cfg-k12_single_v1-q4_0.gguf 逐张量类型/形状 583/583 一致（2026-12-21）；16 个
 // Q4_0 全为 audio_vae 3D 普通卷积，21 个 DiT Q8_0 = 层 1～7 × {gate,up,down}_proj。
 // 禁止用被测量化器的输出覆盖本表；模型更新后重新生成并复核。
 #pragma once

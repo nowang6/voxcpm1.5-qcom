@@ -63,7 +63,7 @@ deploy_and_run() {
     done | sort -rn | sed -n '1s|^[0-9]* \\(profiles-[a-zA-Z0-9]*\\)/results/status$|\\1|p'")
     local -a links=(--link-dest=..)
     if [[ $previous =~ ^profiles-[a-zA-Z0-9]{8}$ ]]; then links+=("--link-dest=../$previous"); fi
-    rsync -acR "${links[@]}" "${model#../}" models/voxcpm-tokenizer.gguf assets/mock assets/out/zero_shot_prompt_feat.npz \
+    rsync -acR "${links[@]}" "${model#../}" models/voxcpm-tokenizer.gguf config/model-defaults.env assets/mock assets/out/zero_shot_prompt_feat.npz \
       assets/zero_shot_prompt.txt "${binaries[@]/#/inference/build-qcs8550/examples/}" \
       inference/build-qcs8550/ggml/src/libggml*.so* \
       inference/scripts/{profile.sh,board.sh,p0_qcs8550.sh,lib,rtf.awk,p0_split.awk} "qu:$remote/"

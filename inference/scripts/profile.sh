@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # QCS8550 固定配方。仅在脚本进程内加载，不改变调用方的默认环境。
 set -euo pipefail
+source "$(dirname "${BASH_SOURCE[0]}")/../../config/model-defaults.env"
 
 source "$(dirname "${BASH_SOURCE[0]}")/lib/vae-options.sh"
 # 上传与验收哈希必须使用同一份二进制列表。
@@ -57,10 +58,10 @@ load_profile() {
   export VOXCPM_PREFILL_QC=off VOXCPM_PREFILL_FMLAL=off VOXCPM_PREFILL_AUDIO_ONLY=off
   export VOXCPM_VAE_REPACK=off VOXCPM_VAE_STREAM_DW=off VOXCPM_VAE_FUSE=off VOXCPM_VAE_Q8_LANE=off
   if [[ $group == deploy ]]; then
-    model=../models/voxcpm1.5-0.5b-distill-unified-dit_fsq_lm10-f16-q4_0.gguf
+    model=../models/$CFG_DEPLOY
     export VOXCPM_DIT_QC=off
   else
-    model=../models/voxcpm1.5-0.5b-distill-qat-P-smoke-fsq_lm10-f16-q4_0.gguf
+    model=../models/$QAT_SMOKE
     export VOXCPM_DIT_QC=cpu_q4
   fi
   apply_features "$group" || return 2
