@@ -9,7 +9,7 @@
 | VoxCPM1.5 蒸馏版（k12_single_v1，当前目标） | 583 | 16 / 313 / 254 | 1615.00 → 890.95 MiB |
 | VoxCPM1.5 官方版 | 579 | 16 / 313 / 250（dry-run 推算，未生成） | 约 1611 MiB → 约 887 MiB |
 
-另有两份 [FP16 分组实验](#lm10-选层依据)候选已通过 L0、L1 和主机 L2，原默认产物保持不变。其中 `dit_fsq_lm10` 保留 DiT、FSQ 与 10 个 Base LM 层的 F16 权重，大小 1,103.76 MiB，已通过主机和 [QCS8550 的 L4](../docs/architecture.md#74-qcs8550-复测记录voxcpm152026-12-20)。
+另有两份 [FP16 分组实验](#lm10-选层依据)候选已通过 L0、L1 和主机 L2，原默认产物保持不变。其中 `dit_fsq_lm10` 保留 DiT、FSQ 与 10 个 Base LM 层的 F16 权重，大小 1,103.76 MiB，已通过主机、[QCS8550 的 L4](../docs/architecture.md#74-qcs8550-复测记录voxcpm152026-12-20)以及 [SM6650 的 L2 和 L4](../docs/architecture.md#76-sm6650-复测记录voxcpm152026-12-22)。
 
 ## 目录结构
 

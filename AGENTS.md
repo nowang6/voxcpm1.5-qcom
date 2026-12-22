@@ -2,11 +2,13 @@
 
 使用简体中文。先读 [架构与决策](docs/architecture.md)，再读相关子工程的 README。Python 仅用各子工程的 uv 环境，先 `source .venv/bin/activate`，禁用全局 Python。
 
-**当前状态（2026-12-21）** VoxCPM1.5 输出 44.1 kHz，每轮生成 4 个 latent 帧。默认 `q4_0` 未通过 L1、主机 L2 和默认配置 L4。常规部署示例使用 `dit_fsq_lm10`，三个影子开关全关，已通过主机及 QCS8550 L4。SM6650 待上板，评测特征和脚本已迁移，质量评分待实测。详见[验收快照](quantization/README.md#验收快照)与[推理测试](inference/unit-test-plan.md)。
+**当前状态（2026-12-22）** VoxCPM1.5 输出 44.1 kHz，每轮生成 4 个 latent 帧。默认 `q4_0` 未通过 L1、主机 L2 和默认配置 L4。常规部署示例使用 `dit_fsq_lm10`，三个影子开关全关，已通过主机、QCS8550 及 SM6650 L2/L4，评测特征和脚本已迁移，质量评分待实测。详见[验收快照](quantization/README.md#验收快照)与[推理测试](inference/unit-test-plan.md)。
 
 [DiT QAT](dit-qat/README.md) 的 P-smoke 只用于链路和性能验证。激活伪量化训练已实现（`--act_mode ggml`）；P/M/A 两路径 PTQ 与六组 2,000 步对照显示激活 STE 在 P、A 上均无增益，仅权重训练的收益迁移到含激活路径，A 训练后仍不及 P。P 完整训练配方定为仅权重 + lr 1e-7 + 固定块尺度 + 按含激活路径选模（`--select_path alt`），A 不投入长训；量化器 M/A/B 支持与端侧验收待做。见 [W8A8 方案](dit-qat/docs/qat-w8a8-plan.md) §6 与[退化分析](dit-qat/docs/training-P-lr1e-6-degradation.md)。
 
 **QCS8550 性能基线（2026-12-22）** 保留 [P-smoke 九列双内核 + P0 联合优化 AB](docs/performance-and-acceptance.md#p0-性能基线)，短句和长句五轮 RTF 中位数分别为 1.138300 和 1.095914。后续内核优化与 AB 同条件比较，保留 R0 做数值对照。P0 开关继续默认关闭，常规部署仍用 `dit_fsq_lm10`。已测 WAV 与 R0 逐字节一致，量化模型的语音质量待验收。
+
+**SM6650 性能（2026-12-22）** 常规部署 `dit_fsq_lm10`（九列 `off`、P0 关闭）短句和长句三轮 RTF 中位数为 9.839279 和 9.598309；显式 `VOXCPM_DIT_MATMUL9=f16` 后为 2.536036 和 2.302113，叠加 A4 为 2.218247 和 2.132443。七组 L4 通过，27 份 WAV 与 R0 逐字节一致。Android 默认仍为九列 `off`，SM6650 使用时须显式开启。VAE 兼容 SDOT 内核须与 ggml 同用 `vmlaq` 并沿用编译器默认收缩（[D14](docs/architecture.md#8-设计决策记录)），否则 NDK 构建下 B4、AB、P1-A 不逐位。见 [SM6650 复测](docs/performance-and-acceptance.md#sm6650-复测2026-12-22)。
 
 ## 工作流与约束
 
@@ -44,5 +46,5 @@
 
 两端当前仅用 CPU，`tts-bin` 显式传 `--backend cpu --threads 3`。交叉编译确保 `GGML_CPU_ARM_ARCH=armv8.6-a+dotprod+i8mm`（CMake 默认注入）。
 
-- **SM6650**（Android 16）用 NDK r27d 和 ADB [部署](inference/README.md#sm6650-部署与合成)到 `/data/local/tmp/voxcpm-mp/`，用 `OMP_NUM_THREADS=3 taskset e0` 绑定 CPU5～7。测性能时用 performance 锁频，多轮取中位数，结束后恢复 walt。测 RTF 记录温度，约 45 °C 以上会降频。
+- **SM6650**（Android 16）用 NDK r27d 和 ADB [部署](inference/README.md#sm6650-部署与合成)到 `/data/local/tmp/voxcpm-mp/`，用 `OMP_NUM_THREADS=3 taskset e0` 绑定 CPU5～7。测性能时用 performance 锁频，多轮取中位数，结束后恢复 walt。测 RTF 记录温度，约 45 °C 以上会降频。九列内核和 P0 开关在 `adb shell` 命令前以环境变量显式传入，`VOXCPM_DIT_MATMUL9=f16` 已于 2026-12-22 按 §6.7 验收。
 - **QCS8550**（Ubuntu 22.04 aarch64，`ssh qu`）推理、对拍、性能测试一律用 `OMP_NUM_THREADS=3 taskset -c 5-7` 启动。使用在役影子配置前须同步更新后的 `libggml-cpu.so.0` 及其链接目标，按 [L4 示例](inference/README.md#qcs8550-l4-对拍) 复验。

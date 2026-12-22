@@ -42,6 +42,9 @@ void pack(ggml_tensor* dst, int ith, int nth, void*) {
 }
 // q8_0_4x8：四个尺度，随后每组 8 字节按行交错。奇数列保持
 // ggml 单行点积的四个 lane 和奇偶块两个累加器，最后分别横向求和。
+// 每块乘加须与 ggml_vec_dot_q8_0_q8_0 同用 vmlaq 内建函数：clang 把 vmla
+// 融合为 FMLA，GCC 保持乘加两次舍入，写成显式 vmul+vadd 或 vfma 都会
+// 在其中一种编译器下与 ggml 差 1 ulp（SM6650 NDK 构建曾因此不逐位）。
 template <int N>
 void rows(const int8_t* w, const Block* a, float* y, int m, int nb) {
     // 每个向量并行两行、每行两条归约通道。按 8 字节复制激活，直接读交错权重。
@@ -66,7 +69,7 @@ void rows(const int8_t* w, const Block* a, float* y, int m, int nb) {
                         auto dot =
                             vdotq_s32(vdotq_s32(vdupq_n_s32(0), w0[r], vcombine_s8(l, l)), w1[r], vcombine_s8(h, h));
                         auto& acc = sum[c][r][half][j];
-                        acc = vaddq_f32(acc, vmulq_f32(vcvtq_f32_s32(dot), vmulq_n_f32(scale[r], xd)));
+                        acc = vmlaq_f32(acc, vcvtq_f32_s32(dot), vmulq_n_f32(scale[r], xd));
                     }
                 }
             }
@@ -82,7 +85,8 @@ void rows(const int8_t* w, const Block* a, float* y, int m, int nb) {
             vst1_f32(y + c * m + r * 2, vadd_f32(pair[0], pair[1]));
         }
 }
-// 非流式解码可能出现单双行混合分块，双行部分按每块一次 FMA 归约。
+// 非流式解码可能出现单双行混合分块，双行部分按每块一次乘加归约，
+// 对应 ggml 的 nrc=2 分支，同样沿用 vmlaq_f32。
 void paired(const int8_t* w, const Block* a, float* y, int, int nb) {
     float32x4_t sum = {};
     for (int b = 0; b < nb; ++b, w += 136) {
@@ -93,7 +97,7 @@ void paired(const int8_t* w, const Block* a, float* y, int, int nb) {
             hi = vdotq_s32(hi, vld1q_s8(w + 24 + j * 32), vcombine_s8(q, q));
         }
         auto scale = vcvt_f32_f16(vreinterpret_f16_s8(vld1_s8(w)));
-        sum = vfmaq_f32(sum, vcvtq_f32_s32(vpaddq_s32(lo, hi)),
+        sum = vmlaq_f32(sum, vcvtq_f32_s32(vpaddq_s32(lo, hi)),
                         vmulq_n_f32(scale, vreinterpret_f16_u16(vdup_n_u16(a[b].d))[0]));
     }
     vst1q_f32(y, sum);
@@ -124,13 +128,13 @@ void lane_rows(const int8_t* w, const Block* a, float* y, int m, int nb) {
                 auto v3 = lane(std::integral_constant<int, 3>{});
                 if constexpr (Paired) {
                     auto total = vaddq_s32(vaddq_s32(v0, v1), vaddq_s32(v2, v3));
-                    paired_sum = vfmaq_f32(paired_sum, vcvtq_f32_s32(total), scale);
+                    paired_sum = vmlaq_f32(paired_sum, vcvtq_f32_s32(total), scale);
                 } else {
                     auto* s = sums[j][c];
-                    s[0] = vaddq_f32(s[0], vmulq_f32(vcvtq_f32_s32(v0), scale));
-                    s[1] = vaddq_f32(s[1], vmulq_f32(vcvtq_f32_s32(v1), scale));
-                    s[2] = vaddq_f32(s[2], vmulq_f32(vcvtq_f32_s32(v2), scale));
-                    s[3] = vaddq_f32(s[3], vmulq_f32(vcvtq_f32_s32(v3), scale));
+                    s[0] = vmlaq_f32(s[0], vcvtq_f32_s32(v0), scale);
+                    s[1] = vmlaq_f32(s[1], vcvtq_f32_s32(v1), scale);
+                    s[2] = vmlaq_f32(s[2], vcvtq_f32_s32(v2), scale);
+                    s[3] = vmlaq_f32(s[3], vcvtq_f32_s32(v3), scale);
                 }
             }
         }
