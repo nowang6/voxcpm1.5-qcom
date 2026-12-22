@@ -12,7 +12,7 @@
 ./run_tests.sh --all           # 全部 30 项
 ```
 
-x86_64 Linux 上安装 AArch64 交叉工具链和 QEMU 用户态模拟器（`qemu-aarch64` 或 `qemu-aarch64-static`）后，默认和 `--all` 还会执行 [ARM lane 回归](tests/vae_lane_arm_test.sh)。该测试在独立目录交叉构建并用 QEMU 运行真实 SDOT，须命中 `lane=1` 并与 ggml 逐位一致。缺少工具时明确报告跳过，原生 x86 只验证 lane 布局。单独执行 `bash tests/vae_lane_arm_test.sh` 时缺少依赖会失败。QCS8550 的 full 和流式对照仍须实测。
+x86_64 Linux 上安装 AArch64 交叉工具链和 QEMU 用户态模拟器（`qemu-aarch64` 或 `qemu-aarch64-static`）后，默认和 `--all` 还会执行 [ARM lane 回归](tests/vae_lane_arm_test.sh)。该测试在独立目录交叉构建并用 QEMU 运行真实 SDOT，须命中 `lane=1` 并与 ggml 逐位一致。缺少工具时明确报告跳过，原生 x86 只验证 lane 布局。单独执行 `bash tests/vae_lane_arm_test.sh` 时缺少依赖会失败。QCS8550 的 full 和流式对照仍须实测。SM6650（NDK 构建）已于 2026-12-22 在板上通过 full 形状的 `prefill-matmul-test`、`vae-repack-test` 以及 Lane 开、关两种设置的 `vae-stream-kernel-test`，见[SM6650 专项检查](README.md#sm6650-专项检查)。
 
 默认模式关闭集成测试注册。用 `ctest --test-dir build-host -N` 查看本次构建注册的用例。
 

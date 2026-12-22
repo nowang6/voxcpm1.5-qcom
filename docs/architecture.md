@@ -4,7 +4,7 @@ VoxCPM1.5 在 Linux x86_64 主机上导出、量化和验证，在高通 ARM64 �
 VoxCPM1.5 官方 DiT 通过有条件、无条件两路计算 CFG。[CFG 蒸馏](../cfg-distill/README.md)学生 `k12_single_v1` 只算一路。默认 CFG-PTQ 产物 `q4_0` 的 L0 通过，L1 与主机 L2 未通过，详见[量化验收快照](../quantization/README.md#验收快照)。
 唯一合成入口 `tts-bin` 接收目标文本、参考音色特征和转写，输出 44.1 kHz PCM16 WAV。
 
-主机[日常测试](../inference/unit-test-plan.md)共 27 项。[GPTQ149-A12](../quantization/q8-gptq-refine-results.md) 关闭三个影子开关后通过主机与 QCS8550 L4，评测特征和脚本已迁移，质量评分待实测。两端对照见[项目性能与验收](performance-and-acceptance.md)。
+主机[日常测试](../inference/unit-test-plan.md)共 27 项。[GPTQ149-A12](../quantization/q8-gptq-refine-results.md) 关闭三个影子开关后通过主机与 QCS8550 L4；`dit_fsq_lm10` 已通过 SM6650 L4。评测特征和脚本已迁移，质量评分待实测。两端对照见[项目性能与验收](performance-and-acceptance.md)。
 
 - 修改模型或量化策略时，先核对[产物契约](../model-export/README.md#产物契约)和[验收范围](#5-验证与误差归因)。
 - 修改推理代码时，先看[生成流程](#3-一次合成如何执行)和[运行时约束](#6-推理运行时)。
@@ -182,7 +182,7 @@ GQA 由 `flash_attn_ext` 直接处理不同的查询头和 KV 头数量，禁止
 
 | 设备 | 部署方式 | 三核限制与注意事项 |
 |---|---|---|
-| [SM6650](../inference/README.md#sm6650-部署与合成) | Android 16，NDK r27d，ADB | `OMP_NUM_THREADS=3 taskset e0`，绑定 CPU5～7。记录温度，约 45 °C 以上可能降频 |
+| [SM6650](../inference/README.md#sm6650-部署与合成) | Android 16，NDK r27d，ADB | `OMP_NUM_THREADS=3 taskset e0`，绑定 CPU5～7（Cortex-A720，2.208、2.208、2.304 GHz，支持 dotprod、I8MM、FMLAL；CPU0～3 为 Cortex-A520）。记录温度，约 45 °C 以上可能降频 |
 | [QCS8550](../inference/README.md#qcs8550-部署与合成) | Ubuntu 22.04，AArch64 交叉编译，SSH/rsync | `OMP_NUM_THREADS=3 taskset -c 5-7`，同步 `libggml-cpu.so.0` 及其链接目标 |
 
 换板、重新构建或更改影子配置后，先在目标设备上按[同一配置跑 L4](../inference/README.md#l2-与-l4-对拍)。
@@ -236,10 +236,24 @@ CFG 单分支模型，CPU5～7 performance，3 线程，AR 与 VAE 串行，九�
 
 单独开启算子画像，基线 DiT 的 F16 和 Q8_0 矩阵乘分别为 260.5 和 67.2 ms/帧。双内核下 FMLAL 为 48.6、I8MM 为 48.2、Q8_0 激活打包为 2.7 ms/帧。画像包含逐节点回调开销，只用于归因。Linux 仅在识别出 `QCS_KALAMAP` 时默认开启两条路径，其他平台在独立验收前沿用 ggml。设置 `VOXCPM_DIT_MATMUL9=off` 可恢复原路径。
 
+### 7.6 SM6650 复测记录（VoxCPM1.5，2026-12-22）
+
+`dit_fsq_lm10` 候选，三个影子开关全关，CPU5～7 performance、3 线程、串行解码，克隆音色、seed 42、10 步、0.85 倍速，每句三轮取 RTF 居中轮。短句 28 帧，变速后 5.261361 s；长句 93 帧，17.498707 s。热区 30.6～45.7 °C。完整配置矩阵、内核修复与产物哈希见[SM6650 复测](performance-and-acceptance.md#sm6650-复测2026-12-22)。
+
+| 配置 | 句 | 帧数 | Prefill | Decode | 合计 | 变速后时长 | DiT ms/帧 | RTF 中位数 |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| 常规部署，九列 `off`（Android 默认） | 短 | 28 | 2480 ms | 49288 ms | 51768 ms | 5.261361 s | 1625 | 9.839 |
+| 九列 `f16` | 短 | 28 | 2478 ms | 10865 ms | 13343 ms | 5.261361 s | 253 | 2.536 |
+| A4 + 九列 `f16` | 短 | 28 | 817 ms | 10854 ms | 11671 ms | 5.261361 s | 253 | 2.218 |
+| 常规部署，九列 `off` | 长 | 93 | 4365 ms | 163593 ms | 167958 ms | 17.498707 s | 1626 | 9.598 |
+| A4 + 九列 `f16` | 长 | 93 | 1391 ms | 35889 ms | 37280 ms | 17.498707 s | 253 | 2.132 |
+
+目标文本与 QCS8550 相同。常规部署的 DiT 占 decode 的 92%，VAE 摊销 71 ms/帧，双 LM 与 FeatEncoder 分别为 50 和 16 ms/次。A4 + 九列 `f16` 下每帧 388 ms 中 DiT 253、VAE 71、LM 50、FeatEncoder 16。九列 `f16` 使 DiT 加速 **6.4 倍**，RTF 由 9.839 降至 2.536；叠加 A4 后为 2.218，较常规部署降低 77.5%，仍未达到实时。所有配置的 L4 均通过（首帧 mu cos 0.999301，128 帧停止），27 份计时 WAV 与 R0 逐字节一致。A4 单独降低 3.2%，再叠加 B4 与 Q8 Lane（AB、P1-A）共降低 4.3%；这些 VAE 路径在修复兼容 SDOT 的乘加收缩后才逐位，见 D14。
+
 ## 8. 设计决策记录
 
 D1～D11 保留原编号和决策时的实验数据。数据来自旧版 VoxCPM-0.5B（4 层 CFG 单分支 DiT、每个 patch 2 帧、16 kHz），完整实验归档可在 Git 提交 `c5ad93b` 的 `docs/` 目录追溯，当前构建须按第 5、7 节复验。
-D3～D7、D11 与模型规模相关。更新结论时追加新编号并保留原条目。D12～D13 为 VoxCPM1.5 CFG 单分支 DiT 的 QAT 结论（2026-12-22，[W8A8 方案 §6](../dit-qat-distill/docs/qat-w8a8-plan.md)）。
+D3～D7、D11 与模型规模相关。更新结论时追加新编号并保留原条目。D12～D13 为 VoxCPM1.5 CFG 单分支 DiT 的 QAT 结论（2026-12-22，[W8A8 方案 §6](../dit-qat-distill/docs/qat-w8a8-plan.md)）。D14 为 VAE 兼容 SDOT 内核的浮点收缩约束（2026-12-22，[SM6650 复测](performance-and-acceptance.md#sm6650-复测2026-12-22)）。
 
 | 编号 | 决策 | 依据与结果 |
 |---|---|---|
@@ -256,6 +270,7 @@ D3～D7、D11 与模型规模相关。更新结论时追加新编号并保留原
 | D11 | 流式 VAE 缓存因果卷积状态 | 每 3 个 patch 解码一次时，VAE 从 42.4 降至 16.5 ms/帧，解码 RTF 从 2.262 降至 1.940。每次聚合 1、2、3、5 个 patch 的输出逐位一致，与旧窗口路径的 Pearson 为 0.997 |
 | D12 | CFG 单分支 DiT 的 QAT 只做权重伪量化训练，按含激活路径选模 | 端侧开环偏差主要来自 ggml 对量化权重矩阵乘输入的动态 Q8_0 激活量化（[退化分析 §7.4](../dit-qat-distill/docs/training-P-lr1e-6-degradation.md)），该口径的激活伪量化 STE 在 P、A 两种布局的 2,000 步对照中均未超过仅权重训练：含激活 rel_l2 P 为 1.542e-2 对 1.457e-2，A 为 2.496e-2 对 2.322e-2，训练 Lv 降幅 15%～18% 对 76%。激活量化误差是输入相关的零均值噪声，恒等 STE 下权重只能补偿其偏置部分；仅权重训练的收益会迁移到含激活路径（rel_l2 −24% / −23%）。P 布局配方为 lr 1e-7 + 固定块尺度 + 单步目标，`--select_path alt` |
 | D13 | 全部 decoder Q8 的 A 布局不投入训练，候选转向 M 或 Q/K 保留 F16 的保护布局 | 两路径 PTQ 的含激活 p1：P 0.9748、M 0.9649、A 0.9207，M→A 的 32 个注意力矩阵贡献主要退化（Lv@0.7 +92%），首层 MLP 代价温和（P→M p1 −0.010，与 D4 的旧模型结论不同）。A 经 2,000 步仅权重训练后含激活 rel_l2 2.32e-2，仍比未训练的 P 高 20%。A 的板端收益未测：量化器尚无 `--dit-layout`，端侧只允许重排 P 的 21 个 SwiGLU 矩阵 |
+| D14 | VAE 兼容 SDOT 内核的逐块乘加与 ggml `ggml_vec_dot_q8_0_q8_0` 同用 `vmlaq` 内建函数，并沿用 ggml-cpu 目标的编译器默认浮点收缩，不得为该文件单独关闭收缩 | 兼容内核靠复现 ggml 的归约顺序保持逐位。NDK clang 把 `vmlaq_n_f32`/`vmlaq_f32` 收缩为 FMLA，GCC 不收缩；原实现写成显式 `vmul`+`vadd`/`vfma` 并加 `-ffp-contract=off`，在 QCS8550（GCC）逐位，在 SM6650（clang）差 1 ulp：`prefill-matmul-test`、`vae-repack-test`、`vae-stream-kernel-test` 失败，B4 与 AB 的 WAV 与 R0 不逐位（max\|Δ\|=233/32768）。修复后三个测试在 SM6650 通过，B4、AB、P1-A 的 L4 与计时 WAV 恢复逐位；QCS8550 按 GCC 不收缩的性质数值不变，修复后未复测 |
 
 ## 9. 代码检查与守卫
 

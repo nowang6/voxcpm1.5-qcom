@@ -86,9 +86,11 @@ add_library(voxcpm STATIC
 )
 
 # 仅为 DiT 内核启用对应指令，运行时再检查 HWCAP。
+# vae-repack.cpp 的逐块乘加与 ggml_vec_dot_q8_0_q8_0 同用 vmlaq 内建函数，浮点收缩策略
+# 须与 ggml-cpu 目标一致（编译器默认），不能单独加 -ffp-contract=off：NDK clang 会把
+# ggml 的 vmla 融合为 FMLA，关闭收缩会使兼容 SDOT 与 ggml 差 1 ulp。
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)$" AND (ANDROID OR CMAKE_SYSTEM_NAME STREQUAL "Linux"))
     set_source_files_properties(src/dit-matmul-q8.cpp src/vae-repack.cpp PROPERTIES COMPILE_OPTIONS "-march=armv8.6-a+dotprod+i8mm")
-    set_property(SOURCE src/vae-repack.cpp APPEND PROPERTY COMPILE_OPTIONS "-ffp-contract=off")
     set_source_files_properties(src/dit-matmul.cpp src/prefill-matmul.cpp PROPERTIES COMPILE_OPTIONS "-march=armv8.2-a+fp16fml")
 endif()
 

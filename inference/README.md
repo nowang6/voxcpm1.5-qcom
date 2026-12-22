@@ -2,7 +2,7 @@
 
 支持 VoxCPM1.5 官方双分支和 CFG 单分支模型（含 CFG-PTQ 与 CFG-QAT）。两种结构均为 8 层 DiT，每个 patch 4 帧。用 `tts-bin` 克隆参考音色并合成 44.1 kHz PCM16 WAV。**本文所有命令都从 Linux 主机的 `inference/` 目录用 Bash 执行**，设备命令已包含 SSH 或 ADB。
 
-> 程序和部署脚本默认选用 `dit_fsq_mat19_gptq149_a12`，三个影子开关全关。主机 L4 首帧 mu cos 为 0.999386，QCS8550 为 0.999335。SM6650 待上板。基础量化策略 `q4_0` 的主机结果为 0.998857，低于 0.999，且未通过 L1 和主机 L2。详见[验收快照](../quantization/README.md#验收快照)。
+> 程序和部署脚本默认选用 `dit_fsq_mat19_gptq149_a12`，三个影子开关全关。主机 L4 首帧 mu cos 为 0.999386，QCS8550 为 0.999335；旧部署 `dit_fsq_lm10` 已通过 SM6650 L4，首帧 mu cos 0.999301（2026-12-22），A12 端侧验收待做。基础量化策略 `q4_0` 的主机结果为 0.998857，低于 0.999，且未通过 L1 和主机 L2。详见[验收快照](../quantization/README.md#验收快照)。
 
 | 目标 | 准备好输入后按顺序执行 | 主机输出（`../assets/out/`） |
 |---|---|---|
@@ -221,7 +221,7 @@ awk -f scripts/rtf.awk "../assets/out/$run.log"
 
 ## SM6650 部署与合成
 
-**自动部署会清空并重建主机 `inference/voxcpm-mp/` 和设备 `/data/local/tmp/voxcpm-mp/`。** 设备需支持 `adb root`。准备好 GPTQ149-A12 后，执行 `bash scripts/e2e.sh`。该候选在 SM6650 上仍须通过设备 L4，测速时也要传入同一 `MODEL`。[脚本](scripts/e2e.sh)负责编译、推送和 L4，通过后自动合成并取回音频。自动部署会在打包前执行主机 L2。设备 L2 按下面的手动流程操作。
+**自动部署会清空并重建主机 `inference/voxcpm-mp/` 和设备 `/data/local/tmp/voxcpm-mp/`。** 设备需支持 `adb root`。默认 `q4_0` 会在主机 L2 中止，且未通过 L4。准备好 GPTQ149-A12 后，执行 `bash scripts/e2e.sh`；如需复验旧部署 `dit_fsq_lm10`，显式传 `MODEL=voxcpm1.5-0.5b-cfg-k12_single_v1-dit_fsq_lm10.gguf`（该候选已于 2026-12-22 在 SM6650 通过设备 L2 和 L4）。A12 在 SM6650 上仍须通过设备 L4，测速时也要传入同一 `MODEL`。[脚本](scripts/e2e.sh)负责编译、推送和 L4，通过后自动合成并取回音频。自动部署会在打包前执行主机 L2。设备 L2 按下面的手动流程操作。
 
 ### SM6650 手动部署与 L2
 
@@ -272,7 +272,7 @@ awk -f scripts/rtf.awk ../assets/out/sm6650.log
 固定克隆音色、文本、seed 和 `--timesteps 10 --enable-time-stretch --tempo 0.85`。**RTF = (prefill 耗时 + decode 耗时) / 变速后音频时长**，使用相同时间单位，排除加载、建图和预热。
 
 - **QCS8550** 每轮重复执行完整的[合成命令块](#qcs8550-合成)，由 `run` 自动为音频和日志添加同一时间戳。交错运行两组配置，并记录板温。
-- **SM6650** 通过同配置 L4 后运行 `MODEL=voxcpm1.5-0.5b-cfg-k12_single_v1-dit_fsq_mat19_gptq149_a12.gguf bash scripts/bench_rtf.sh 3`。脚本使用 `adb root`，切换到 performance，退出时恢复 walt。逐轮日志和音频保存在 `autoresearch/logs/`。另行记录温度，约 45 °C 以上可能降频。
+- **SM6650** 通过同配置 L4 后运行 `MODEL=voxcpm1.5-0.5b-cfg-k12_single_v1-dit_fsq_mat19_gptq149_a12.gguf bash scripts/bench_rtf.sh 3`；复测旧部署 `dit_fsq_lm10` 时把 `MODEL` 换成对应文件名。脚本使用 `adb root`，切换到 performance，退出时恢复 walt。逐轮日志和音频保存在 `autoresearch/logs/`。另行记录温度，约 45 °C 以上可能降频。P0 开关经 `QC_ENV` 传入；九列内核不在 `QC_ENV` 白名单内，比较 `VOXCPM_DIT_MATMUL9=f16` 时在 `adb shell` 命令前直接设置该环境变量，每组先过同配置 L4。2026-12-22 以 `dit_fsq_lm10` 三轮中位数：常规部署 9.839279 / 9.598309，九列 `f16` 2.536036 / 2.302113，A4 + 九列 `f16` 2.218247 / 2.132443（短句 / 长句），见[SM6650 复测](../docs/performance-and-acceptance.md#sm6650-复测2026-12-22)。
 
 `scripts/rtf.awk` 从单轮串行日志读取两段耗时和 `[audio]` 的 `output_s`。日志中的 `prefill+decoder` 使用原始音频时长，`RTF_output` 包含建图、预热和背压，均需与上述口径区分。并行 VAE 的 decoder 计时不可用。
 
@@ -294,7 +294,7 @@ awk -f scripts/rtf.awk ../assets/out/sm6650.log
 | `VOXCPM_VAE_STREAM_DW=on` | 在残差深度卷积中分开读取当前块和历史。预热和稳态图均应记录 `stream_dw=15 sites=21`。 |
 | `VOXCPM_VAE_FUSE=on` | 增量图融合逐点偏置与残差、转置卷积重叠相加与偏置。预热和稳态图各应记录 `fuse residual=15 overlap=5`。 |
 
-以上开关均接受 `off`。ggml 0.22 在 ARM 上按输出行数、列数和线程数分块。单行和双行点积的浮点归约顺序不同。例如三线程下，128 行、10 列的 K/V 投影按 43、43、42 行分块，前两块用单行，末块用双行。Prefill 遇到这种混合分块时保留原权重，裁剪时向前补齐到可复现全长归约的后缀。VAE 的 Q8 兼容内核按实际行块和列块选择归约。四列还会进入当前 ggml 要求列数大于四的 GEMM4V 内核，因此只在安全形状使用通用 REPACK。主机无 I8MM 时验证回退和切片、历史读取。
+以上开关均接受 `off`。ggml 0.22 在 ARM 上按输出行数、列数和线程数分块。单行和双行点积的浮点归约顺序不同。例如三线程下，128 行、10 列的 K/V 投影按 43、43、42 行分块，前两块用单行，末块用双行。Prefill 遇到这种混合分块时保留原权重，裁剪时向前补齐到可复现全长归约的后缀。VAE 的 Q8 兼容内核按实际行块和列块选择归约。四列还会进入当前 ggml 要求列数大于四的 GEMM4V 内核，因此只在安全形状使用通用 REPACK。兼容内核的逐块乘加与 ggml 同用 `vmlaq` 内建函数并沿用编译器默认收缩：NDK clang 会把 ggml 的 `vmla` 融合为 FMLA，为该文件单独关闭收缩会使二者差 1 ulp（[D14](../docs/architecture.md#8-设计决策记录)）。主机无 I8MM 时验证回退和切片、历史读取；有 I8MM 的板端还须通过 `prefill-matmul-test`、`vae-repack-test` 和 `vae-stream-kernel-test`，见 [SM6650 专项检查](#sm6650-专项检查)。
 
 ### P0 复验
 
@@ -395,3 +395,15 @@ adb shell "cd $dev && export LD_LIBRARY_PATH=lib OMP_NUM_THREADS=3 &&
   > out/dit-sm6650.csv" &&
 adb pull "$dev/out/dit-sm6650.csv" ../assets/out/
 ```
+
+交叉编译时加 `-DVOXCPM_BUILD_TESTS=ON` 可一并推送 P0 与 VAE 内核测试。它们在无 I8MM 的主机上只验证布局与回退，SDOT 与 ggml 的逐位一致只能在板上确认。`vae-stream-kernel-test` 须对聚合 1、2、3、5 个 patch 均报 PASS，开启 Lane 时日志出现 `lane=1`。
+
+```bash
+adb push build-android/examples/{prefill-matmul-test,vae-repack-test,vae-stream-kernel-test} "$dev/bin/" &&
+adb shell "cd $dev && export LD_LIBRARY_PATH=lib OMP_NUM_THREADS=3 VOXCPM_PREFILL_QC=off VOXCPM_LM_QC=off VOXCPM_DIT_QC=off &&
+  taskset e0 ./bin/prefill-matmul-test full && taskset e0 ./bin/vae-repack-test full &&
+  taskset e0 ./bin/vae-stream-kernel-test model/voxcpm1.5-0.5b-cfg-k12_single_v1-dit_fsq_lm10.gguf &&
+  VOXCPM_VAE_Q8_LANE=on taskset e0 ./bin/vae-stream-kernel-test model/voxcpm1.5-0.5b-cfg-k12_single_v1-dit_fsq_lm10.gguf"
+```
+
+九列内核：SM6650 的 CPU5～7 支持 dotprod、I8MM 和 FMLAL，`dit-matmul9-test` 报告 `FMLAL=1 I8MM=1`。`dit_fsq_lm10` 为全 F16 DiT（`F16=56 Q8_0=0`），显式设置 `VOXCPM_DIT_MATMUL9=f16` 后按 [§6.7](../docs/quantization-qa.md#67-蒸馏-dit-专项验收)验收：2026-12-22 开环回放 `off` 与 `f16` 的 CSV 逐字节一致，L4 的 mu cos 均为 0.999301，DiT 由 1625 降至 253 ms/帧。Android 默认仍为 `off`，行分配默认 `off`。
