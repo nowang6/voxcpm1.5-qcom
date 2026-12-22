@@ -12,13 +12,14 @@ from __future__ import annotations
 import argparse
 import sys
 import types
+from contextlib import nullcontext
 from pathlib import Path
 
 import numpy as np
 import torch
 
 from . import env, model
-from .apply import apply_layout
+from .apply import act_mode_override, apply_layout
 from .env import DEFAULT_CKPT, MOCK_NPZ, PRETRAINED_DIR
 from .fakequant import fp16_round, q8_0_act_round
 from .layouts import LAYOUTS
@@ -37,9 +38,13 @@ def _capture(traj: list):
 
 
 def emulate_ggml_act(estimator, targets: dict[str, str]) -> int:
-    """把各二维矩阵的前向改为模拟 ggml CPU 对激活的处理（inference 构建下激活为 F32）：
+    """诊断参照：把各二维矩阵的前向改为模拟 ggml CPU 对激活的处理（inference 构建下激活为 F32）：
     量化权重（Q8_0/Q4_0）的输入沿最后一维按 32 元素块动态量化到 Q8_0；F16 权重的输入舍入到 F16
-    （vec_dot_f16 为 F16 操作数、FP32 乘加）。返回改写的模块数。"""
+    （vec_dot_f16 为 F16 操作数、FP32 乘加）。返回改写的模块数。
+
+    这是帧 13 归因（docs/training-P-lr1e-6-degradation.md §7.4）中对设备转储验证过的路径；
+    训练用 apply_layout(act_mode="ggml") 是同一口径的正式实现，tests/test_act_quant.py 核对二者逐位一致。
+    本工具的 x_emul 现直接用 act_mode_override。"""
     n = 0
     for name, module in iter_2d_weights(estimator).items():
         act = q8_0_act_round if targets[f"{name}.weight"] != "f16" else fp16_round
@@ -70,8 +75,8 @@ def dump(args) -> dict[str, np.ndarray]:
     teacher, student = model.build_teacher_and_student(args.pretrained_dir, args.ckpt)
     teacher.to(device).eval()
     student.to(device)
-    report = apply_layout(student, args.layout, ste=False)
-    data = load_mock(MOCK_NPZ, args.ckpt)
+    apply_layout(student, args.layout, ste=False)
+    data = load_mock(args.mock, args.ckpt)
     n = data["mu"].shape[0]
     idx = np.arange(n) if args.frames in ("", "all") else np.array([int(x) for x in args.frames.split(",")])
     out = {"index": idx}
@@ -80,13 +85,12 @@ def dump(args) -> dict[str, np.ndarray]:
         jobs += [("x_fp32", teacher), (f"x_{args.layout}", student)]
     if args.emulate_act:
         jobs.append(("x_emul", student))
-        if args.only_emul:
-            emulate_ggml_act(student, report.targets)
     with env.math_sdpa():
         for name, est in jobs:
-            if name == "x_emul" and not args.only_emul:
-                emulate_ggml_act(student, report.targets)  # 前两项已算完，此时再改写学生前向
-            out[name] = _rollout_frames(est, data, idx, device)
+            # x_emul 与训练的 act_mode="ggml" 同一实现；前两项算完后再切换学生前向
+            cm = act_mode_override(student, "ggml") if name == "x_emul" else nullcontext()
+            with cm:
+                out[name] = _rollout_frames(est, data, idx, device)
             print(f"[step-dump] {name}: {out[name].shape}", file=sys.stderr)
     out["latent_ref"] = data["latent_ref"][idx]
     return out
@@ -102,6 +106,7 @@ def main(argv=None) -> int:
     p.add_argument("--device", default="cpu")
     p.add_argument("--num_threads", type=int, default=4)
     p.add_argument("--ckpt", type=Path, default=DEFAULT_CKPT)
+    p.add_argument("--mock", type=Path, default=MOCK_NPZ)
     p.add_argument("--pretrained_dir", type=Path, default=PRETRAINED_DIR)
     args = p.parse_args(argv)
     out = dump(args)

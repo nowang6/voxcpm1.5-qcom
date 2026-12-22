@@ -15,7 +15,11 @@
 #include <vector>
 
 #include "ggml-impl.h"
+#include "p0-options.h"
+#include "vae-repack.h"
+#include "vae-stream-dw.h"
 #include "voxcpm/backend.h"
+#include "voxcpm/seq-qc.h"
 #include "voxcpm/weight-store.h"
 
 #if defined(__ARM_NEON)
@@ -24,24 +28,7 @@
 
 namespace voxcpm {
 
-// 融合 snake 自定义算子的参数：alpha/inv 为 [C] F32 派生权重（CPU buffer，
-// ensure_derived_weights 分配后 data 指针稳定，图构建期即可捕获）。
-// 回调声明见 audio-vae.h。
-
-struct AudioVAEDepthwiseConvOpData {
-    int stride = 1;
-    int dilation = 1;
-    int padding = 0;
-};
-
 struct AudioVAEConv1DSpec {
-    int64_t kernel = 0;
-    int64_t in_channels = 0;
-    int64_t out_channels = 0;
-};
-
-// ggml_conv_transpose_1d 权重约定为 [K, Cout, Cin](ne[2] == 输入通道)。
-struct AudioVAETransposeConv1DSpec {
     int64_t kernel = 0;
     int64_t in_channels = 0;
     int64_t out_channels = 0;
@@ -111,117 +98,6 @@ static ggml_tensor* reshape_conv1d_weight_2d(ggml_context* ctx, ggml_tensor* wei
     return reshaped;
 }
 
-static AudioVAETransposeConv1DSpec resolve_transpose_conv1d_spec(const ggml_tensor* weight, int expected_kernel) {
-    VOXCPM_ASSERT(weight != nullptr);
-
-    AudioVAETransposeConv1DSpec spec;
-    if (ggml_n_dims(weight) == 3) {
-        spec.kernel = weight->ne[0];
-        spec.out_channels = weight->ne[1];
-        spec.in_channels = weight->ne[2];
-        return spec;
-    }
-
-    // 折叠形式 [K*Cout, Cin]:量化产物中转置卷积跟随基础类型(Q8_0 或 Q4_0,
-    // 两者块大小均为 32)。行内 j = cout*K + k,k 最快。
-    VOXCPM_ASSERT(ggml_n_dims(weight) == 2);
-    VOXCPM_ASSERT(expected_kernel > 0);
-    VOXCPM_ASSERT(weight->ne[0] % expected_kernel == 0);
-
-    spec.kernel = expected_kernel;
-    spec.out_channels = weight->ne[0] / expected_kernel;
-    spec.in_channels = weight->ne[1];
-    return spec;
-}
-
-// 把折叠 2 维转置卷积核还原为 ggml_conv_transpose_1d 所需的 3 维 [K, Cout, Cin]。
-// 折叠是纯 reshape,展开无需任何置换;量化权重
-// (Q8_0/Q4_0)先上转 F32(vendored ggml 的 cast 仅支持量化类型 → F32),
-// 3 维 F16/F32 权重原样返回。
-static ggml_tensor* unfold_transpose_conv1d_weight(ggml_context* ctx, ggml_tensor* weight, int expected_kernel) {
-    if (ggml_n_dims(weight) == 3) {
-        return weight;
-    }
-    const AudioVAETransposeConv1DSpec spec = resolve_transpose_conv1d_spec(weight, expected_kernel);
-    ggml_tensor* weight_f32 = to_f32(ctx, weight);
-    ggml_tensor* unfolded = ggml_reshape_3d(ctx, weight_f32, spec.kernel, spec.out_channels, spec.in_channels);
-    ggml_set_name(unfolded, weight->name);
-    return unfolded;
-}
-
-static void depthwise_conv_custom(ggml_tensor* dst, const ggml_tensor* x, const ggml_tensor* weight,
-                                  const ggml_tensor* bias, int ith, int nth, void* userdata) {
-    const auto* op = static_cast<const AudioVAEDepthwiseConvOpData*>(userdata);
-    const int64_t t_len = x->ne[0];
-    const int64_t channels = x->ne[1];
-    const int64_t batch = x->ne[2];
-    const int64_t kernel = weight->ne[0];
-
-    VOXCPM_ASSERT(batch >= 1);
-    VOXCPM_ASSERT(weight->ne[1] == 1);
-    VOXCPM_ASSERT(weight->ne[2] == channels);
-    VOXCPM_ASSERT(dst->ne[0] == x->ne[0]);
-    VOXCPM_ASSERT(dst->ne[1] == x->ne[1]);
-    VOXCPM_ASSERT(dst->ne[2] == x->ne[2]);
-    VOXCPM_ASSERT(x->type == GGML_TYPE_F32);
-    VOXCPM_ASSERT(dst->type == GGML_TYPE_F32);
-    VOXCPM_ASSERT(weight->type == GGML_TYPE_F32 || weight->type == GGML_TYPE_F16);
-    VOXCPM_ASSERT(bias == nullptr || bias->type == GGML_TYPE_F32 || bias->type == GGML_TYPE_F16);
-
-    const uint8_t* x_data = static_cast<const uint8_t*>(x->data);
-    const uint8_t* w_data = static_cast<const uint8_t*>(weight->data);
-    const uint8_t* b_data = bias ? static_cast<const uint8_t*>(bias->data) : nullptr;
-    uint8_t* dst_data = static_cast<uint8_t*>(dst->data);
-
-    const int64_t work_items = channels * batch;
-    const int64_t items_per_thread = (work_items + nth - 1) / nth;
-    const int64_t item_begin = ith * items_per_thread;
-    const int64_t item_end = std::min<int64_t>(item_begin + items_per_thread, work_items);
-
-    for (int64_t item = item_begin; item < item_end; ++item) {
-        const int64_t b = item / channels;
-        const int64_t c = item % channels;
-        const float bias_val = b_data ? load_f32_scalar(b_data + c * bias->nb[0], bias->type) : 0.0f;
-
-        const uint8_t* x_channel = x_data + b * x->nb[2] + c * x->nb[1];
-        const uint8_t* w_channel = w_data + c * weight->nb[2];
-        uint8_t* dst_channel = dst_data + b * dst->nb[2] + c * dst->nb[1];
-
-        for (int64_t t = 0; t < t_len; ++t) {
-            float sum = bias_val;
-            for (int64_t k = 0; k < kernel; ++k) {
-                const int64_t src_t = t * op->stride + k * op->dilation - op->padding * 2;
-                if (src_t < 0 || src_t >= t_len) {
-                    continue;
-                }
-                const float x_val = load_f32_scalar(x_channel + src_t * x->nb[0], x->type);
-                const float w_val = load_f32_scalar(w_channel + k * weight->nb[0], weight->type);
-                sum += x_val * w_val;
-            }
-            *reinterpret_cast<float*>(dst_channel + t * dst->nb[0]) = sum;
-        }
-    }
-}
-
-// 原 L1 路径，做 im2col 展开 + permute + cont（纯拷贝开销）
-static ggml_tensor* conv1d_mul_mat_impl(ggml_context* ctx, ggml_tensor* weight, ggml_tensor* input, int expected_kernel,
-                                        int stride, int dilation) {
-    const AudioVAEConv1DSpec spec = resolve_conv1d_spec(weight, expected_kernel);
-    ggml_tensor* weight_2d = reshape_conv1d_weight_2d(ctx, weight, spec);
-
-    ggml_tensor* kernel_shape =
-        ggml_new_tensor_3d(ctx, GGML_TYPE_F32, spec.kernel, spec.in_channels, spec.out_channels);
-    ggml_tensor* im2col = ggml_im2col(ctx, kernel_shape, input, stride, 0, 0, 0, dilation, 0, false, GGML_TYPE_F32);
-    ggml_tensor* activations = ggml_reshape_2d(ctx, im2col, im2col->ne[0], im2col->ne[1] * im2col->ne[2]);
-    ggml_tensor* result = ggml_mul_mat(ctx, weight_2d, activations);
-    result = ggml_reshape_3d(ctx, result, spec.out_channels, im2col->ne[1], im2col->ne[2]);
-    return ggml_cont(ctx, ggml_permute(ctx, result, 1, 0, 2, 3));
-}
-
-static std::string encoder_res_prefix(int block_idx, int res_idx) {
-    return "audio_vae.encoder.block." + std::to_string(block_idx) + ".block." + std::to_string(res_idx) + ".block.";
-}
-
 static std::string decoder_res_prefix(int model_idx, int res_idx) {
     return "audio_vae.decoder.model." + std::to_string(model_idx) + ".block." + std::to_string(res_idx) + ".block.";
 }
@@ -243,46 +119,15 @@ static ggml_tensor* get_optional_tensor(const VoxCPMWeightStore& store, const st
     return store.get_tensor(name.c_str());
 }
 
-static ggml_tensor* reshape_bias_3d(ggml_context* ctx, ggml_tensor* bias) {
-    const int64_t channels = bias->ne[0];
-    return ggml_reshape_3d(ctx, bias, 1, channels, 1);
-}
-
-// F16 bias 上转:二元 add 不支持 F32(src0)+F16(src1)。
-static ggml_tensor* conv_add_bias(ggml_context* ctx, ggml_tensor* result, ggml_tensor* bias) {
-    if (bias == nullptr) {
-        return result;
-    }
-    return ggml_add(ctx, result, reshape_bias_3d(ctx, to_f32(ctx, bias)));
-}
-
 }  // namespace
-
-ggml_tensor* snake_activation(ggml_context* ctx, ggml_tensor* x, ggml_tensor* alpha, float eps) {
-    // F16 alpha 上转:后续 mul/div/add 都是二元算子,不支持 F32(src0)+F16(src1)。
-    alpha = to_f32(ctx, alpha);
-    const int64_t channels = alpha->ne[1] > 1 ? alpha->ne[1] : alpha->ne[0];
-    ggml_tensor* alpha_view = ggml_reshape_3d(ctx, alpha, 1, channels, 1);
-    ggml_tensor* alpha_broadcast = ggml_repeat(ctx, alpha_view, x);
-    // ggml_add1 已弃用；arange 单元素 [eps] 经 ADD 的 src1 广播语义等价于标量加
-    ggml_tensor* alpha_eps = ggml_add(ctx, alpha_broadcast, ggml_arange(ctx, eps, eps + 1.0f, 1.0f));
-    ggml_tensor* ax = ggml_mul(ctx, x, alpha_broadcast);
-    ggml_tensor* sin_sq = ggml_sqr(ctx, ggml_sin(ctx, ax));
-    ggml_tensor* one = ggml_arange(ctx, 1.0f, 2.0f, 1.0f);
-    return ggml_add(ctx, x, ggml_mul(ctx, sin_sq, ggml_div(ctx, ggml_repeat(ctx, one, alpha_eps), alpha_eps)));
-}
 
 AudioVAE::AudioVAE(const AudioVAEConfig& config)
     : config_(config) {}
 
 AudioVAE::~AudioVAE() {
-    if (weight_buffer_) {
-        ggml_backend_buffer_free(weight_buffer_);
-        weight_buffer_ = nullptr;
-    }
-    if (weight_ctx_) {
-        ggml_free(weight_ctx_);
-        weight_ctx_ = nullptr;
+    for (auto [ctx, buffer] : derived_.packed) {
+        ggml_backend_buffer_free(buffer);
+        ggml_free(ctx);
     }
     if (derived_.buffer) {
         ggml_backend_buffer_free(derived_.buffer);
@@ -292,40 +137,6 @@ AudioVAE::~AudioVAE() {
         ggml_free(derived_.ctx);
         derived_.ctx = nullptr;
     }
-}
-
-bool AudioVAE::load_encoder_weights(const VoxCPMWeightStore& store) {
-    bool ok = true;
-    ok &= get_required_tensor(store, "audio_vae.encoder.block.0.weight", &weights_.encoder_block_0_weight);
-    ok &= get_required_tensor(store, "audio_vae.encoder.block.0.bias", &weights_.encoder_block_0_bias);
-    ok &= get_required_tensor(store, "audio_vae.encoder.fc_mu.weight", &weights_.encoder_fc_mu_weight);
-    ok &= get_required_tensor(store, "audio_vae.encoder.fc_mu.bias", &weights_.encoder_fc_mu_bias);
-
-    weights_.encoder_blocks.resize(static_cast<size_t>(config_.num_encoder_blocks()));
-    for (int i = 0; i < config_.num_encoder_blocks(); ++i) {
-        EncoderBlockWeights& block = weights_.encoder_blocks[static_cast<size_t>(i)];
-        const int block_idx = i + 1;
-        const std::string block_prefix = "audio_vae.encoder.block." + std::to_string(block_idx) + ".block.";
-
-        auto load_res = [&](ResidualUnitWeights& res, int res_idx) {
-            const std::string prefix = encoder_res_prefix(block_idx, res_idx);
-            ok &= get_required_tensor(store, prefix + "0.alpha", &res.snake1_alpha);
-            ok &= get_required_tensor(store, prefix + "1.weight", &res.conv1_weight);
-            ok &= get_required_tensor(store, prefix + "1.bias", &res.conv1_bias);
-            ok &= get_required_tensor(store, prefix + "2.alpha", &res.snake2_alpha);
-            ok &= get_required_tensor(store, prefix + "3.weight", &res.conv2_weight);
-            ok &= get_required_tensor(store, prefix + "3.bias", &res.conv2_bias);
-        };
-
-        load_res(block.res0, 0);
-        load_res(block.res1, 1);
-        load_res(block.res2, 2);
-        ok &= get_required_tensor(store, block_prefix + "3.alpha", &block.snake_alpha);
-        ok &= get_required_tensor(store, block_prefix + "4.weight", &block.conv_weight);
-        ok &= get_required_tensor(store, block_prefix + "4.bias", &block.conv_bias);
-    }
-
-    return ok;
 }
 
 bool AudioVAE::load_decoder_weights(const VoxCPMWeightStore& store) {
@@ -381,7 +192,7 @@ bool AudioVAE::load_decoder_weights(const VoxCPMWeightStore& store) {
     return ok;
 }
 
-bool AudioVAE::load_from_store(const std::shared_ptr<VoxCPMWeightStore>& store, bool require_encoder) {
+bool AudioVAE::load_from_store(const std::shared_ptr<VoxCPMWeightStore>& store) {
     if (!store || !store->owns_storage()) {
         return false;
     }
@@ -390,7 +201,6 @@ bool AudioVAE::load_from_store(const std::shared_ptr<VoxCPMWeightStore>& store, 
 
     uint32_t u32 = 0;
     const bool has_encoder_dim = store->get_u32("voxcpm_audio_vae_config_encoder_dim", u32);
-    if (has_encoder_dim) config_.encoder_dim = static_cast<int>(u32);
     const bool has_decoder_dim = store->get_u32("voxcpm_audio_vae_config_decoder_dim", u32);
     if (has_decoder_dim) config_.decoder_dim = static_cast<int>(u32);
     const bool has_latent_dim = store->get_u32("voxcpm_audio_vae_config_latent_dim", u32);
@@ -414,7 +224,7 @@ bool AudioVAE::load_from_store(const std::shared_ptr<VoxCPMWeightStore>& store, 
         return false;
     }
     // hop_length 是导出侧写入的冗余键：存在时必须与 encoder_rates 乘积一致
-    // （VoxCPM1.5：2·3·6·7·7=1764）。不列入必需键，兼容无该键的独立 VAE。
+    // （VoxCPM1.5：2·3·6·7·7=1764）。
     {
         uint32_t gguf_hop = 0;
         if (store->get_u32("voxcpm_audio_vae_config_hop_length", gguf_hop) &&
@@ -434,186 +244,7 @@ bool AudioVAE::load_from_store(const std::shared_ptr<VoxCPMWeightStore>& store, 
         config_.use_noise_block = false;
     }
 
-    // encoder 权重可选：统一模型 GGUF仅导出 decoder
-    // （阶段① 流式解码用途）；独立 audio-vae GGUF 才含 encoder（encode /
-    // feature extractor 用途）。require_encoder=false 时允许 decode-only 加载。
-    const bool has_encoder = get_optional_tensor(*store, "audio_vae.encoder.block.0.weight") != nullptr;
-    if (has_encoder) {
-        if (!load_encoder_weights(*store)) return false;
-    } else if (require_encoder) {
-        std::fprintf(stderr,
-                     "[AudioVAE] GGUF 缺少 audio_vae.encoder.* 权重（decode-only "
-                     "模型请用 load_from_store(store, /*require_encoder=*/false)）\n");
-        return false;
-    } else {
-        std::fprintf(stderr, "[AudioVAE] GGUF 无 encoder 权重，仅加载 decoder\n");
-    }
     return load_decoder_weights(*store);
-}
-
-std::vector<float> AudioVAE::preprocess(std::vector<float> audio_data, int sample_rate) const {
-    const int actual_sample_rate = sample_rate < 0 ? config_.sample_rate : sample_rate;
-    VOXCPM_ASSERT(actual_sample_rate == config_.sample_rate);
-
-    const int hop = config_.hop_length();
-    const size_t length = audio_data.size();
-    const size_t aligned =
-        ((length + static_cast<size_t>(hop) - 1) / static_cast<size_t>(hop)) * static_cast<size_t>(hop);
-    audio_data.resize(aligned, 0.0f);
-    return audio_data;
-}
-
-ggml_tensor* AudioVAE::causal_conv1d(ggml_context* ctx, ggml_tensor* x, ggml_tensor* weight, ggml_tensor* bias,
-                                     int kernel_size, int stride, int dilation, int padding) const {
-    ggml_tensor* padded = x;
-    if (padding > 0) {
-        padded = ggml_pad_ext(ctx, x, padding * 2, 0, 0, 0, 0, 0, 0, 0);
-    }
-    ggml_tensor* result = conv1d_mul_mat_impl(ctx, weight, padded, kernel_size, stride, dilation);
-    if (bias) {
-        result = conv_add_bias(ctx, result, bias);
-    }
-    return result;
-}
-
-ggml_tensor* AudioVAE::causal_conv1d_dw(ggml_context* ctx, ggml_tensor* x, ggml_tensor* weight, ggml_tensor* bias,
-                                        int stride, int dilation, int padding) const {
-    auto op = std::make_unique<AudioVAEDepthwiseConvOpData>();
-    op->stride = stride;
-    op->dilation = dilation;
-    op->padding = padding;
-
-    AudioVAEDepthwiseConvOpData* op_ptr = op.get();
-    depthwise_ops_.push_back(std::move(op));
-    return ggml_map_custom3(ctx, x, weight, bias, depthwise_conv_custom, GGML_N_TASKS_MAX, op_ptr);
-}
-
-ggml_tensor* AudioVAE::causal_transpose_conv1d(ggml_context* ctx, ggml_tensor* x, ggml_tensor* weight,
-                                               ggml_tensor* bias, int expected_kernel, int stride, int padding,
-                                               int output_padding) const {
-    weight = unfold_transpose_conv1d_weight(ctx, weight, expected_kernel);
-    ggml_tensor* result = ggml_conv_transpose_1d(ctx, weight, x, stride, 0, 1);
-    if (result->ne[3] == 1) {
-        result = ggml_reshape_3d(ctx, result, result->ne[0], result->ne[1], result->ne[2]);
-    }
-
-    const int crop = padding * 2 - output_padding;
-    if (crop > 0) {
-        result = ggml_view_3d(ctx, result, result->ne[0] - crop, result->ne[1], result->ne[2], result->nb[1],
-                              result->nb[2], 0);
-    }
-    if (bias) {
-        result = conv_add_bias(ctx, result, bias);
-    }
-    return result;
-}
-
-ggml_tensor* AudioVAE::residual_unit_forward(ggml_context* ctx, ggml_tensor* x, const ResidualUnitWeights& weights,
-                                             int dilation) const {
-    ggml_tensor* h = snake_activation(ctx, x, weights.snake1_alpha);
-    h = causal_conv1d_dw(ctx, h, weights.conv1_weight, weights.conv1_bias, 1, dilation, ((7 - 1) * dilation) / 2);
-    h = snake_activation(ctx, h, weights.snake2_alpha);
-    h = causal_conv1d(ctx, h, weights.conv2_weight, weights.conv2_bias, 1, 1, 1, 0);
-
-    if (x->ne[0] != h->ne[0]) {
-        const int64_t target = std::min<int64_t>(x->ne[0], h->ne[0]);
-        x = ggml_view_3d(ctx, x, target, x->ne[1], x->ne[2], x->nb[1], x->nb[2], 0);
-        h = ggml_view_3d(ctx, h, target, h->ne[1], h->ne[2], h->nb[1], h->nb[2], 0);
-    }
-    return ggml_add(ctx, x, h);
-}
-
-ggml_tensor* AudioVAE::encoder_block_forward(ggml_context* ctx, ggml_tensor* x, const EncoderBlockWeights& weights,
-                                             int stride) const {
-    x = residual_unit_forward(ctx, x, weights.res0, 1);
-    x = residual_unit_forward(ctx, x, weights.res1, 3);
-    x = residual_unit_forward(ctx, x, weights.res2, 9);
-    x = snake_activation(ctx, x, weights.snake_alpha);
-    return causal_conv1d(ctx, x, weights.conv_weight, weights.conv_bias, stride * 2, stride, 1,
-                         static_cast<int>(std::ceil(stride / 2.0f)));
-}
-
-ggml_tensor* AudioVAE::decoder_block_forward(ggml_context* ctx, ggml_tensor* x, const DecoderBlockWeights& weights,
-                                             ggml_tensor* sr_bucket, int stride) const {
-    x = sample_rate_condition_forward(ctx, x, weights.sr_cond, sr_bucket);
-    x = snake_activation(ctx, x, weights.snake_alpha);
-    x = causal_transpose_conv1d(ctx, x, weights.conv_weight, weights.conv_bias, stride * 2, stride,
-                                static_cast<int>(std::ceil(stride / 2.0f)), stride % 2);
-    x = residual_unit_forward(ctx, x, weights.res0, 1);
-    x = residual_unit_forward(ctx, x, weights.res1, 3);
-    x = residual_unit_forward(ctx, x, weights.res2, 9);
-    return x;
-}
-
-ggml_tensor* AudioVAE::sample_rate_condition_forward(ggml_context* ctx, ggml_tensor* x,
-                                                     const DecoderBlockWeights::SampleRateConditionWeights& weights,
-                                                     ggml_tensor* sr_bucket) const {
-    if (!weights.active()) {
-        return x;
-    }
-
-    VOXCPM_ASSERT(sr_bucket != nullptr);
-    VOXCPM_ASSERT(sr_bucket->type == GGML_TYPE_I32);
-
-    ggml_tensor* conditioned = x;
-    if (config_.cond_type == "scale_bias" || config_.cond_type == "scale_bias_init") {
-        VOXCPM_ASSERT(weights.scale_embed != nullptr);
-        VOXCPM_ASSERT(weights.bias_embed != nullptr);
-        ggml_tensor* scale = ggml_get_rows(ctx, weights.scale_embed, sr_bucket);
-        ggml_tensor* bias = ggml_get_rows(ctx, weights.bias_embed, sr_bucket);
-        ggml_tensor* scale_3d = ggml_reshape_3d(ctx, scale, 1, scale->ne[0], 1);
-        ggml_tensor* bias_3d = ggml_reshape_3d(ctx, bias, 1, bias->ne[0], 1);
-        conditioned = ggml_add(ctx, ggml_mul(ctx, conditioned, ggml_repeat(ctx, scale_3d, conditioned)),
-                               ggml_repeat(ctx, bias_3d, conditioned));
-    } else if (config_.cond_type == "add") {
-        VOXCPM_ASSERT(weights.cond_embed != nullptr);
-        ggml_tensor* cond = ggml_get_rows(ctx, weights.cond_embed, sr_bucket);
-        ggml_tensor* cond_3d = ggml_reshape_3d(ctx, cond, 1, cond->ne[0], 1);
-        conditioned = ggml_add(ctx, conditioned, ggml_repeat(ctx, cond_3d, conditioned));
-    } else if (config_.cond_type == "concat") {
-        VOXCPM_ASSERT(weights.cond_embed != nullptr);
-        ggml_tensor* cond = ggml_get_rows(ctx, weights.cond_embed, sr_bucket);
-        ggml_tensor* cond_3d = ggml_reshape_3d(ctx, cond, 1, cond->ne[0], 1);
-        ggml_tensor* cond_repeat = ggml_repeat(
-            ctx, cond_3d,
-            ggml_new_tensor_3d(ctx, conditioned->type, conditioned->ne[0], cond->ne[0], conditioned->ne[2]));
-        conditioned = ggml_cont(ctx, ggml_concat(ctx, conditioned, cond_repeat, 1));
-    } else {
-        VOXCPM_ASSERT(false && "unsupported AudioVAE sample-rate conditioning type");
-    }
-
-    if (weights.out_weight != nullptr) {
-        VOXCPM_ASSERT(weights.out_snake_alpha != nullptr);
-        conditioned = snake_activation(ctx, conditioned, weights.out_snake_alpha);
-        conditioned = causal_conv1d(ctx, conditioned, weights.out_weight, weights.out_bias, 1, 1, 1, 0);
-    }
-
-    return conditioned;
-}
-
-ggml_tensor* AudioVAE::encode_tensor(VoxCPMContext& ctx, ggml_tensor* audio) const {
-    ggml_context* raw = ctx.raw_context();
-    ggml_tensor* x =
-        causal_conv1d(raw, audio, weights_.encoder_block_0_weight, weights_.encoder_block_0_bias, 7, 1, 1, 3);
-
-    for (int i = 0; i < config_.num_encoder_blocks(); ++i) {
-        x = encoder_block_forward(raw, x, weights_.encoder_blocks[static_cast<size_t>(i)],
-                                  config_.encoder_rates[static_cast<size_t>(i)]);
-    }
-
-    return causal_conv1d(raw, x, weights_.encoder_fc_mu_weight, weights_.encoder_fc_mu_bias, 3, 1, 1, 1);
-}
-
-ggml_tensor* AudioVAE::encode(VoxCPMContext& ctx, std::vector<float>& audio_data, int sample_rate) {
-    depthwise_ops_.clear();
-    last_preprocessed_audio_ = preprocess(audio_data, sample_rate);
-    last_input_tensor_ = ctx.new_tensor_3d(GGML_TYPE_F32, static_cast<int64_t>(last_preprocessed_audio_.size()), 1, 1);
-    VOXCPM_ASSERT(last_input_tensor_ != nullptr);
-    ggml_set_input(last_input_tensor_);
-
-    ggml_tensor* latent = encode_tensor(ctx, last_input_tensor_);
-    ggml_set_output(latent);
-    return latent;
 }
 
 ggml_tensor* AudioVAE::decode(VoxCPMContext& ctx, ggml_tensor* z) {
@@ -782,6 +413,8 @@ ggml_tensor* AudioVAE::decode_stream(VoxCPMContext& ctx, ggml_tensor* z, int64_t
 
     x = decode_tensor_l2(raw, x, sr_bucket, &w, t_new);
     VOXCPM_ASSERT(w.state_out.size() == specs.size());
+    if (derived_.fuse) std::fprintf(stderr, "[VAE] fuse residual=%d overlap=%d\n", w.fused_residual, w.fused_overlap);
+    std::fprintf(stderr, "[VAE] stream_dw=%d sites=%zu T=%lld\n", w.split_sites, specs.size(), (long long)t_new);
     ggml_set_output(x);
     // 关键：state_out 是 concat 结果的尾段视图——set_output 钉住其 view_src
     // （gallocr 对 OUTPUT 张量不释放），否则 concat 中间结果会被分配器回收
@@ -803,11 +436,11 @@ void AudioVAE::prepare_decode_inputs(VoxCPMBackend& backend) const {
 // =============================================================================
 // Stage 2c：decoder L2 布局图（激活 [C, T, 1]，通道在 ne[0]）
 //
-// 与 L1 原图的数学等价性：
+// 解码器算子布局：
 //   - pw k1：im2col(k1,s1) 的激活恰为 x^T，mul_mat(w[Cin,Cout], x) 直接给出
 //     L2 输出，省去 im2col 拷贝与尾部 permute+cont；
-//   - convT：原生 op 的 crop(convT) 语义由双半权重 GEMM + 视图错位 + concat
-//     等价实现（Stage 1 冒烟 T8 已对拍），尾部 s 样本内建丢弃；
+//   - convT：重排后的 W_cat 通过单次 GEMM 计算两段卷积贡献，
+//     错位相加并丢弃尾部 s 个采样点；
 //   - snake：alpha 的 F32 化与 inv=1/(alpha+eps) 在派生权重中预计算，
 //     13 节点缩为 5 节点（sin 留 CPU）；
 //   - dw k7：自定义核按 L2 索引（时间步进 nb[1]，通道步进 nb[0]）。
@@ -889,13 +522,17 @@ void to_f32_host(const ggml_tensor* t, std::vector<float>& out) {
 
 }  // namespace
 
-bool AudioVAE::ensure_derived_weights(VoxCPMBackend& backend) {
+bool AudioVAE::ensure_derived_weights(VoxCPMBackend& backend, int alternate_threads) {
     if (derived_.ready) {
         return true;
     }
 
     // 派生张量（W_cat + bias/alpha/inv/dw 的 F32 化）统一常驻 CPU buft 上的
     // 持久 buffer；分配后 data 指针稳定，custom op userdata 在图构建期即可捕获。
+    // 多线程组共享静态图时禁用依赖固定分块的快速路径。Q8 自定义算子按实际 nth 分块。
+    derived_.threads = alternate_threads && alternate_threads != backend.n_threads() ? 0 : backend.n_threads();
+    derived_.split_dw = p0_enabled("VOXCPM_VAE_STREAM_DW");
+    derived_.fuse = p0_enabled("VOXCPM_VAE_FUSE");
     const size_t n_derived_hint = 256;
     derived_.ctx = ggml_init({
         /*mem_size=*/ggml_tensor_overhead() * n_derived_hint + 4096,
@@ -919,6 +556,42 @@ bool AudioVAE::ensure_derived_weights(VoxCPMBackend& backend) {
         return t;
     };
 
+    const auto start = ggml_time_us();
+    const std::string mode = p0_option("VOXCPM_VAE_REPACK");
+    auto* buft = mode != "off" && p0_i8mm() ? backend.cpu_repack_buffer_type() : nullptr;
+    size_t bytes = 0;
+    auto repack = [&](ggml_type type, int64_t k, int64_t m, const void* data, const char* name) -> ggml_tensor* {
+        if (!buft || k % 32 || m % 4) return nullptr;
+        auto* ctx = ggml_init({ggml_tensor_overhead() + 4096, nullptr, true});
+        if (!ctx) return nullptr;
+        auto* tensor = ggml_new_tensor_2d(ctx, type, k, m);
+        ggml_set_name(tensor, name);
+        auto* buffer = ggml_backend_alloc_ctx_tensors_from_buft(ctx, buft);
+        if (!buffer || !tensor->extra) {
+            if (buffer) ggml_backend_buffer_free(buffer);
+            ggml_free(ctx);
+            std::fprintf(stderr, "[VAE] %s REPACK 分配或布局不支持\n", name);
+            return nullptr;
+        }
+        ggml_backend_buffer_set_usage(buffer, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
+        backend.tensor_set(tensor, data, 0, ggml_nbytes(tensor));
+        derived_.packed.emplace_back(ctx, buffer);
+        bytes += ggml_backend_buffer_get_size(buffer);
+        std::fprintf(stderr, "[VAE] %s %s %lldx%lld\n", name, ggml_type_name(type), (long long)k, (long long)m);
+        return tensor;
+    };
+    if (mode == "all" || mode == "q4") {
+        auto pointwise = [&](ggml_tensor* src) {
+            if (src && !derived_.pointwise.count(src) && src->type == GGML_TYPE_Q4_0 && ggml_is_matrix(src) &&
+                ggml_is_contiguous(src)) {
+                if (auto* t = repack(src->type, src->ne[0], src->ne[1], src->data, src->name))
+                    derived_.pointwise.emplace(src, t);
+            }
+        };
+        pointwise(weights_.decoder_model_1_weight);
+        for (auto& block : weights_.decoder_blocks)
+            for (auto* unit : {&block.res0, &block.res1, &block.res2}) pointwise(unit->conv2_weight);
+    }
     // ---- convT：行重排为 k 主序，单 GEMM 权重 W_cat（Stage 4b）----
     for (size_t bi = 0; bi < weights_.decoder_blocks.size(); ++bi) {
         const DecoderBlockWeights& block = weights_.decoder_blocks[bi];
@@ -933,6 +606,12 @@ bool AudioVAE::ensure_derived_weights(VoxCPMBackend& backend) {
         const int64_t cin = file_2d ? w->ne[1] : w->ne[2];
         std::vector<uint8_t> wcat;
         reorder_convt_weight_q8_0(w, s, wcat);
+        if ((mode == "all" || mode == "q8") && vae_q8_valid_width(cin) && w->type == GGML_TYPE_Q8_0) {
+            if (auto* t = repack(GGML_TYPE_Q8_0, cin, j_n, wcat.data(), w->name)) {
+                derived_.tensors.emplace(std::string(w->name) + "/wcat", t);
+                continue;
+            }
+        }
         PendingSet& p = pending.emplace_back();
         // mul_mat 权重约定 [行内元素数=Cin, 行数=K*Cout]；Q8_0 见
         // reorder_convt_weight_q8_0 内 dtype 说明
@@ -1022,6 +701,9 @@ bool AudioVAE::ensure_derived_weights(VoxCPMBackend& backend) {
     for (PendingSet& p : pending) {
         backend.tensor_set(p.tensor, p.bytes.data(), 0, p.bytes.size());
     }
+    std::fprintf(stderr, "[VAE] repack=%s supported=%d q4=%zu q8=%zu bytes=%zu conversions=0 derive_ms=%.2f\n",
+                 mode.c_str(), buft != nullptr, derived_.pointwise.size(),
+                 derived_.packed.size() - derived_.pointwise.size(), bytes, (ggml_time_us() - start) / 1000.);
     derived_.ready = true;
     return true;
 }
@@ -1042,12 +724,14 @@ ggml_tensor* AudioVAE::lookup_derived(const std::string& key) const {
 namespace {
 
 // L2 深度卷积自定义核：x [C, T, 1] / w [K, 1, C] / b [C]
-// 语义与 L1 版 depthwise_conv_custom 一致：y[c,t] = b[c] + Σ_k x[c, t*s + k*d - 2p] * w[k,c]
+// y[c,t] = b[c] + Σ_k x[c, t*s + k*d - 2p] * w[k,c]
 // B2：F32 权重（"/dwf32" 派生）走 Neon 路径——t 外层、沿连续通道 vdupq/vld1q/vfmaq，
 // 每 tap 消除 F16→F32 标量转换；F16 权重保留原标量路径（回退兼容）。
 void depthwise_conv_l2_custom(ggml_tensor* dst, const ggml_tensor* x, const ggml_tensor* weight,
                               const ggml_tensor* bias, int ith, int nth, void* userdata) {
     const auto* op = static_cast<const AudioVAEDepthwiseConvOpData*>(userdata);
+    // 只有增量 CUSTOM 节点带第 4 个只读输入。
+    const auto* history = dst->src[3];
     const int64_t t_len = x->ne[1];     // L2：时间在 ne[1]
     const int64_t channels = x->ne[0];  // 通道在 ne[0]
     const int64_t batch = x->ne[2];
@@ -1095,7 +779,7 @@ void depthwise_conv_l2_custom(ggml_tensor* dst, const ggml_tensor* x, const ggml
 
             // 因果/右界内的 tap 范围（src_t = t*s + k*d − 2p 对 k 单调）
             int64_t k_lo = 0;
-            if (op->dilation > 0) {
+            if (!history && op->dilation > 0) {
                 const int64_t min_k = (-t * op->stride + op->padding * 2 + op->dilation - 1) / op->dilation;
                 k_lo = std::max<int64_t>(0, min_k);
             }
@@ -1110,7 +794,9 @@ void depthwise_conv_l2_custom(ggml_tensor* dst, const ggml_tensor* x, const ggml
             }
             for (int64_t k = k_lo; k < k_hi; ++k) {
                 const int64_t src_t = t * op->stride + k * op->dilation - op->padding * 2;
-                const float* xk = xr0 + src_t * (x->nb[1] / sizeof(float));
+                const float* xk = src_t < 0
+                                      ? static_cast<const float*>(history->data) + (history->ne[1] + src_t) * channels
+                                      : xr0 + src_t * (x->nb[1] / sizeof(float));
                 const float* wk = wv + k * channels;
                 for (int64_t v = 0; v < n_vec; ++v) {
                     acc[v] = vfmaq_f32(acc[v], vld1q_f32(xk + v * 4), vld1q_f32(wk + v * 4));
@@ -1124,7 +810,9 @@ void depthwise_conv_l2_custom(ggml_tensor* dst, const ggml_tensor* x, const ggml
                 float s = bv ? bv[c] : 0.0f;
                 for (int64_t k = k_lo; k < k_hi; ++k) {
                     const int64_t src_t = t * op->stride + k * op->dilation - op->padding * 2;
-                    s += xr0[src_t * (x->nb[1] / sizeof(float)) + c] * wv[k * channels + c];
+                    s += (src_t < 0 ? static_cast<const float*>(history->data)[(history->ne[1] + src_t) * channels + c]
+                                    : xr0[src_t * (x->nb[1] / sizeof(float)) + c]) *
+                         wv[k * channels + c];
                 }
                 yr[c] = s;
             }
@@ -1161,10 +849,10 @@ void depthwise_conv_l2_custom(ggml_tensor* dst, const ggml_tensor* x, const ggml
             float sum = bias_val;
             for (int64_t k = 0; k < kernel; ++k) {
                 const int64_t src_t = t * op->stride + k * op->dilation - op->padding * 2;
-                if (src_t < 0 || src_t >= t_len) {
-                    continue;
-                }
-                const float x_val = load_f32_scalar(x_channel + src_t * x->nb[1], x->type);
+                if ((src_t < 0 && !history) || src_t >= t_len) continue;
+                const float x_val =
+                    src_t < 0 ? static_cast<const float*>(history->data)[(history->ne[1] + src_t) * channels + c]
+                              : load_f32_scalar(x_channel + src_t * x->nb[1], x->type);
                 sum += x_val * w_at(c, k);
             }
             *reinterpret_cast<float*>(dst_channel + t * dst->nb[1]) = sum;
@@ -1257,8 +945,7 @@ inline float32x4_t snake_poly_sinv4(float32x4_t vx) {
 // （末项 sin²(π/2)=1），N=2048（8KB，L1 常驻）。插值误差 ≤ h²/8·max|f″| ≈ 1.5e-7
 // （常规通道比 poly 的 ~1e-4 低 3 个数量级），但 alpha 有 ≈0 通道（|inv| 最大
 // 3.3e4，如 model.4.block.4.block.2）：小 θ 处 LUT cell²/4·inv ≈ 3.3e-3 残差，
-// 仍 <1e-2 op 预算但差于 poly。性能：A720 实测 gather+插值慢于纯 FMA poly
-// ~1.3ms/帧（见 snake_lut_enabled），故默认关，仅作备选。
+// 仍在 1e-2 误差预算内，但大于多项式路径的误差。
 // 首次调用惰性构建（magic static，线程安全）；|x| > kSnakeBigFallback 回退
 // std::sin（与 poly 同界）。π 三段分解 hi/mid/lo 之和与 double(π) 逐位一致
 // （mid/lo 无需少尾数位：q·mid 舍入 ~1e-8，对索引偏移 <1e-4 个 cell，可忽略）。
@@ -1347,9 +1034,7 @@ bool snake_fuse_enabled() {
     return e == nullptr || e[0] != '0';  // 默认融合；=0 回退 5 节点（2G 需要）
 }
 
-// B1-LUT A/B 开关：**默认 OFF（保留 Neon 多项式）**。A720 实测（2026-09，
-// x0 对拍、交错 3 轮）：lerp LUT 稳定慢 ~1.3ms/帧（VAE 42.8 vs 41.6ms），
-// gather+插值 打不过纯 FMA 依赖链；=1 启用 sin² LUT（数值近似 poly，见下）。
+// 默认使用 Neon 多项式。VOXCPM_SNAKE_LUT=1 切换到 sin² 查表和线性插值。
 bool snake_lut_enabled() {
     const char* e = std::getenv("VOXCPM_SNAKE_LUT");
     return e != nullptr && e[0] == '1';
@@ -1485,7 +1170,18 @@ ggml_tensor* snake_l2(ggml_context* ctx, ggml_tensor* x, ggml_tensor* alpha_f32,
 //   - q4_0/q8_0：量化端已折成 2D [Cin, Cout]（K=1 时 K*Cin=Cin）
 //   - FP16 统一 GGUF：仍为 3D [K, Cin, Cout]=[1, Cin, Cout]，此处与 L1
 //     resolve_conv1d_spec 一样归一成 2D，避免 cin=w->ne[0]=1 误读崩溃。
-ggml_tensor* pointwise_l2(ggml_context* ctx, ggml_tensor* x, ggml_tensor* weight, ggml_tensor* bias_f32) {
+ggml_tensor* pointwise_l2(ggml_context* ctx, ggml_tensor* x, ggml_tensor* weight, ggml_tensor* bias_f32,
+                          const std::map<ggml_tensor*, ggml_tensor*>* packed = nullptr, int threads = 0) {
+    if (packed) {
+        auto it = packed->find(weight);
+        if (it != packed->end()) {
+            // 小矩阵可能按线程重新分块，不能仅按列数选择归约。
+            const bool safe = seq_all_paired(weight->ne[1], x->ne[1], threads) && weight->ne[1] * x->ne[1] >= 4096;
+            std::fprintf(stderr, "[VAE] pointwise %s N=%lld %s\n", weight->name, (long long)x->ne[1],
+                         safe ? "REPACK" : "fallback-reduction");
+            if (safe) weight = it->second;
+        }
+    }
     const AudioVAEConv1DSpec spec = resolve_conv1d_spec(weight, /*expected_kernel=*/1);
     VOXCPM_ASSERT(spec.kernel == 1);
     ggml_tensor* w2 = reshape_conv1d_weight_2d(ctx, weight, spec);  // [Cin, Cout]
@@ -1567,6 +1263,67 @@ void snake_fused_l2_custom(ggml_tensor* dst, const ggml_tensor* x, int ith, int 
     }
 }
 
+namespace {
+// [C,T]，各线程只写自己的时间区间。先加偏置，最后才加残差。
+void pointwise_residual(ggml_tensor* out, const ggml_tensor* proj, const ggml_tensor* residual, const ggml_tensor* bias,
+                        int ith, int nth, void*) {
+    const auto channels = out->ne[0], steps = out->ne[1];
+    const auto* p = static_cast<const float*>(proj->data);
+    const auto* x = static_cast<const float*>(residual->data);
+    const auto* b = static_cast<const float*>(bias->data);
+    auto* y = static_cast<float*>(out->data);
+    for (int64_t t = steps * ith / nth; t < steps * (ith + 1) / nth; ++t) {
+        const auto offset = t * channels;
+        for (int64_t c = 0; c < channels; ++c) y[offset + c] = x[offset + c] + (p[offset + c] + b[c]);
+    }
+}
+// va、vb 是相隔半个卷积核的错位视图。增量图直接写有效列，省去拼接后立即丢弃的首段。
+void overlap_bias(ggml_tensor* out, int ith, int nth, void*) {
+    const auto* va = out->src[0];
+    const auto channels = va->ne[0], stride = va->ne[1], steps = va->ne[2];
+    const auto pitch = va->nb[2] / sizeof(float);
+    const auto* left = static_cast<const float*>(va->data);
+    const auto* right = static_cast<const float*>(out->src[1]->data);
+    const auto* bias = static_cast<const float*>(out->src[2]->data);
+    auto* y = static_cast<float*>(out->data);
+    for (int64_t t = steps * ith / nth; t < steps * (ith + 1) / nth; ++t) {
+        for (int64_t j = 0; j < stride; ++j) {
+            const auto src = t * pitch + j * channels;
+            const auto dst = (t * stride + j) * channels;
+            for (int64_t c = 0; c < channels; ++c) y[dst + c] = (left[src + c] + right[src + c]) + bias[c];
+        }
+    }
+}
+}  // namespace
+ggml_tensor* stream_dw(ggml_context* ctx, ggml_tensor* h, ggml_tensor* weight, ggml_tensor* bias,
+                       AudioVAEDepthwiseConvOpData* op_ptr, AudioVAEStreamWiring* w, int site, bool split) {
+    auto* history = w ? w->state_in[site] : nullptr;
+    const int64_t p = 6 * op_ptr->dilation, t = h->ne[1];
+    auto tail = [&](ggml_tensor* a, int64_t n) {
+        return ggml_view_2d(ctx, a, a->ne[0], n, a->nb[1], (a->ne[1] - n) * a->nb[1]);
+    };
+    if (history && split) {
+        ++w->split_sites;
+        w->state_out.push_back(t >= p ? tail(h, p) : ggml_concat(ctx, tail(history, p - t), h, 1));
+        ggml_tensor* args[] = {h, weight, bias, history};
+        h = ggml_custom_4d(
+            ctx, GGML_TYPE_F32, h->ne[0], t, 1, 1, args, 4,
+            [](ggml_tensor* dst, int ith, int nth, void* op) {
+                depthwise_conv_l2_custom(dst, dst->src[0], dst->src[1], dst->src[2], ith, nth, op);
+            },
+            GGML_N_TASKS_MAX, op_ptr);
+        ggml_set_name(h, "vae_stream_dw");
+    } else {
+        if (history) {
+            h = ggml_concat(ctx, history, h, 1);
+            w->state_out.push_back(tail(h, p));
+        }
+        h = ggml_map_custom3(ctx, h, weight, bias, depthwise_conv_l2_custom, GGML_N_TASKS_MAX, op_ptr);
+        if (history) h = tail(h, t);
+    }
+
+    return h;
+}
 ggml_tensor* AudioVAE::residual_unit_forward_l2(ggml_context* ctx, ggml_tensor* x, const ResidualUnitWeights& weights,
                                                 int dilation, AudioVAEStreamWiring* w, int site) const {
     auto op = std::make_unique<AudioVAEDepthwiseConvOpData>();
@@ -1578,33 +1335,24 @@ ggml_tensor* AudioVAE::residual_unit_forward_l2(ggml_context* ctx, ggml_tensor* 
 
     ggml_tensor* h = snake_l2(ctx, x, lookup_derived(std::string(weights.snake1_alpha->name) + "/f32"),
                               lookup_derived(std::string(weights.snake1_alpha->name) + "/f32/inv"), snake_ops_);
-    // 增量模式：snake1 输出前垫 state_in（尾 6d 帧历史），dw 作用于拼接结果
-    // （隐式零 pad 语义不变），输出尾切 t 列——新位置 u∈[p,p+t) 的 taps
-    // [u−6d, u] ⊂ 状态∪新帧，与离线整序列逐位相同；t<p 时 state_out 尾段
-    // 含旧状态样本，恰为真实边界。
-    ggml_tensor* dw_in = h;
-    int64_t t_keep = h->ne[1];
-    if (w != nullptr) {
-        const int64_t p = 6 * dilation;
-        dw_in = ggml_concat(ctx, w->state_in[static_cast<size_t>(site)], h, 1);
-        w->state_out.push_back(
-            ggml_view_3d(ctx, dw_in, dw_in->ne[0], p, 1, dw_in->nb[1], p * dw_in->nb[1], t_keep * dw_in->nb[1]));
-    }
-    h = ggml_map_custom3(
-        ctx, dw_in,
-        dw_f32_enabled() ? lookup_derived(std::string(weights.conv1_weight->name) + "/dwf32") : weights.conv1_weight,
-        dw_f32_enabled() ? lookup_derived(std::string(weights.conv1_bias->name) + "/f32") : weights.conv1_bias,
-        depthwise_conv_l2_custom, GGML_N_TASKS_MAX, op_ptr);
-    if (w != nullptr) {
-        // 尾切 t_keep 列（显式 nb2=ne1*nb1：下游 pointwise_l2 的 reshape_2d
-        // 断言输入完全连续）
-        h = ggml_view_3d(ctx, h, h->ne[0], t_keep, 1, h->nb[1], t_keep * h->nb[1], (h->ne[1] - t_keep) * h->nb[1]);
-    }
+    // split_dw 保留相同的因果邻域和状态顺序，仅计算新增位置。
+    auto* weight =
+        dw_f32_enabled() ? lookup_derived(std::string(weights.conv1_weight->name) + "/dwf32") : weights.conv1_weight;
+    auto* bias = dw_f32_enabled() ? lookup_derived(std::string(weights.conv1_bias->name) + "/f32") : weights.conv1_bias;
+    h = stream_dw(ctx, h, weight, bias, op_ptr, w, site, derived_.split_dw);
     h = snake_l2(ctx, h, lookup_derived(std::string(weights.snake2_alpha->name) + "/f32"),
                  lookup_derived(std::string(weights.snake2_alpha->name) + "/f32/inv"), snake_ops_);
-    h = pointwise_l2(ctx, h, weights.conv2_weight, lookup_derived(std::string(weights.conv2_bias->name) + "/f32"));
+    auto* bias2 = lookup_derived(std::string(weights.conv2_bias->name) + "/f32");
+    if (w && derived_.fuse && ggml_is_contiguous(x) && ggml_are_same_shape(x, h) &&
+        weights.conv2_weight->ne[1] == x->ne[0]) {
+        ++w->fused_residual;
+        auto* proj = pointwise_l2(ctx, h, weights.conv2_weight, nullptr, &derived_.pointwise, derived_.threads);
+        return ggml_set_name(ggml_map_custom3(ctx, proj, x, bias2, pointwise_residual, GGML_N_TASKS_MAX, nullptr),
+                             "vae_pointwise_residual");
+    }
+    h = pointwise_l2(ctx, h, weights.conv2_weight, bias2, &derived_.pointwise, derived_.threads);
 
-    // 残差对齐（L1 版对齐时间轴 ne[0]，L2 下时间在 ne[1]）
+    // 残差对齐（时间轴为 ne[1]）
     if (x->ne[1] != h->ne[1]) {
         const int64_t target = std::min<int64_t>(x->ne[1], h->ne[1]);
         x = ggml_view_3d(ctx, x, x->ne[0], target, x->ne[2], x->nb[1], x->nb[2], 0);
@@ -1619,7 +1367,6 @@ ggml_tensor* AudioVAE::sample_rate_condition_forward_l2(ggml_context* ctx, ggml_
     if (!weights.active()) {
         return x;
     }
-    // 当前模型未携带 sr_cond 权重（实测 0 张量），此路径仅在带权重的模型上生效。
     // L2 语义：embed get_rows → [C, 1, 1] 广播（省 REPEAT）。
     VOXCPM_ASSERT(sr_bucket != nullptr && sr_bucket->type == GGML_TYPE_I32);
     ggml_tensor* conditioned = x;
@@ -1651,7 +1398,7 @@ ggml_tensor* AudioVAE::decoder_block_forward_l2(ggml_context* ctx, ggml_tensor* 
     x = snake_l2(ctx, x, lookup_derived(std::string(weights.snake_alpha->name) + "/f32"),
                  lookup_derived(std::string(weights.snake_alpha->name) + "/f32/inv"), snake_ops_);
 
-    // convT：行重排派生 W_A/W_B + lowering（尾部 crop 内建）
+    // convT：重排后的 W_cat 单次 GEMM（尾部 crop 内建）
     // 增量模式：输入前垫 1 帧状态（上次调用的末帧），convT 输出头 s 列
     // （= w_i·x_prev，与上次调用尾部逐位相同）丢弃，新输出即余下 s·t 列——
     // Y'[(τ'+1)s+i] = w_i·x_new[τ'] + w_{s+i}·(τ'==0 ? x_prev : x_new[τ'−1])
@@ -1666,6 +1413,7 @@ ggml_tensor* AudioVAE::decoder_block_forward_l2(ggml_context* ctx, ggml_tensor* 
     x = causal_transpose_conv1d_l2(ctx, x, lookup_derived(wn + "/wcat"), lookup_derived(bn + "/f32"), stride,
                                    w != nullptr ? stride : 0);
 
+    if (w && derived_.fuse && x->op == GGML_OP_CUSTOM) ++w->fused_overlap;
     x = residual_unit_forward_l2(ctx, x, weights.res0, 1, w, w ? site_base + 1 : -1);
     x = residual_unit_forward_l2(ctx, x, weights.res1, 3, w, w ? site_base + 2 : -1);
     x = residual_unit_forward_l2(ctx, x, weights.res2, 9, w, w ? site_base + 3 : -1);
@@ -1706,7 +1454,8 @@ ggml_tensor* AudioVAE::decode_tensor_l2(ggml_context* ctx, ggml_tensor* z, ggml_
     // model.1：pw latent_dim→decoder_dim（VoxCPM1.5 64→2048；K=1 短路，替代 im2col 路径）
     // L2 布局（[C,T,1]，通道最快维）下激活本身就是 XT [Cin, T]——一次 reshape_2d 视图（零拷贝）直接喂 GEMM，省掉 im2col
     // 展开和尾部转置
-    x = pointwise_l2(ctx, x, weights_.decoder_model_1_weight, lookup_derived("decoder.model.1.bias/f32"));
+    x = pointwise_l2(ctx, x, weights_.decoder_model_1_weight, lookup_derived("decoder.model.1.bias/f32"),
+                     &derived_.pointwise, derived_.threads);
 
     const bool has_sr_conditioning =
         std::any_of(weights_.decoder_blocks.begin(), weights_.decoder_blocks.end(),
@@ -1767,7 +1516,7 @@ ggml_tensor* AudioVAE::causal_transpose_conv1d_l2(ggml_context* ctx, ggml_tensor
     // 有空洞），ggml_reshape 断言完全连续会失败——用显式 nb 的 2D/3D 视图
     // 实现同一重排（[Cin,T,1] 行主序内存与 [Cin,T] 2D 视图逐字节等价）
     ggml_tensor* xt = ggml_view_2d(ctx, x, cin, t_len, x->nb[1], 0);
-    ggml_tensor* fc = ggml_mul_mat(ctx, wcat, xt);                                            // [K·Cout, T]
+    ggml_tensor* fc = vae_q8_matmul(ctx, wcat, xt, derived_.threads);                         // [K·Cout, T]
     ggml_tensor* fc3 = ggml_view_3d(ctx, fc, cout_n, K, t_len, fc->nb[1], fc->nb[1] * K, 0);  // (c, k, t)
     const size_t nb1 = sizeof(float) * cout_n;
     const size_t nb2 = nb1 * K;
@@ -1778,6 +1527,12 @@ ggml_tensor* AudioVAE::causal_transpose_conv1d_l2(ggml_context* ctx, ggml_tensor
     ggml_tensor* va = ggml_view_3d(ctx, fa3, cout_n, stride, t_len - 1, nb1, nb2,
                                    nb2);  // t ∈ [1, T)
     ggml_tensor* vb = ggml_view_3d(ctx, fb3, cout_n, stride, t_len - 1, nb1, nb2, 0);
+    if (derived_.fuse && drop_head_cols == stride && bias_f32) {
+        ggml_tensor* args[] = {va, vb, bias_f32};
+        return ggml_set_name(ggml_custom_4d(ctx, GGML_TYPE_F32, cout_n, (t_len - 1) * stride, 1, 1, args, 3,
+                                            overlap_bias, GGML_N_TASKS_MAX, nullptr),
+                             "vae_overlap_bias");
+    }
     ggml_tensor* d = ggml_add(ctx, va, vb);
     ggml_tensor* d2 = ggml_reshape_2d(ctx, d, cout_n, (t_len - 1) * stride);
     ggml_tensor* head = ggml_view_2d(ctx, fa3, cout_n, stride, nb1, 0);

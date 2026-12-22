@@ -1,21 +1,11 @@
 /**
  * @file seq-qc.h
- * @brief 阶段⑤' Prefill 全序列影子权重派生（QC 快捷开关，base/res/enc 共用）
+ * @brief BaseLM、ResidualLM 和 FeatEncoder 的影子权重派生。
  *
- * 依据 2026-09 SM6650 设备实测：
- * - prefill GEMM 主路径 = CPU REPACK I8MM（q8_0_4x8，全形状 3-6× vs plain，
- *   T_proj ≈ 623ms）。
- * - 影子集（shadow weights）机制：派生副本只服务 forward_seq（prefill 全序列），
- *   forward_step（AR 单步 decode）恒用原权重指针 / step 影子集，两者互不影响。
- *
- * 环境变量（照 VOXCPM_DIT_QC 风格，全默认关闭 = 现网行为）：
- *   VOXCPM_PREFILL_QC       = off | cpu_q8                （默认 off）
- *   VOXCPM_PREFILL_QC_SCOPE = all | attn | mlp | enc | no_enc（默认 all）
- *   VOXCPM_PREFILL_QC_LAYERS= 0,1,7                  （层过滤，A/B 定位）
- *
- * 派生三步法（unified-cfm.cpp 同款）：声明同形 Q8_0 → repack buft 整体
- * alloc + USAGE_WEIGHTS → tensor_set 灌源数据（Q8_0→Q8_0 逐字节同布局，
- * set_tensor 自动触发 repack：CPU 侧 q8_0_4x8）→ 回写影子槽位。
+ * VOXCPM_PREFILL_QC 控制全序列图，VOXCPM_LM_QC 独立控制双 LM 单步图。
+ * prefill 的 cpu_q8 可转精度，repack_only 只重排已有的 Q8_0 矩阵。
+ * tts-bin 会设置启动默认值，保留 F16 的候选须显式关闭对应影子。
+ * 各阶段的作用范围与环境变量见 docs/shadow-weights.md。
  */
 
 #ifndef VOXCPM_SEQ_QC_H
@@ -39,9 +29,35 @@ struct SeqQCSlot {
     ggml_tensor** shadow;  // 影子槽位（派生成功后回写）
 };
 
-// env 解析结果
+// ggml 0.22 的二维 MUL_MAT。只有所有行块都可配对时才允许整张矩阵重排。
+class SeqChunks {
+   public:
+    SeqChunks(int m, int n, int threads);
+    bool paired(int row, int col) const;
+    bool all_paired() const;
+    bool suffix_matches(const SeqChunks& compact) const;
+
+   private:
+    int m_, n_, height_, width_;
+};
+
+bool seq_all_paired(int m, int n, int threads);
+bool seq_suffix_matches(int m, int full, int suffix, int threads);
+
+// Q/K/V、O 和 SwiGLU 的输出行数不同，整层切换时必须全部满足。
+template <class Config, class Check>
+bool seq_check_projections(const Config& cfg, Check check) {
+    return check(cfg.n_kv_heads * cfg.head_dim) && check(cfg.hidden_size) && check(cfg.intermediate_size) &&
+           (cfg.n_heads * cfg.head_dim == cfg.hidden_size || check(cfg.n_heads * cfg.head_dim));
+}
+template <class Config>
+bool seq_layer_paired(const Config& cfg, int n, int threads) {
+    return seq_check_projections(cfg, [&](int m) { return seq_all_paired(m, n, threads); });
+}
+
 struct SeqQCSpec {
-    bool enable = false;        // VOXCPM_PREFILL_QC ∈ {cpu_q8}
+    bool enable = false;
+    bool repack_only = false;
     std::string scope = "all";  // all | attn | mlp | enc | no_enc
     std::string layers;         // 逗号层列表（空 = 不过滤）
 };
@@ -51,11 +67,9 @@ SeqQCSpec seq_qc_spec_from_env();
 
 // LM decode QC（forward_step 影子集）env 解析结果
 struct LMQCSpec {
-    bool enable = true;         // 默认启用（cpu_q4 + mlp，2026-09-20 验收）
-    bool q4 = true;             // true = Q8_0→Q4_0 重量化；false = Q8_0 直拷 repack
-    std::string scope = "mlp";  // all | attn | mlp（槽位级过滤；默认 mlp，
-                                //  attention/KV 保持 Q8_0 精确，Q4 噪声由
-                                //  FSQ 网格吸收，见 seq-qc.cpp 默认值注）
+    bool enable = true;
+    bool q4 = true;             // cpu_q4 派生 Q4_0，cpu_q8 派生 Q8_0
+    std::string scope = "mlp";  // all | attn | mlp
     std::string layers;         // 逗号层列表（空 = 不过滤）
 };
 
@@ -64,9 +78,6 @@ struct LMQCSpec {
  *   VOXCPM_LM_QC        = off | cpu_q4 | cpu_q8（默认 cpu_q4）
  *   VOXCPM_LM_QC_SCOPE  = all | attn | mlp            （默认 mlp）
  *   VOXCPM_LM_QC_LAYERS = 0,1,7                        （层过滤，A/B 定位）
- * 依据 2026-09-19 冷缓存校准 + 2026-09-20 上板验收：lm(③④) 1.12×、frame0 mu cos
- * 与 Q8 逐位一致、stop 结构门槛保持（scope=all 更快但 frame0 0.9964 跌破 0.999
- * 门槛，不采用）。
  */
 LMQCSpec lm_qc_spec_from_env();
 
@@ -116,7 +127,7 @@ ggml_type seq_qc_target_type_for_source(ggml_type src_type, bool prefer_q4);
  */
 SeqQCResult derive_seq_q8_0_shadow(VoxCPMBackend& backend, const std::string& scope, const std::string& layers,
                                    const char* tag, std::vector<SeqQCSlot>& slots, ggml_context** out_ctx,
-                                   ggml_backend_buffer_t* out_buffer);
+                                   ggml_backend_buffer_t* out_buffer, bool repack_only = false);
 
 /**
  * @brief 三步法派生 Q4-preference 影子权重（LM decode q4_0_repk，仅 CPU REPACK）

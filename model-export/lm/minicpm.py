@@ -5,17 +5,15 @@
 - 增加 forward_step 单步路径：q/k/v proj → RoPE → in-place scatter 写入
   静态 cache → 全槽位 bool mask SDPA（enable_gqa）→ o_proj；
 - 增加 forward 全序列路径（Prefill）：position_ids=arange(T) →
-  SDPA(is_causal=True, enable_gqa) → 返回 (hidden, 每层 (k,v) 列表，k/v
-  已含 RoPE) 供 StaticKVCache.fill_caches 灌装（逐行对齐 model.py
-  L144-183 / L264-300 / L370-404，仅支持 use_mup=False）；
+  SDPA(is_causal=True, enable_gqa) → 返回 (hidden, 每层 (k,v) 列表)，供 StaticKVCache.fill_caches 灌装。
+  缓存中的 k 已应用 RoPE，仅支持 use_mup=False。
 - LongRoPE 保留完整 longrope 规则（short/long factor 选择 +
   scaling_factor），本配置 max_position_embeddings=32768 ≤ original
   走 short_factor 且 scaling_factor=1.0，与原实现逐位一致；
 - 预计算 cos/sin 缓存截到 max_length（8192）：每个位置的 cos/sin 只依赖
   位置本身，截短不影响索引值（Prefill T ≤ max_length 断言保证）；
 - embed_tokens 随 vocab_size>0 构建（base_lm 用，Prefill 文本嵌入），
-  vocab_size=0 时为 Identity（residual_lm 口径，无该权重）；
-- MiniCPMRMSNorm 无 debug print（原 model.py L38-40 已略）。
+  vocab_size=0 时为 Identity（residual_lm 口径，无该权重）。
 
 RMSNorm、旋转位置编码算子和 MLP 复用 minicpm.layers。
 """
@@ -33,7 +31,7 @@ from .config import LmConfig
 class MiniCPMLongRoPE(nn.Module):
     """longrope 规则的 RoPE，cos/sin 以非持久 buffer 预计算（fp32）。
 
-    与原实现（model.py L68-124）一致：seq_len > original 用 long_factor，
+    与原实现（model.py）一致：seq_len > original 用 long_factor，
     否则 short_factor；cos/sin 再乘 scaling_factor（本配置恒 1.0）。
     """
 
@@ -90,7 +88,7 @@ class MiniCPMAttention(nn.Module):
     ) -> torch.Tensor:
         """单 token attention：写入 cache 后对全槽位做 mask SDPA（enable_gqa）。
 
-        逐行对齐原实现 model.py L188-235（含 MPS contiguous workaround）。
+        逐行对齐原实现 model.py（含 MPS contiguous workaround）。
         """
         bsz, _ = hidden_states.size()
 
@@ -140,10 +138,7 @@ class MiniCPMAttention(nn.Module):
         position_emb: tuple[torch.Tensor, torch.Tensor],
         is_causal: bool,
     ) -> tuple[torch.Tensor, tuple[torch.Tensor, torch.Tensor]]:
-        """全序列因果 attention（Prefill）：返回 (attn_out, (k, v))，k/v 已含 RoPE。
-
-        逐行对齐原实现 model.py L144-183。
-        """
+        """全序列因果 attention（Prefill）：返回 (attn_out, (k, v))，k/v 中只有 k 应用 RoPE。"""
         bsz, q_len, _ = hidden_states.size()
 
         query_states = self.q_proj(hidden_states)
@@ -223,10 +218,7 @@ class MiniCPMDecoderLayer(nn.Module):
         position_emb: tuple[torch.Tensor, torch.Tensor],
         is_causal: bool,
     ) -> tuple[torch.Tensor, tuple[torch.Tensor, torch.Tensor]]:
-        """全序列前向（Prefill）。use_mup=False → 残差直连（无 scale_depth 缩放）。
-
-        逐行对齐原实现 model.py L264-300。
-        """
+        """全序列前向（Prefill）。use_mup=False → 残差直连（无 scale_depth 缩放）。"""
         residual = hidden_states
         hidden_states = self.input_layernorm(hidden_states)
         # Self Attention
@@ -251,7 +243,7 @@ class MiniCPMDecoderLayer(nn.Module):
 class MiniCPMModel(nn.Module):
     """因果 Transformer 骨干：embed_tokens（可选）+ layers + 末层 norm + 静态 KV cache。
 
-    逐行对齐原实现 MiniCPMModel（model.py L337-454）的 forward（Prefill 全序列）
+    逐行对齐原实现 MiniCPMModel（model.py）的 forward（Prefill 全序列）
     / forward_step（单步）/ setup_cache 路径。
     """
 
@@ -325,8 +317,8 @@ class MiniCPMModel(nn.Module):
         """全序列前向（Prefill）：inputs_embeds [B,T,H] → (hidden [B,T,H], kv_list)。
 
         position_ids = arange(T)（≤ max_length，RoPE 缓存已预计算）；kv_list 为
-        每层 (k, v)（[B, nkv, T, head_dim]，已含 RoPE），供
-        StaticKVCache.fill_caches 灌装。逐行对齐原实现 model.py L370-404。
+        每层 (k, v)（[B, nkv, T, head_dim]，仅 k 应用 RoPE），供
+        StaticKVCache.fill_caches 灌装。
         """
         assert inputs_embeds.size(1) <= self.config.max_length, (
             f"prefill 序列长 {inputs_embeds.size(1)} 超过 KV cache 容量 {self.config.max_length}"

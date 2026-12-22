@@ -1,6 +1,6 @@
 """VoxCPM 文本分词：LlamaTokenizerFast + 多字中文 token 拆分 wrapper。
 
-复刻 VoxCPM1.5 voxcpm/model/utils.py:40-140 的 mask_multichar_chinese_tokens
+复刻 VoxCPM1.5 voxcpm/model/utils.py 的 mask_multichar_chinese_tokens
 （不 import voxcpm，仅依赖 transformers）：
 
     tokens = tokenizer.tokenize(text)            # 无 BOS、无特殊 token

@@ -1,26 +1,9 @@
 /**
  * @file base-lm.cpp
- * @brief VoxCPM Base LM 单步解码（阶段③）+ 全序列前向（阶段⑤' Prefill）实现
+ * @brief BaseLM 的 GGUF 配置、持久张量、影子权重和 FSQ / stop 头。
  *
- * 逻辑逐行对齐 model-export/lm/lm.py::BaseLMStep.forward_step（本仓导出
- * 实现）与原仓 minicpm4/model.py::forward_step / model.py::forward。
- *
- * 自 ~/code/llama.cpp MiniCPM4 迁移后（见 src/models/）：decoder 主体
- * （24 层 attention/FFN + KV cache 图）由 llama_model_granite::forward_step/
- * forward_seq 构建（llama-graph.cpp，upstream granite graph 的 slim 移植），
- * 权重表由 llama_model_minicpm 装载（minicpm.cpp）。本文件保留：
- * - voxcpm_lm_config_* 配置读取；
- * - FSQ 量化 + stop 头尾巴（TTS 专有，无 lm_head）；
- * - 派生张量（rope 因子 / positions / 48 个 KV cache F16 持久 buffer）；
- * - QC 影子模型（seq-qc 派生）。
- *
- * 关键差异（相对 LocDiT，unified-cfm.cpp）：
- * - 持久 KV cache：48 个 F16 张量 [D, max_length, nKV, B]，独立 backend
- *   buffer；图内经 ggml_cpy 写槽位 view（post-rope 的 k），作为 sink 节点；
- * - attention 的 K/V 直读持久 cache 前缀视图 [0..position]（零拷贝）；cache
- *   view 与写本步槽位的 cpy 间靠 ×0 写入校验和广播加到 q 上建立排序边；
- * - position 是构图期常量（槽位偏移 + 前缀长度），每步重建图；
- * - FSQ 量化用 ggml_map_custom1（rintf 匹配 torch.round 的 half-to-even）。
+ * llama_model_minicpm 装载权重，llama_model_granite 构建解码器的
+ * prefill 图与静态单步图。KV 写入和注意力掩码见 models/llama-graph.cpp。
  */
 
 #include "voxcpm/base-lm.h"
@@ -480,7 +463,10 @@ ggml_tensor* BaseLMModel::forward_seq(VoxCPMContext& ctx, ggml_tensor* x, ggml_t
     VOXCPM_ASSERT(seq_len > 1 && seq_len <= config_.max_length);
 
     // 影子模型（QC 派生，prefill 专用）：forward_step 恒用主模型
-    const llama_model& m = seq_model_ ? *seq_model_ : *model_;
+    const bool use_shadow = !repack_only_ || seq_layer_paired(config_, seq_len, seq_threads_);
+    if (repack_only_ && seq_buffer_)
+        std::fprintf(stderr, "[BaseLM] T=%d repack_only=%s\n", seq_len, use_shadow ? "paired" : "fallback-reduction");
+    const llama_model& m = seq_model_ && use_shadow ? *seq_model_ : *model_;
 
     llm_graph_kv kv;
     kv.k = kv_k_;
@@ -515,19 +501,26 @@ static std::vector<SeqQCSlot> collect_qc_slots(const llama_model& src_m, llama_m
     return slots;
 }
 
-bool BaseLMModel::ensure_seq_weights(VoxCPMBackend& backend) {
+bool BaseLMModel::ensure_seq_weights(VoxCPMBackend& backend, int seq_len) {
+    seq_threads_ = backend.n_threads();
     if (seq_model_ || seq_ctx_ != nullptr) return true;  // 幂等
     if (!store_ || !model_) return false;
 
     const SeqQCSpec spec = seq_qc_spec_from_env();
+    repack_only_ = spec.repack_only;
     if (!spec.enable || !seq_qc_model_participates(spec.scope, "lm")) return true;
+    // 一次性 prefill 已知 T 时，在派生前排除不能逐位复现的矩阵。
+    if (repack_only_ && seq_len > 0 && !seq_layer_paired(config_, seq_len, seq_threads_)) {
+        std::fprintf(stderr, "[BaseLM] T=%d fallback-reduction bytes=0 conversions=0\n", seq_len);
+        return true;
+    }
 
     // 影子模型：整表拷贝主模型（norm 等 F16 1D 共享），2D 矩阵槽位由派生回写
     seq_model_ = std::make_unique<llama_model_minicpm>(*model_);
 
     std::vector<SeqQCSlot> slots = collect_qc_slots(*model_, *seq_model_, config_.n_layer);
-    const SeqQCResult r =
-        derive_seq_q8_0_shadow(backend, spec.scope, spec.layers, "BaseLM", slots, &seq_ctx_, &seq_buffer_);
+    const SeqQCResult r = derive_seq_q8_0_shadow(backend, spec.scope, spec.layers, "BaseLM", slots, &seq_ctx_,
+                                                 &seq_buffer_, spec.repack_only);
     if (r.derived == 0) {
         seq_model_.reset();  // 无影子集：forward_seq 回退主模型
     }

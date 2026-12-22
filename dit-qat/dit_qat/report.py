@@ -2,8 +2,9 @@
 
 每个目录取 val_history.json 与 train.log；以 step 0（PTQ）为配对基线，主指标为终点 cos p1，
 辅看 mean / min / rel_l2 / 第 6～10 步 rel_l2 / Lv@0.7 / 求解点 t≈0.707 的速度误差 / §3.5 五项编码统计 / 块尺度变化率。
+主列取训练激活路径；有 alt（validate 另算的另一条路径，docs/qat-w8a8-plan.md §4）时加一列 `<mode>:<p1>`。
 
-用法：python -m dit_qat.report runs/B1 runs/B2 runs/C1 runs/F1 [--last]
+用法：python -m dit_qat.report runs/P-W runs/P-ACT runs/A-W runs/A-QAT-1 [--last]
 """
 
 from __future__ import annotations
@@ -18,6 +19,12 @@ import torch
 from .metrics import selection_key
 
 STAT_KEYS = ("q_changed", "d_changed", "dequant_changed", "dequant_changed_q_same", "block_any_q_changed")
+
+
+def alt_p1(v: dict) -> str:
+    """另一条激活路径的终点 p1（"ggml:0.9848" / "none:0.9957"），没有 alt 时为空。"""
+    a = v.get("alt")
+    return f"{a['act_mode']}:{a['terminal']['cos_p1']:.4f}" if a else ""
 
 
 def load_run(run: Path) -> dict:
@@ -56,6 +63,7 @@ def main(argv=None) -> int:
             r["name"],
             str(step),
             f"{t['cos_p1']:.4f}",
+            alt_p1(v),
             f"{t['cos_mean']:.5f}",
             f"{t['cos_min']:.3f}@{t['worst_idx']}",
             f"{t['rel_l2_mean']:.3e}",
@@ -69,7 +77,7 @@ def main(argv=None) -> int:
             cells.append(f"{bs['scale_change_rate']:.1%}")
         return "| " + " | ".join(cells) + " |"
 
-    header = ["组", "step", "p1", "mean", "min", "rel_l2", "第6～10步 rel_l2", "Lv@0.7", "求解点0.707 误差"]
+    header = ["组", "step", "p1", "alt p1", "mean", "min", "rel_l2", "第6～10步 rel_l2", "Lv@0.7", "求解点0.707 误差"]
     any_enc = any("encode_change" in h for r in runs for h in r["history"].values())
     any_bs = any("block_scale" in h for r in runs for h in r["history"].values())
     if any_enc:

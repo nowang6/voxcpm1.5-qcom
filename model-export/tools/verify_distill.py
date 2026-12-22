@@ -1,4 +1,4 @@
-"""CFG 蒸馏教师对拍：本仓蒸馏实现（dit/ + weights-distill）vs 训练仓参考实现
+"""CFG 蒸馏学生对拍：本仓蒸馏实现（dit/ + weights-distill）vs 训练仓参考实现
 （cfg-distill/voxcpm + 蒸馏 safetensors）。
 
 对拍口径与 tools/verify.py 一致：同权重、同输入、CPU fp32、阈值 1e-6（bit 级）。
@@ -6,11 +6,11 @@
     腿 1  单步估计器 forward(w=2.0)：随机 x/mu/t/cond/dt，
           本仓 VoxCPMLocDiT(use_distill=True) vs cfg-distill VoxCPMLocDiT
     腿 2  10 步全轨迹：本仓 sample_patch_distill vs 内联复刻的 distill_solver
-          （网格/步进/单前向/dt=0/w 烘焙逐项对齐 cfg-distill unified_cfm.py:391-446；
+          （网格/步进/单前向/dt=0/w 烘焙逐项对齐 cfg-distill unified_cfm.py；
           不 import 其 unified_cfm.py——顶层 torch.func.jvp 依赖）
 
-教师权重 = cfg-distill 训练产物（DISTILL_DIT_SAFETENSORS，91 键 BF16→fp32，8 层 patch 4）；
-学生权重 = weights-distill/unified.safetensors 的 dit.*（由 export_weights --dit-weights
+参考实现使用 cfg-distill 的学生权重（DISTILL_DIT_SAFETENSORS，91 键 BF16→fp32，8 层 patch 4）；
+导出实现使用 weights-distill/unified.safetensors 的 dit.*（由 export_weights --dit-weights
 从同一文件导出，fp32）——两侧权重同源，差异只剩实现。
 
 实验检查点（如 dit-qat 产物）用 --dit-weights 与 --weights-dir 显式指定同一来源的两份权重；
@@ -54,7 +54,7 @@ def build_teacher(ckpt: Path = DISTILL_DIT_SAFETENSORS) -> torch.nn.Module:
     mod = load_distill_locdit_module()
     cfg = __import__("json").loads(ORIG_CONFIG_JSON.read_text())
     decoder_config = sys.modules["distx.minicpm4.config"].MiniCPM4Config(**cfg["lm_config"])
-    # 对齐 voxcpm.py L168-181：lm_config 深拷贝后覆写 DiT 结构字段
+    # 对齐 voxcpm.py：lm_config 深拷贝后覆写 DiT 结构字段
     dit_cfg = cfg["dit_config"]
     decoder_config.hidden_size = dit_cfg["hidden_dim"]
     decoder_config.intermediate_size = dit_cfg["ffn_dim"]
@@ -84,7 +84,7 @@ def max_abs_diff(a: torch.Tensor, b: torch.Tensor) -> float:
 def distill_solver_reference(estimator, mu, cond, patch_size, x0) -> torch.Tensor:
     """内联复刻 cfg-distill UnifiedCFM.distill_solver（use_dt_embed=False）。
 
-    逐行对齐 unified_cfm.py:391-441：网格 linspace(1,0,n+1)+sway、每步单前向、
+    逐行对齐 unified_cfm.py：网格 linspace(1,0,n+1)+sway、每步单前向、
     d_in 恒 0、w 烘焙、x = x - dt*v。
     """
     b, _ = mu.shape

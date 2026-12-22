@@ -1,17 +1,10 @@
 # Copyright 3D-Speaker (https://github.com/alibaba-damo-academy/3D-Speaker). All Rights Reserved.
 # Licensed under the Apache License, Version 2.0 (http://www.apache.org/licenses/LICENSE-2.0)
 
-"""
-This script will download pretrained models from modelscope (https://www.modelscope.cn/models)
-based on the given model id, and extract embeddings from input audio.
-Please pre-install "modelscope".
-Usage:
-    1. extract the embedding from the wav file.
-        `python infer_sv.py --model_id $model_id --wavs $wav_path `
-    2. extract embeddings from two wav files and compute the similarity score.
-        `python infer_sv.py --model_id $model_id --wavs $wav_path1 $wav_path2 `
-    3. extract embeddings from the wav list.
-        `python infer_sv.py --model_id $model_id --wavs $wav_list `
+"""计算合成音频与参考音色的说话人余弦相似度。
+
+--hyp_wavs 指定合成音频清单。参考端使用 --prompt_embs 缓存或
+--prompt_wavs 音频清单，二选一。完整调用见 eval_all.sh。
 """
 
 import argparse
@@ -20,9 +13,9 @@ import sys
 
 import kaldiio
 import numpy as np
-import soundfile as sf
 import torch
 import torchaudio
+from speaker_audio import load_speaker_wav
 
 # 使用项目内置的 speakerlab (vendored from 3D-Speaker, see third_party/)
 _PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -158,40 +151,30 @@ def main():
 
     def load_wav(wav_file, obj_fs=16000):
         if ".ark:" not in wav_file:
-            # NOTE: torchaudio.load 在 torchaudio 2.10 需要 torchcodec 后端，
-            # 这里改用 soundfile 解码，数值上与原实现一致（均为原始 PCM）。
-            audio, fs = sf.read(wav_file)
-            if audio.ndim > 1:
-                audio = audio[:, 0]
-            wav = torch.tensor(audio, dtype=torch.float32).unsqueeze(0)
+            return load_speaker_wav(wav_file, obj_fs)
+        if ' ' in wav_file:
+            fs = int(wav_file.split(' ')[1])
+            wav_file = wav_file.split(' ')[0]
         else:
-            if ' ' in wav_file:
-                fs = int(wav_file.split(' ')[1])
-                wav_file = wav_file.split(' ')[0]
+            fs = None
+        retval = kaldiio.load_mat(wav_file)
+        if isinstance(retval, tuple):
+            if isinstance(retval[0], int):
+                fs, wav = retval
             else:
-                fs = None
-            retval = kaldiio.load_mat(wav_file)
-            if isinstance(retval, tuple):
-                if isinstance(retval[0], int):
-                    fs, wav = retval
-                else:
-                    wav, fs = retval
-            else:
-                wav, fs = retval, fs if fs is not None else 16000
+                wav, fs = retval
+        else:
+            wav, fs = retval, fs if fs is not None else 16000
 
-            if wav.dtype == np.int16:
-                wav = wav / (2**16 - 1)
-            elif wav.dtype == np.int32:
-                wav = wav / (2**32 - 1)
+        if wav.dtype == np.int16:
+            wav = wav / (2**16 - 1)
+        elif wav.dtype == np.int32:
+            wav = wav / (2**32 - 1)
 
-            wav = torch.tensor(wav, dtype=torch.float32).unsqueeze(0)
+        wav = torch.tensor(wav, dtype=torch.float32).unsqueeze(0)
 
         if fs != obj_fs:
-            # print(f'[WARNING]: The sample rate of {wav_file} is not {obj_fs}, resample it.')
-            wav, fs = torchaudio.sox_effects.apply_effects_tensor(
-                wav, fs, effects=[['rate', str(obj_fs)]]
-            )
-
+            wav = torchaudio.functional.resample(wav, fs, obj_fs)
         return wav
 
     feature_extractor = FBank(80, sample_rate=16000, mean_nor=True)

@@ -1,6 +1,6 @@
 /**
  * @file seq-qc.cpp
- * @brief 阶段⑤' Prefill 影子权重派生实现（见 seq-qc.h 文档）
+ * @brief Prefill 和双 LM 单步影子权重派生
  */
 
 #include "voxcpm/seq-qc.h"
@@ -11,10 +11,61 @@
 #include <cstring>
 
 #include "ggml-cpu.h"
+#include "p0-options.h"
+#include "vae-repack.h"
 #include "voxcpm/backend.h"
 #include "voxcpm/dit-requantize.h"
 
 namespace voxcpm {
+
+// 升级 ggml 时核对 ggml-cpu/ggml-cpu.c 的 ggml_compute_forward_mul_mat：
+// 16/64 分块、NUMA 或不足 4*nth 时沿长轴重分、one_chunk 的全长和尾块奇偶。
+// 此处按二维平面建模，3D down_proj 另见 feat-encoder.cpp。
+SeqChunks::SeqChunks(int m, int n, int threads)
+    : m_(m), n_(n) {
+    GGML_ASSERT(m > 0 && n > 0 && threads > 0);
+    const int block = m == 1 || n == 1 ? 64 : 16;
+    const auto ceil_div = [](int x, int y) { return (x + y - 1) / y; };
+    int rows = ceil_div(m, block), cols = ceil_div(n, block);
+    if (int64_t(rows) * cols < 4LL * threads || ggml_is_numa()) {
+        rows = m > n ? threads : 1;
+        cols = m > n ? 1 : threads;
+    }
+    height_ = ceil_div(m, rows);
+    width_ = ceil_div(n, cols);
+}
+
+bool SeqChunks::paired(int row, int col) const {
+    const int h = std::min(height_, m_ - row / height_ * height_);
+    const int w = std::min(width_, n_ - col / width_ * width_);
+    return !((m_ | n_ | h | w) & 1);
+}
+
+bool SeqChunks::all_paired() const {
+    // 总长和首块均为偶数时，尾块也必定是偶数。
+    return paired(0, 0);
+}
+
+bool SeqChunks::suffix_matches(const SeqChunks& compact) const {
+    if (m_ != compact.m_ || compact.n_ > n_) return false;
+    if (n_ == compact.n_ || (n_ % 2 && compact.n_ % 2)) return true;
+    // 行块混用两种归约时保守地拒绝缩短。
+    if (height_ % 2 || compact.height_ % 2) return false;
+    for (int i = 0; i < compact.n_; ++i)
+        if (paired(0, n_ - compact.n_ + i) != compact.paired(0, i)) return false;
+    return true;
+}
+
+bool seq_all_paired(int m, int n, int threads) {
+    // ggml-cpu/repack.cpp 的 GEMM4V 派发为 nrows>3，arch/arm/repack.cpp 要求 nr>4。
+    // 两者一致后复测 N=4 再移除守卫。
+    return m > 0 && n > 0 && n != 4 && threads > 0 && SeqChunks(m, n, threads).all_paired();
+}
+
+bool seq_suffix_matches(int m, int full, int suffix, int threads) {
+    return m > 0 && suffix > 0 && full >= suffix && threads > 0 &&
+           SeqChunks(m, full, threads).suffix_matches(SeqChunks(m, suffix, threads));
+}
 
 ggml_type seq_qc_target_type_for_source(ggml_type src_type, bool prefer_q4) {
     if (src_type == GGML_TYPE_Q4_0) return GGML_TYPE_Q4_0;
@@ -34,12 +85,28 @@ bool log_skip(const char* tag, const SeqQCSlot& s, const char* why) {
 // =============================================================================
 SeqQCResult derive_seq_shadow_impl(VoxCPMBackend& backend, bool q4, const std::string& scope, const std::string& layers,
                                    const char* tag, std::vector<SeqQCSlot>& slots, ggml_context** out_ctx,
-                                   ggml_backend_buffer_t* out_buffer) {
+                                   ggml_backend_buffer_t* out_buffer, bool repack_only = false) {
     SeqQCResult result;
+    const auto started = ggml_time_us();
+    if (repack_only) {
+        int f16 = 0, q4 = 0, other = 0;
+        for (auto& s : slots)
+            if (s.src && s.shadow) {
+                *s.shadow = s.src;
+                if (s.src->type == GGML_TYPE_F16)
+                    ++f16;
+                else if (s.src->type == GGML_TYPE_Q4_0)
+                    ++q4;
+                else if (s.src->type != GGML_TYPE_Q8_0)
+                    ++other;
+            }
+        std::fprintf(stderr, "[%s] repack_only slots=%zu keep_f16=%d keep_q4=%d keep_other=%d\n", tag, slots.size(),
+                     f16, q4, other);
+    }
 
     // ---- buft 选择与前置守卫 ----
     ggml_backend_buffer_type_t buft = nullptr;
-    if (!ggml_cpu_has_matmul_int8()) {
+    if (!ggml_cpu_has_matmul_int8() || (repack_only && !p0_i8mm())) {
         std::fprintf(stderr,
                      "[%s] QC=cpu：需要 I8MM 编译期支持"
                      "（GGML_CPU_ARM_ARCH 含 +i8mm），影子派生跳过\n",
@@ -63,6 +130,11 @@ SeqQCResult derive_seq_shadow_impl(VoxCPMBackend& backend, bool q4, const std::s
     slots.erase(std::remove_if(slots.begin(), slots.end(),
                                [&](const SeqQCSlot& s) {
                                    if (s.src == nullptr || s.shadow == nullptr) return true;
+                                   if (repack_only) {
+                                       if (s.src->type != GGML_TYPE_Q8_0) return true;
+                                       if (!ggml_is_matrix(s.src) || !ggml_is_contiguous(s.src))
+                                           return log_skip(tag, s, "layout");
+                                   }
                                    if (s.src->type != GGML_TYPE_Q4_0 && s.src->type != GGML_TYPE_Q8_0 &&
                                        s.src->type != GGML_TYPE_F16)
                                        return log_skip(tag, s, "非 Q4_0/Q8_0/F16");
@@ -129,6 +201,18 @@ SeqQCResult derive_seq_shadow_impl(VoxCPMBackend& backend, bool q4, const std::s
         const SeqQCSlot& s = slots[i];
         ggml_tensor* qw = qw_list[i];
         const ggml_type target_type = seq_qc_target_type_for_source(s.src->type, q4);
+        if (repack_only) {
+            if (!qw->extra || ggml_nbytes(qw) != ggml_nbytes(s.src)) {
+                log_skip(tag, s, "unsupported");
+                ++result.skipped;
+                continue;
+            }
+            backend.tensor_set(qw, s.src->data, 0, ggml_nbytes(qw));
+            *s.shadow = qw;
+            ++q8_copy;
+            ++result.derived;
+            continue;
+        }
         std::vector<uint8_t> bytes;
         bool conv_ok = true;
         if (s.src->type == target_type) {
@@ -172,11 +256,17 @@ SeqQCResult derive_seq_shadow_impl(VoxCPMBackend& backend, bool q4, const std::s
     std::fprintf(stderr,
                  "[%s] QC 影子派生（request=%s scope=%s）：成功=%d 跳过=%d "
                  "q4_copy=%d q8_copy=%d q8_to_q4=%d f16_to_q4=%d f16_to_q8=%d buft=%s\n",
-                 tag, q4 ? "cpu_q4" : "cpu_q8", scope.c_str(), result.derived, result.skipped, q4_copy, q8_copy,
-                 q8_to_q4, f16_to_q4, f16_to_q8, ggml_backend_buft_name(buft));
+                 tag,
+                 repack_only ? "repack_only"
+                 : q4        ? "cpu_q4"
+                             : "cpu_q8",
+                 scope.c_str(), result.derived, result.skipped, q4_copy, q8_copy, q8_to_q4, f16_to_q4, f16_to_q8,
+                 ggml_backend_buft_name(buft));
+    if (repack_only)
+        std::fprintf(stderr, "[%s] candidates=%zu bytes=%zu ms=%.2f\n", tag, slots.size(),
+                     ggml_backend_buffer_get_size(*out_buffer), (ggml_time_us() - started) / 1000.);
     return result;
 }
-
 }  // namespace
 
 // =============================================================================
@@ -192,16 +282,10 @@ bool seq_qc_layer_selected(const std::string& layers, int layer) {
 
 SeqQCSpec seq_qc_spec_from_env() {
     SeqQCSpec spec;
-    const char* qc = std::getenv("VOXCPM_PREFILL_QC");
-    if (qc == nullptr || qc[0] == '\0' || std::strcmp(qc, "off") == 0) {
-        return spec;  // 默认 off：现网行为
-    }
-    if (std::strcmp(qc, "cpu_q8") == 0) {
-        spec.enable = true;
-    } else {
-        std::fprintf(stderr, "[SeqQC] VOXCPM_PREFILL_QC=%s 无效（off/cpu_q8），忽略\n", qc);
-        return spec;
-    }
+    const char* qc = p0_option("VOXCPM_PREFILL_QC");
+    if (!std::strcmp(qc, "off")) return spec;
+    spec.repack_only = !std::strcmp(qc, "repack_only");
+    spec.enable = true;
     if (const char* scope = std::getenv("VOXCPM_PREFILL_QC_SCOPE")) {
         if (scope[0] != '\0') spec.scope = scope;
     }
@@ -244,7 +328,7 @@ bool seq_qc_model_participates(const std::string& scope, const char* model_role)
     const bool is_enc = std::strcmp(model_role, "enc") == 0;
     if (scope == "enc") return is_enc;
     if (scope == "no_enc") return !is_enc;
-    return !is_enc;  // all / attn / mlp → 仅 lm 模型（enc 不参与）
+    return scope == "all" || !is_enc;
 }
 
 // =============================================================================
@@ -253,8 +337,8 @@ bool seq_qc_model_participates(const std::string& scope, const char* model_role)
 
 SeqQCResult derive_seq_q8_0_shadow(VoxCPMBackend& backend, const std::string& scope, const std::string& layers,
                                    const char* tag, std::vector<SeqQCSlot>& slots, ggml_context** out_ctx,
-                                   ggml_backend_buffer_t* out_buffer) {
-    return derive_seq_shadow_impl(backend, /*q4=*/false, scope, layers, tag, slots, out_ctx, out_buffer);
+                                   ggml_backend_buffer_t* out_buffer, bool repack_only) {
+    return derive_seq_shadow_impl(backend, false, scope, layers, tag, slots, out_ctx, out_buffer, repack_only);
 }
 
 SeqQCResult derive_seq_q4_0_shadow(VoxCPMBackend& backend, const std::string& scope, const std::string& layers,

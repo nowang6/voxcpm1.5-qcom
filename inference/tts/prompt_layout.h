@@ -49,7 +49,7 @@ inline std::vector<float> to_rowmajor(const vio::NpyArray& a, int patch_size, in
     return out;
 }
 
-// 序列长度（lm/prefill.py:42-88）：text = ids ++ [audio_start] 共 L 位，
+// 序列长度：text = ids ++ [audio_start] 共 L 位，
 // feat = L 行零 ⊕ prompt_feat（T_a），总长 T = L + T_a。
 struct Layout {
     int text_length = 0;

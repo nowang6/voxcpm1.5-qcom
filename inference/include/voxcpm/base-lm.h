@@ -1,26 +1,10 @@
 /**
  * @file base-lm.h
- * @brief VoxCPM Base LM 单步解码 GGML 实现（阶段③）
+ * @brief VoxCPM1.5 BaseLM 全序列与单步前向。
  *
- * 一次自回归单步：base_lm（24 层 MiniCPM decoder，GQA + LongRoPE + 静态 KV
- * cache）→ fsq_layer（真实标量量化）→ stop_proj/SiLU/stop_head。
- *
- * 从 ~/code/llama.cpp 迁移的 MiniCPM4 实现接入（见 src/models/）：模型结构
- * （hparams/权重表）由 llama_model_minicpm（LLM_ARCH_MINICPM）装载，decoder
- * 前向图由 llama_model_granite（upstream granite graph 的 slim 移植）构建，
- * 本类保留为 facade：持有 llama_model、派生张量（KV cache/positions/rope
- * 因子）、QC 影子权重集，并在末层 norm 后拼 FSQ/stop 尾巴（TTS 专有，无
- * lm_head）。
- *
- * 与 model-export/lm/lm.py::BaseLMStep.forward_step 逐行对齐：
- * - 输入 input_embed [B=1, hidden] F32 + position（构图期常量）；
- * - RoPE（post-rope 的 k 写 KV cache，torch 语义）后对 cache[0..position]
- *   做 GQA SDPA（单 token 无需 causal mask）；
- * - KV cache 静态定长 [D, max_length, nKV, B] F16，持久 backend buffer，
- *   图内经 ggml_cpy 写入槽位 view（sink 节点）；
- * - 输出 raw_hidden / fsq_hidden / stop_logits 三个 F32 张量。
- *
- * 注意：embed_tokens / lm_head / tokenizer 不在本阶段范围（README 阶段⑤'）。
+ * 24 层 MiniCPM 解码器使用 GQA、LongRoPE 和持久 F16 KV cache。
+ * 单步图接受 input_embed、绝对位置和前缀掩码，输出 raw_hidden、
+ * fsq_hidden 和 stop_logits。停止预测使用 FSQ 量化后的隐藏状态。
  */
 
 #ifndef VOXCPM_BASE_LM_H
@@ -91,8 +75,7 @@ struct BaseLMOutputs {
     ggml_tensor* raw_hidden = nullptr;   // [hidden, 1] F32
     ggml_tensor* fsq_hidden = nullptr;   // [hidden, 1] F32
     ggml_tensor* stop_logits = nullptr;  // [2, 1]      F32
-    // KV cache 写入节点（ggml_cpy 的 dst = 槽位 view），本图内无下游读取，
-    // 必须作为 sink expand 进图，否则下一步读不到本步写入
+    // 调用方将每层的 K/V 写入节点一并展开到计算图。
     std::vector<ggml_tensor*> sinks;
 };
 
@@ -143,13 +126,13 @@ class BaseLMModel {
      * forward_seq 自动使用影子模型（I8MM repack GEMM）；forward_step
      * （AR 单步 decode）恒用主模型，零影响。幂等；off 时为 no-op。
      */
-    bool ensure_seq_weights(VoxCPMBackend& backend);
+    bool ensure_seq_weights(VoxCPMBackend& backend, int seq_len = 0);
 
     /**
      * @brief 释放 forward_seq 影子模型并回退主模型（prefill 完成后调用）
      *
      * prefill 之后编排层只走 forward_step（恒用主模型 / step 影子），seq
-     * 影子不再有任何读取方，立即归还可省数百 MB 常驻。幂等；未派生时
+     * 影子不再有任何读取方，可释放其持久缓冲区。幂等；未派生时
      * no-op。释放后 ensure_seq_weights 可再次派生（tts 流程无此路径）。
      *
      * @return 释放的字节数，0 = 无影子可放
@@ -160,11 +143,8 @@ class BaseLMModel {
      * @brief 构建 forward_step 专用影子模型（LM decode QC，见 seq-qc.h
      *        lm_qc_spec_from_env）
      *
-     * 读 VOXCPM_LM_QC* 环境（缺省 cpu_q4 启用 / cpu_q8 / off 关闭）。成功派生后
-     * forward_step 自动使用影子模型（Q4_0/Q8_0 repack I8MM GEMM，decode
-     * GEMV 权重字节流减半 → 冷缓存校准 1.5-1.8×，GONOGO §2.4 GO）；
-     * forward_seq（prefill）不受影响。幂等；off 时为 no-op。注意：影子集
-     * 与 Q8_0 原权重并存，base+res 增加约 220 MB（Q4_0）常驻内存。
+     * VOXCPM_LM_QC 控制单步影子权重。派生副本与原权重共存，
+     * 不影响 forward_seq。重复调用不会重新派生。
      */
     bool ensure_step_weights(VoxCPMBackend& backend);
 
@@ -179,7 +159,7 @@ class BaseLMModel {
      *
      * flash mask 取 attn_mask_tensor_ 的 [n_kv_max, 1] 前缀 view——持久
      * derived buffer 存储（若放调用方图 ctx，会被共享 gallocr arena 里其他图
-     * 的中间量覆盖，见 tts.cpp §⑦ 纪律注释）。槽位 i ≤ 当前绝对位置 → 0，
+     * 的中间量覆盖）。槽位 i ≤ 当前绝对位置 → 0，
      * 否则 -inf；调用方每步 tensor_set（每步把新写入槽位置 0 即可）。
      *
      * 调用方须在 compute 前把绝对位置灌入 pos_tensor_（backend.tensor_set）；
@@ -188,7 +168,7 @@ class BaseLMModel {
     BaseLMOutputs forward_step(VoxCPMContext& ctx, ggml_tensor* input_embed, int n_kv_max) const;
 
     /**
-     * @brief 仅 FSQ 量化图（M4 链种子：lm_hidden_0 = fsq(enc_last)）
+     * @brief 对 prefill 末位隐藏状态单独执行 FSQ
      *
      * @param ctx        VoxCPMContext（图上下文，no_alloc=true）
      * @param raw_hidden [hidden, 1] F32（ggml_set_input 由调用方标记）
@@ -276,6 +256,8 @@ class BaseLMModel {
     std::unique_ptr<llama_model_minicpm> step_model_;
 
     // QC 影子派生产物（seq-qc 派生的持久 ctx/buffer，nullptr = 未启用）
+    int seq_threads_ = 0;
+    bool repack_only_ = false;
     ggml_context* seq_ctx_ = nullptr;
     ggml_backend_buffer_t seq_buffer_ = nullptr;
     ggml_context* step_ctx_ = nullptr;

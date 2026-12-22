@@ -1,4 +1,4 @@
-"""VAE 配置，字段取值对齐 VoxCPM1.5 的 AudioVAEConfig（audio_vae.py L271-279）。
+"""VAE 配置，字段取值对齐 VoxCPM1.5 的 AudioVAEConfig（audio_vae.py）。
 
 checkpoint（/data/models/VoxCPM1.5/audiovae.pth）metadata.kwargs 仅含
 {sample_rate: 44100}，config.json 的 audio_vae_config 与以下默认值逐项一致。

@@ -13,6 +13,7 @@
 #include "test_utils.h"
 #include "voxcpm/base-lm.h"
 #include "voxcpm/config.h"
+#include "voxcpm/feat-encoder.h"
 #include "voxcpm/residual-lm.h"
 #include "voxcpm/unified-cfm.h"
 
@@ -110,7 +111,9 @@ void struct_defaults_match_voxcpm15() {
     vt::expect_eq(base.fsq_scale, 9, "FSQ scale 9");
     vt::expect_eq(base.fsq_latent_dim, 256, "FSQ 潜在维 256");
     voxcpm::ResidualLMConfig res;
-    vt::expect_eq(res.n_layer, 6, "ResidualLM 6 层");
+    vt::expect_eq(res.n_layer, 8, "ResidualLM 默认 8 层");
+    voxcpm::FeatEncoderConfig enc;
+    vt::expect_eq(enc.n_layer, 8, "FeatEncoder 默认 8 层");
     // 结构体默认容量不同（2048 / 4096）仅用于默认构造；统一 GGUF 对两者写入同一 voxcpm_lm_config_max_length，
     // 引擎用 check_kv_capacity 交叉校验加载后的值
     vt::expect_eq(base.max_length, 2048, "BaseLM 默认容量（GGUF 覆盖）");

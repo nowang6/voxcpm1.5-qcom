@@ -65,6 +65,8 @@ add_library(voxcpm STATIC
     src/backend.cpp
     src/base-lm.cpp
     src/context.cpp
+    src/vae-repack.cpp
+    src/prefill-matmul.cpp
     src/dit-matmul.cpp
     src/dit-matmul-q8.cpp
     src/dit-matmul-split.cpp
@@ -85,8 +87,9 @@ add_library(voxcpm STATIC
 
 # 仅为 DiT 内核启用对应指令，运行时再检查 HWCAP。
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)$" AND (ANDROID OR CMAKE_SYSTEM_NAME STREQUAL "Linux"))
-    set_source_files_properties(src/dit-matmul-q8.cpp PROPERTIES COMPILE_OPTIONS "-march=armv8.6-a+dotprod+i8mm")
-    set_source_files_properties(src/dit-matmul.cpp PROPERTIES COMPILE_OPTIONS "-march=armv8.2-a+fp16fml")
+    set_source_files_properties(src/dit-matmul-q8.cpp src/vae-repack.cpp PROPERTIES COMPILE_OPTIONS "-march=armv8.6-a+dotprod+i8mm")
+    set_property(SOURCE src/vae-repack.cpp APPEND PROPERTY COMPILE_OPTIONS "-ffp-contract=off")
+    set_source_files_properties(src/dit-matmul.cpp src/prefill-matmul.cpp PROPERTIES COMPILE_OPTIONS "-march=armv8.2-a+fp16fml")
 endif()
 
 target_include_directories(voxcpm
@@ -162,6 +165,17 @@ option(VOXCPM_BUILD_TESTS "Build streaming audio regression tests" OFF)
 option(VOXCPM_BUILD_INTEGRATION_TESTS "Build tests that need model/tokenizer/prompt assets and assets/mock" OFF)
 if(VOXCPM_BUILD_TESTS)
     enable_testing()
+    foreach(name vae-stream-kernel prefill-audio-only repack-only prefill-matmul vae-repack)
+        string(REPLACE "-" "_" file "${name}")
+        if(name MATCHES "^(prefill-matmul|vae-repack)$")
+            set(file p0_matmul)
+        endif()
+        add_executable(${name}-test tests/${file}_test.cpp)
+        target_link_libraries(${name}-test PRIVATE voxcpm)
+        add_test(NAME ${name} COMMAND ${name}-test)
+        set_tests_properties(${name} PROPERTIES LABELS graph)
+    endforeach()
+    target_compile_definitions(vae-repack-test PRIVATE TEST_VAE)
     # 测试分层（标签）：
     #   unit         不依赖模型与 ggml 计算，日常运行（布局、判定、分词、加载、文件格式）
     #   graph        ggml CPU 小图，日常运行（KV cache、FSQ、CFM、后端 arena、九列矩阵乘）

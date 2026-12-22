@@ -1,9 +1,5 @@
 """CausalDecoder 主体，忠实复制自 VoxCPM1.5/voxcpm/modules/audiovae/audio_vae.py。
 
-对应关系（原文件行号）：
-    CausalDecoderBlock L174-207
-    CausalDecoder      L215-267
-
 与原实现的差异：移除 use_noise_block/NoiseBlock 分支（checkpoint 中 use_noise_block=False）。
 权重键名与 audiovae.pth 的 `decoder.*` strip 前缀后完全一致。
 """

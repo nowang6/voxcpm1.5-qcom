@@ -8,6 +8,7 @@
 
 train.py 用 --ltraj_bounds 读取：各窗口上限 = bound_mult × 校准最大值，只检查未乘 λ 的 Ltraj；
 Lv 上限沿用 10 × max(step0, first)。缺省时 train.py 在 step 0 用同一协议现算并记录。
+--act_mode 须与训练一致（文件记录 act_mode，train.py 核对）。
 
 用法：cd dit-qat && python -m dit_qat.calib --layout P --out runs/ptq/P/ltraj_bounds.json
 """
@@ -27,6 +28,7 @@ from . import env, model
 from .apply import apply_layout, trainable_parameters
 from .data import BlockConditionDataset, dev_indices, load_batches
 from .env import DEFAULT_CKPT, DEV_LMDB, PRETRAINED_DIR, sha256_file
+from .fakequant import ACT_MODES
 from .layouts import LAYOUTS
 from .losses import DEFAULT_WINDOWS, sample_tz, single_step_loss, trajectory_loss, windows_from_spec
 from .solver import make_checkpoint_fn, rollout
@@ -116,7 +118,7 @@ def calibrate(args) -> dict:
     for p in teacher.parameters():
         p.requires_grad_(False)
     student.to(device)
-    report = apply_layout(student, args.layout, ste=True)
+    report = apply_layout(student, args.layout, ste=True, act_mode=args.act_mode)
     ds = BlockConditionDataset(args.dev_lmdb_dir, args.pretrained_dir)
     batches = load_batches(ds, dev_indices(len(ds), args.k_batches, args.batch_size), args.batch_size, device)
     out = measure(
@@ -132,6 +134,7 @@ def calibrate(args) -> dict:
     out.update(
         {
             "layout": args.layout,
+            "act_mode": args.act_mode,
             "ckpt": str(args.ckpt),
             "ckpt_sha256": sha256_file(args.ckpt),
             "trainable_names": report.trainable,
@@ -156,6 +159,7 @@ def summarize(out: dict, lambda_probe: float) -> None:
 def parse_args(argv=None) -> argparse.Namespace:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--layout", choices=LAYOUTS, required=True)
+    p.add_argument("--act_mode", choices=ACT_MODES, default="none", help="须与训练的 --act_mode 一致")
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("--k_batches", type=int, default=8)
     p.add_argument("--batch_size", type=int, default=256)

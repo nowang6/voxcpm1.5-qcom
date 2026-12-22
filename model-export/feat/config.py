@@ -1,4 +1,4 @@
-"""Feature Encoder（VoxCPMLocEnc）配置，字段对齐 VoxCPM1.5 voxcpm.py L158-166。
+"""Feature Encoder（VoxCPMLocEnc）配置，字段对齐 VoxCPM1.5 voxcpm.py。
 
 原实现用 lm_config 深拷贝后覆写得到 encoder_config：
   hidden_size=1024, intermediate_size=4096, num_attention_heads=16,

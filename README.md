@@ -4,9 +4,9 @@
 
 模型导出和量化在 Linux x86_64 主机上完成。端侧推理使用 C++ 和 ggml，目前支持 SM6650（Android）和 QCS8550（Ubuntu）。
 
-> **迁移状态（2026-12-21）**：`cfg-distill/`、`model-export/`、`quantization/` 已按 VoxCPM1.5 迁移——蒸馏产物 `models/voxcpm1.5-0.5b-distill-unified-{fp16,q4_0}.gguf`（583 张量）已导出并量化。L0 通过，L1 有 13/15 项通过，`lm_hidden` 和 `seam_fsq` 超差。主机 L2 已能运行，按原门槛未通过。见 [量化验收快照](quantization/README.md#验收快照)。合成和 L4 已适配，默认量化版未通过 L4，评测仍待迁移。
+> **默认量化产物未通过验收。** `q4_0` 通过 L0，L1 的 `lm_hidden` 和 `seam_fsq` 超差（13/15 通过），主机 L2 和默认配置 L4 未通过。见[量化验收快照](quantization/README.md#验收快照)。
 
-另有两份[FP16 分组实验候选](quantization/README.md)通过 L0、L1 全部 15 项和主机 L2。默认产物保持不变。两份候选中的 `dit_fsq_lm10` 已通过主机和 [QCS8550 的 L4](docs/architecture.md#74-qcs8550-复测记录voxcpm152026-12-20)，仍待质量评测。
+部署示例使用 `dit_fsq_lm10`。该候选通过 L0、L1、主机 L2，以及主机与 [QCS8550 L4](docs/architecture.md#74-qcs8550-复测记录voxcpm152026-12-20)。SM6650 尚待上板，评测特征和脚本已迁移，质量评分待实测。[P0 实验](docs/p0-results.md)使用单独的 P-smoke 检查点，未达到实时。
 
 ## 仓库结构
 
@@ -15,8 +15,8 @@
 | [`model-export/`](model-export/README.md) | 导出 GGUF 模型和分词器，校验模型输出。格式与张量数见[产物契约](model-export/README.md#产物契约) |
 | [`quantization/`](quantization/README.md) | 量化模型并检查精度 |
 | [`inference/`](inference/README.md) | 在设备上合成语音 |
-| [`cfg-distill/`](cfg-distill/README.md) | 训练 VoxCPM1.5 蒸馏 DiT，减少 DiT 计算量。代码已迁移，首个学生权重（K12 教材 TTS 数据）已训出待评测；现有 0.5B 学生权重不可复用 |
-| [`dit-qat/`](dit-qat/README.md) | 蒸馏 DiT 量化感知训练：ggml 字节级伪量化、六种布局 PTQ 回放、QAT 训练与导出。已实现并冒烟验证，首轮 F/P 回放与 QAT 产物的导出/量化/主机与 QCS8550 推理链路见其 README；首轮完整训练退化，配方待定 |
+| [`cfg-distill/`](cfg-distill/README.md) | 用 K12 教材语音训练单分支学生 DiT |
+| [`dit-qat/`](dit-qat/README.md) | 蒸馏 DiT 量化感知训练、布局回放和检查点导出 |
 | [`eval/`](eval/README.md) | 评测朗读准确性、音色相似度和音质 |
 | [`formal/`](formal/README.md) | 推理运行时的 TLA+ 规格与 TLC 检查。不替代 L0～L4 数值验收 |
 | `assets/` | 存放参考音频、测试数据和中间权重 |
@@ -47,7 +47,7 @@ python -m tools.export_tokenizer_gguf --verify
 
 ### 2. 量化模型
 
-文件名中的 `q4_0` 表示[离线量化策略](quantization/README.md)。以 Q8_0 为主的 GGUF 在设备加载后按阶段派生[影子权重](docs/shadow-weights.md)，无需额外导出或传输副本。双 LM 在 prefill 使用 Q8_0，单步解码时将 MLP 转为 Q4_0。VoxCPM1.5 蒸馏 DiT 离线为 21 个 Q8_0 SwiGLU 矩阵 + 其余 F16，端侧 `cpu_q4 + mlp` 只重排这 21 个矩阵（QCS8550 已核对 `q8_copy=21`）；含保留 F16 分组的候选默认三开关全 `off`，仅上游保留 F16 且蒸馏 DiT 为 P 布局时可单独验证 DiT 重排。
+`q4_0` 表示[离线量化策略](quantization/README.md)。下例单独生成 `dit_fsq_lm10`，保留 DiT、FSQ 和指定的 10 个 BaseLM 层为 F16。合成时显式关闭三个[影子开关](docs/shadow-weights.md)，避免重新量化。默认产物的生成命令见[量化说明](quantization/README.md)。
 
 ```bash
 cd quantization
@@ -55,18 +55,19 @@ cmake -B build -DCMAKE_BUILD_TYPE=Release -DGGML_OPENMP=OFF
 cmake --build build --target quantize -j"$(nproc)"
 ./build/quantize \
   --input ../models/voxcpm1.5-0.5b-distill-unified-fp16.gguf \
-  --output ../models/voxcpm1.5-0.5b-distill-unified-q4_0.gguf \
+  --output ../models/voxcpm1.5-0.5b-distill-unified-dit_fsq_lm10-f16-q4_0.gguf \
+  --type q4_0 --keep-f16 dit,fsq,base-3,base-7,base-9,base-13,base-16,base-18,base-19,base-20,base-21,base-23 \
   --threads 8
 ```
 
 ### 3. 验收量化精度
 
-脚本自动匹配 FP16 基准模型，执行 L0 块级检查和 L1 精度验收。L1 以 `assets/mock/prefill.npz` 的结果为准。仅检查量化时用 `SKIP_L2=1`。L0 通过，L1 有 13/15 项通过，`lm_hidden` 和 `seam_fsq` 超差。主机 L2 已能运行，按原门槛未通过。见 [量化验收快照](quantization/README.md#验收快照)。严格模式会以非零退出，诊断模式会继续运行单步辅验。
+从仓库根目录运行。自定义文件名须明确指定同源 FP16 基准。以下只跑量化验收，L1 以 `assets/mock/prefill.npz` 为准。随后按[主机对拍](inference/README.md#主机对拍)执行 L2、L4。
 
 ```bash
 source model-export/.venv/bin/activate
-SKIP_L2=1 ./quantization/run_qa.sh                 # 默认即 models/voxcpm1.5-0.5b-distill-unified-q4_0.gguf
-SKIP_L2=1 ./quantization/run_qa.sh models/voxcpm1.5-0.5b-distill-unified-q4_0.gguf --report-only
+SKIP_L2=1 FP16_GGUF=models/voxcpm1.5-0.5b-distill-unified-fp16.gguf \
+  ./quantization/run_qa.sh models/voxcpm1.5-0.5b-distill-unified-dit_fsq_lm10-f16-q4_0.gguf
 ```
 
 ### 4. 部署并合成语音

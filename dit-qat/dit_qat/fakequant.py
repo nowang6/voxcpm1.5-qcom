@@ -13,6 +13,9 @@
 - Q4_0：m = 绝对值最大且最先出现的带符号值，d = m / (−8)，q = min(15, trunc(w·(1/d) + 8.5))；
   元素 j 存低半字节、j+16 存高半字节。
 - 拒绝非有限值和不满足分块条件的形状。
+
+激活伪量化（docs/qat-w8a8-plan.md §3.2）：量化权重（Q8_0/Q4_0）矩阵乘的入口按 q8_0_act_round 做动态
+Q8_0 分块，F16 权重入口只做 F16 舍入；前向返回舍入值，反向对输入恒等（STE）。教师不加。
 """
 
 from __future__ import annotations
@@ -23,6 +26,7 @@ import torch
 
 QK = 32
 TARGETS = ("f16", "q8_0", "q4_0")
+ACT_MODES = ("none", "ggml")  # none = 不模拟激活处理；ggml = 按目标类型模拟 CPU 后端对输入的处理
 BLOCK_BYTES = {"q8_0": 34, "q4_0": 18}  # 2 B F16 尺度 + 32 B int8 / 16 B 半字节
 
 
@@ -44,10 +48,11 @@ def fp16_round(x: torch.Tensor) -> torch.Tensor:
 
 def q8_0_act_round(x: torch.Tensor) -> torch.Tensor:
     """模拟 ggml CPU 对量化权重矩阵乘的动态激活量化：沿最后一维每 32 个元素一块，
-    d = max|x|/127（落盘 F16），q = round_even(x·127/max)，返回 q·fp16(d)。
+    d = max|x|/127（落盘 F16），q = round_even(x·127/max)，返回 q·fp16(d)，全零块输出零。
 
     对齐 inference 的 x86 `quantize_row_q8_0`（直接读 F32 激活，`_mm256_round_ps` 半偶舍入）；
-    仅用于执行路径归因（docs/training-P-lr1e-6-degradation.md §5.4），不是训练用的伪量化。
+    ARM 为 id = 1/d，与 127/max 至多差 1 ulp。既用于执行路径归因（docs/training-P-lr1e-6-degradation.md
+    §5.4），也是训练用激活伪量化 fake_quant_act 的基础。
     """
     if x.ndim < 1 or x.shape[-1] % QK:
         raise ValueError(f"激活最后一维须为 {QK} 的倍数，实得 {x.shape[-1] if x.ndim else 0}")
@@ -190,3 +195,28 @@ def fake_quant_ste(w: torch.Tensor, target: str, snapped: torch.Tensor | None = 
 
 def forward_value_check(w: torch.Tensor, target: str) -> bool:
     return torch.equal(fake_quant_ste(w, target), fake_quant(w.detach(), target))
+
+
+def check_act_mode(act_mode: str) -> None:
+    if act_mode not in ACT_MODES:
+        raise ValueError(f"未知激活模式 {act_mode!r}，可选 {ACT_MODES}")
+
+
+def fake_quant_act(x: torch.Tensor, weight_target: str, *, validate: bool = False) -> torch.Tensor:
+    """按权重目标类型模拟 ggml CPU 对矩阵乘输入的处理（无梯度）：
+    f16 → F16 舍入（vec_dot_f16 为 F16 操作数、FP32 乘加）；q8_0 / q4_0 → q8_0_act_round（动态 Q8_0）。
+    激活直接读取 FP32。validate=True 时另拒绝非有限值（会同步设备，仅供单测与预检；
+    训练热路径由损失与梯度范数的有限性检查兜底）。
+    """
+    if weight_target not in TARGETS:
+        raise ValueError(f"未知目标类型 {weight_target!r}，可选 {TARGETS}")
+    if not isinstance(x, torch.Tensor) or x.dtype != torch.float32:
+        raise TypeError(f"激活须为 float32 张量，实得 {type(x)} {getattr(x, 'dtype', None)}")
+    if validate and not torch.isfinite(x).all():
+        raise ValueError("激活含非有限值")
+    return fp16_round(x) if weight_target == "f16" else q8_0_act_round(x)
+
+
+def fake_quant_act_ste(x: torch.Tensor, weight_target: str) -> torch.Tensor:
+    """带 STE 的激活伪量化：前向逐位等于 fake_quant_act(x, weight_target)，反向对输入恒等。"""
+    return _STE.apply(x, fake_quant_act(x.detach(), weight_target))

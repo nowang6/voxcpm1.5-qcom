@@ -1,15 +1,8 @@
 /**
  * @file feat-encoder.cpp
- * @brief VoxCPM Feature Encoder 单步 GGML 实现（阶段⑤）
+ * @brief FeatEncoder 的 patch 内注意力和 LM 投影。
  *
- * 逻辑逐行对齐 model-export/feat/encoder.py::VoxCPMLocEnc.forward +
- * FeatureEncoderStep.forward_step（本仓导出实现，与原仓
- * voxcpm/modules/locenc/local_encoder.py 逐行一致）。
- *
- * 每层与 LocDiT 共用非因果 MiniCPM 结构，编码器共 4 层，权重前缀 feat_encoder.encoder.layers.N.*。
- * - 无 KV cache / 无 mask（非因果全序列 attention）；
- * - 序列在 patch 维：in_proj 后 patch 内最前拼 special_token（P → P+1）；
- * - 取 position 0（special token 位）再经 enc_to_lm_proj 投影。
+ * prefill 批量处理多个 patch，AR 单步只处理当前 patch。
  */
 
 #include "voxcpm/feat-encoder.h"
@@ -20,6 +13,7 @@
 #include <vector>
 
 #include "ggml-backend.h"
+#include "ggml-cpu.h"
 #include "voxcpm/backend.h"
 #include "voxcpm/seq-qc.h"
 #include "voxcpm/weight-store.h"
@@ -191,6 +185,7 @@ bool FeatEncoderModel::load_from_store(const std::shared_ptr<VoxCPMWeightStore>&
 // =============================================================================
 
 bool FeatEncoderModel::ensure_derived_weights(VoxCPMBackend& backend) {
+    seq_threads_ = backend.n_threads();
     if (derived_ready_) return true;
 
     const int half_D = config_.head_dim / 2;
@@ -345,7 +340,8 @@ ggml_tensor* FeatEncoderModel::decoder_layer(ggml_context* ctx, ggml_tensor* x, 
 // forward_step - 单步前向组图
 // =============================================================================
 
-FeatEncoderOutputs FeatEncoderModel::forward_step(VoxCPMContext& vctx, ggml_tensor* pred_feat) const {
+FeatEncoderOutputs FeatEncoderModel::forward_step(VoxCPMContext& vctx, ggml_tensor* pred_feat, bool sequence,
+                                                  int original_length) const {
     ggml_context* ctx = vctx.raw_context();
     VOXCPM_ASSERT(pred_feat != nullptr);
     VOXCPM_ASSERT(pred_feat->ne[0] == config_.in_dim);
@@ -357,15 +353,28 @@ FeatEncoderOutputs FeatEncoderModel::forward_step(VoxCPMContext& vctx, ggml_tens
     const int B = static_cast<int>(std::max<int64_t>(1, pred_feat->ne[2]));
     VOXCPM_ASSERT(S <= config_.max_length);
 
-    // 影子权重集（QC 派生）仅在 B>1（prefill 批量形态）时启用；B==1（AR ⑤
-    // 闭环）恒用 weights_ 原指针——影子集按调用形态绑定，不泄漏到 AR
-    const bool use_seq = B > 1 && !seq_layers_.empty();
+    const bool use_seq = sequence && !seq_layers_.empty();
 
     // in_proj：pred_feat [D, P]（= torch [P, D] 行主序）→ [H, P] + bias
     // torch 语义 in_proj(x) 作用在最后一维 D 上；列主序下即 mul_mat(W[H,D], x)
     // B>1 时 pred_feat 是 [D, P, B] 3D：同 q/k/v 的 2D 化（单次大 GEMM）
     ggml_tensor* pred2 = ggml_reshape_2d(ctx, pred_feat, pred_feat->ne[0], pred_feat->ne[1] * B);
-    ggml_tensor* x = ggml_add(ctx, ggml_mul_mat(ctx, use_seq ? seq_in_proj_w_ : weights_.in_proj_weight, pred2),
+    // 两端投影列数与主干不同，仅在归约发生变化时补齐投影输入。
+    auto project = [&](ggml_tensor* input, ggml_tensor* src, ggml_tensor* shadow, int scale) {
+        int cols = B * scale, prefix = 0;
+        if (original_length > B && ggml_get_type_traits_cpu(src->type)->nrows == 2) {
+            int delta = (original_length - B) * scale;
+            if (!seq_suffix_matches(src->ne[1], cols + delta, cols, seq_threads_)) prefix = delta;
+        }
+        if (prefix) input = ggml_pad_ext(ctx, input, 0, 0, prefix, 0, 0, 0, 0, 0);
+        const bool packed =
+            use_seq && (!repack_only_ || seq_all_paired(src->ne[1], cols + prefix, seq_threads_)) && shadow != src;
+        if (sequence && repack_only_)
+            std::fprintf(stderr, "[FeatEnc] %s cols=%d pad=%d packed=%d\n", src->name, cols, prefix, packed);
+        auto* y = ggml_mul_mat(ctx, packed ? shadow : src, input);
+        return prefix ? ggml_view_2d(ctx, y, y->ne[0], cols, y->nb[1], prefix * y->nb[1]) : y;
+    };
+    ggml_tensor* x = ggml_add(ctx, project(pred2, weights_.in_proj_weight, seq_in_proj_w_, P),
                               to_f32(ctx, weights_.in_proj_bias));  // [H, P*B]
     x = ggml_reshape_3d(ctx, x, H, P, B);                           // [H, P, B]
 
@@ -380,9 +389,19 @@ FeatEncoderOutputs FeatEncoderModel::forward_step(VoxCPMContext& vctx, ggml_tens
     x = ggml_concat(ctx, cls, x, /*dim=*/1);  // [H, P+1, B]
     x = ggml_reshape_3d(ctx, x, H, S, B);     // (B*T, P+1, C) 展开
 
-    // 4 层非因果 encoder（无 KV cache、无 mask，与 DiT decoder 同构）
+    const bool use_layers = use_seq && (!repack_only_ || seq_layer_paired(config_, S * B, seq_threads_));
+    if (sequence && repack_only_)
+        std::fprintf(stderr, "[FeatEnc] columns=%d repack_only=%s down=%s\n", S * B,
+                     !use_seq     ? "unavailable"
+                     : use_layers ? "paired"
+                                  : "fallback-reduction",
+                     S % 2 ? "fallback-reduction" : "paired");
+    // 各层均在 patch 内执行非因果注意力
     for (int i = 0; i < config_.n_layer; ++i) {
-        x = decoder_layer(ctx, x, S, use_seq ? seq_layers_[i] : weights_.layers[i]);
+        auto layer = use_layers ? seq_layers_[i] : weights_.layers[i];
+        // down 的激活是 [K,S,B]，ggml 按 S 判断单双行。
+        if (repack_only_ && S % 2) layer.down_proj = weights_.layers[i].down_proj;
+        x = decoder_layer(ctx, x, S, layer);
     }
     x = rms_norm(ctx, x, weights_.norm_weight);  // [H, S, B]
 
@@ -396,7 +415,7 @@ FeatEncoderOutputs FeatEncoderModel::forward_step(VoxCPMContext& vctx, ggml_tens
     // GEMM 的 src1 量化要求行连续，cont 一份（[H,B] ~0.5MB，prefill 一次性
     // 开销可忽略；plain Q8_0 路径不受影响但共用同一节点无碍）
     ggml_tensor* feat_hidden_in = (B > 1) ? ggml_cont(ctx, out.feat_hidden) : out.feat_hidden;
-    out.curr_embed = ggml_add(ctx, ggml_mul_mat(ctx, use_seq ? seq_enc_to_lm_w_ : weights_.enc_to_lm_w, feat_hidden_in),
+    out.curr_embed = ggml_add(ctx, project(feat_hidden_in, weights_.enc_to_lm_w, seq_enc_to_lm_w_, 1),
                               to_f32(ctx, weights_.enc_to_lm_b));  // [H, B]
     return out;
 }
@@ -405,17 +424,26 @@ FeatEncoderOutputs FeatEncoderModel::forward_step(VoxCPMContext& vctx, ggml_tens
 // ensure_seq_weights - prefill（B>1）影子权重集（QC，见 seq-qc.h）
 // =============================================================================
 
+bool FeatEncoderModel::suffix_matches(int full_columns, int suffix_columns) const {
+    return seq_check_projections(
+        config_, [&](int m) { return seq_suffix_matches(m, full_columns, suffix_columns, seq_threads_); });
+}
+
 bool FeatEncoderModel::ensure_seq_weights(VoxCPMBackend& backend) {
+    seq_threads_ = backend.n_threads();
     if (seq_ctx_ != nullptr) return true;  // 幂等
     if (!store_ || weights_.layers.empty()) return false;
 
     const SeqQCSpec spec = seq_qc_spec_from_env();
+    repack_only_ = spec.repack_only;
     if (!spec.enable) return true;
     // enc 参与 scope：all / enc（attn / mlp / no_enc 均不含 enc 模型）
-    if (!(spec.scope == "all" || spec.scope == "enc")) return true;
+    if (!seq_qc_model_participates(spec.scope, "enc")) return true;
 
     // 影子层表：norm/bias 等共享原指针，2D Q8_0 矩阵由派生回写
     seq_layers_ = weights_.layers;
+    seq_in_proj_w_ = weights_.in_proj_weight;
+    seq_enc_to_lm_w_ = weights_.enc_to_lm_w;
 
     std::vector<SeqQCSlot> slots;
     slots.reserve(2 + static_cast<size_t>(config_.n_layer) * 7);
@@ -434,8 +462,8 @@ bool FeatEncoderModel::ensure_seq_weights(VoxCPMBackend& backend) {
     }
     slots.push_back({"enc_to_lm", -1, weights_.enc_to_lm_w, &seq_enc_to_lm_w_});
 
-    const SeqQCResult r =
-        derive_seq_q8_0_shadow(backend, /*scope=*/"all", spec.layers, "FeatEnc", slots, &seq_ctx_, &seq_buffer_);
+    const SeqQCResult r = derive_seq_q8_0_shadow(backend, /*scope=*/"all", spec.layers, "FeatEnc", slots, &seq_ctx_,
+                                                 &seq_buffer_, spec.repack_only);
     if (r.derived == 0) {
         seq_layers_.clear();  // 无影子集：B>1 回退 weights_
         seq_in_proj_w_ = nullptr;

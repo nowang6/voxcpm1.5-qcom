@@ -1,26 +1,11 @@
 /**
  * @file feat-encoder.h
- * @brief VoxCPM Feature Encoder 单步 GGML 实现（阶段⑤）
+ * @brief VoxCPM1.5 FeatEncoder 将每个 patch 编码为一个 LM 输入向量。
  *
- * feat_encoder（VoxCPMLocEnc：in_proj + special_token + 4 层非因果 MiniCPM
- * encoder，无 KV cache / 无 mask）+ enc_to_lm_proj 一个整体。
- *
- * 与 model-export/feat/encoder.py::FeatureEncoderStep.forward_step 逐行对齐：
- *   curr_embed = enc_to_lm_proj(feat_encoder(pred_feat.unsqueeze(1)))[:, 0, :]
- *
- * - 输入 pred_feat ggml ne=[in_dim, P] F32（物理布局 = torch [P, D] 行主序；
- *   AR 单步 P=patch_size=4。与 DiT 输出 latent ne=[C, T] 的内存布局完全一致
- *   ——torch 侧 latent.transpose(1,2) 的"转置"在 ggml 列主序下就是同一段
- *   数据的重新解释，链上直传无需任何拷贝/转置节点）；
- * - in_proj(+bias) → patch 内最前拼 special_token（P → P+1）→ 4 层非因果
- *   GQA(16q/2kv, LongRoPE short_factor) + SwiGLU（pre-norm 残差，与 DiT
- *   decoder 同构，pos = 0..P，pos_tensor_ 静态 0..max_length-1）；
- * - 取 position 0（special token 位）= feat_hidden，再经 enc_to_lm_proj
- *   得 curr_embed —— ③④ 的单步输入。
- *
- * 权重（GGUF 原生类型常驻）：feat_encoder.* 2D 矩阵 Q8_0、norm/bias/
- * special_token F16、enc_to_lm_proj.weight Q8_0 / bias F16。配置读
- * voxcpm_enc_config_*（含 rope_theta / rope_short_factor 32 项）。
+ * AR 单步输入 ne=[64, 4]，与 DiT 输出内存布局一致，无需转置。
+ * in_proj 后在每个 patch 前加入 special_token，8 层非因果 MiniCPM
+ * 在 patch 内做全注意力，无需 KV cache。取位置 0 的隐藏状态，
+ * 经 enc_to_lm_proj 得到 curr_embed。权重精度由 GGUF 决定。
  */
 
 #ifndef VOXCPM_FEAT_ENCODER_H
@@ -46,7 +31,7 @@ struct FeatEncoderConfig {
     int in_dim = 64;  // voxcpm_enc_config_in_dim（= DiT in_channels）
     int hidden_size = 1024;
     int intermediate_size = 4096;
-    int n_layer = 4;  // voxcpm_enc_config_num_hidden_layers
+    int n_layer = 8;  // voxcpm_enc_config_num_hidden_layers
     int n_heads = 16;
     int n_kv_heads = 2;
     int head_dim = 64;
@@ -121,8 +106,7 @@ class FeatEncoderModel {
      * @brief 构建 prefill（B>1）专用影子权重集（阶段⑤' prefill QC，见 seq-qc.h）
      *
      * 读 VOXCPM_PREFILL_QC* 环境（off 默认 / cpu_q8）。成功派生后
-     * forward_step 仅在 B>1（prefill 批量形态）时使用影子集；B==1（AR ⑤
-     * 闭环）恒用 weights_ 原指针，零影响。幂等；off 时为 no-op。
+     * forward_step 仅在显式 sequence=true 时使用序列影子。
      */
     bool ensure_seq_weights(VoxCPMBackend& backend);
 
@@ -130,7 +114,7 @@ class FeatEncoderModel {
      * @brief 释放 prefill（B>1）影子权重集并回退 weights_（prefill 完成后调用）
      *
      * prefill 之后编排层只走 B==1（AR ⑤ 闭环，恒用 weights_），seq 影子不再
-     * 有任何读取方，立即归还可省数百 MB 常驻。幂等；未派生时 no-op。只释放
+     * 有任何读取方，可释放其持久缓冲区。幂等；未派生时 no-op。只释放
      * seq_*，不影响原权重路径。
      *
      * @return 释放的字节数，0 = 无影子可放
@@ -143,11 +127,14 @@ class FeatEncoderModel {
      * @param ctx       VoxCPMContext（图上下文，no_alloc=true）
      * @param pred_feat [in_dim, P] 或 [in_dim, P, B] F32（ggml_set_input 由
      *                  调用方标记）；AR 单步 P=4，物理布局 = torch pred_feat
-     *                  [P, D] 行主序。B>1（M5 prompt-prefill：B=T 帧序列）时
+     *                  [P, D] 行主序。B>1（prompt-prefill：B=T 帧序列）时
      *                  special_token 按 batch 广播，输出列对应展开
      * @return feat_hidden / curr_embed 两个输出（ggml_set_output 由调用方标记）
      */
-    FeatEncoderOutputs forward_step(VoxCPMContext& ctx, ggml_tensor* pred_feat) const;
+    FeatEncoderOutputs forward_step(VoxCPMContext& ctx, ggml_tensor* pred_feat, bool sequence = false,
+                                    int original_length = 0) const;
+
+    bool suffix_matches(int full_columns, int suffix_columns) const;
 
     const FeatEncoderConfig& config() const {
         return config_;
@@ -175,6 +162,8 @@ class FeatEncoderModel {
     std::vector<FeatEncoderLayerWeights> seq_layers_;
     ggml_tensor* seq_in_proj_w_ = nullptr;
     ggml_tensor* seq_enc_to_lm_w_ = nullptr;
+    int seq_threads_ = 0;
+    bool repack_only_ = false;
     ggml_context* seq_ctx_ = nullptr;
     ggml_backend_buffer_t seq_buffer_ = nullptr;
 

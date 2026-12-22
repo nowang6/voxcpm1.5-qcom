@@ -51,9 +51,9 @@ class LmConfig(BaseModel):
     use_mup: bool = False  # 残差直连，不乘 scale_depth/sqrt(L)
 
     # scale_emb（config.json lm_config.scale_emb=12）：use_mup=False 时不生效，
-    # Prefill 文本嵌入实际乘 1.0（对齐 voxcpm.py:801-804）；随 GGUF 元数据导出
+    # Prefill 文本嵌入实际乘 1.0（对齐 voxcpm.py）；随 GGUF 元数据导出
     scale_emb: int = 12
-    # audio_start_token（voxcpm.py:143 硬编码 101）：文本 token 序列尾部拼接，
+    # audio_start_token（voxcpm.py 硬编码 101）：文本 token 序列尾部拼接，
     # 端侧构建 prefill 输入需要
     audio_start_token: int = 101
 

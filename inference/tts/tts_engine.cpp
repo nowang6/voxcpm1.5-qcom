@@ -1,34 +1,14 @@
 /**
  * @file tts_engine.cpp
- * @brief tts-bin：端到端文本→语音（M5）：tokenizer → ⑤' Prefill →
- *        ③④②①⑤ AR 闭环 → ① 流式 VAE → wav
+ * @brief tts-bin 从克隆提示和目标文本生成 44.1 kHz 音频。
  *
- * 逐行对齐 model-export/tools/tts.py（Python 侧已通过，M5 基线写入
- * manifest["m5_chain_fp32"]）。与 chain_m4.cpp 的差异：无任何录制种子——
+ * prefill 写入双 LM 的 KV cache，末位隐藏状态用于计算首帧 mu。
+ * prompt_feat [T_a,4,64] 的尾部提供 DiT 首帧条件和流式 VAE 预热数据。
+ * 每轮先提交 DiT 生成的 patch，再检查上一轮的停止预测，保留停止帧。
+ * 继续生成时，FeatEncoder、BaseLM 和 ResidualLM 共同更新下一轮条件。
  *
- *   - KV cache 由 ⑤' PrefillModel::forward 现场灌装（真实 prefill，替代
- *     lm_init.npz；缝合可行性已由 voxcpm-prefill-forward 的 seam 验证证明）；
- *   - lm_hidden/residual_hidden 取 prefill 末位输出（替代 fsq(enc_last)/
- *     res_last）；
- *   - prefix_cond 与流式 VAE 前垫 patch 从 prompt_feat（--prompt-feat 指定
- *     的 npz 中 prompt_feat [T_a,4,64] 音色 latent 资产，端侧无 VAE
- *     encoder，必须预录）尾部 host 侧切片（替代 frame_0000.npz cond /
- *     window_0000.npz）；
- *   - curr_embed 恒走 ⑤ 真实闭环（无录制 golden input_embed）；
- *   - x0：--x0-dir 读录制噪声（对拍模式，钉死噪声源），否则 mt19937_64
- *     + Box-Muller 现采（不预乘 temperature——unified-cfm 图内已 scale）；
- *   - max 帧 = min(target_text_length*6+10, --max-len, KV容量-T)。
- *
- * 循环体每帧顺序（tts.py:194-248）：
- *   mu(④proj) → ②DiT ODE(cond 更新) → ①流式 VAE 取尾 patch_len_ → stop 判定
- *   （用上一帧 ③ 的 stop_logits，stop 帧本身仍被解码）→ ⑤FeatEncoder →
- *   ③base_lm 单步 → ④residual_lm 单步。
- *
- * 对拍口径（--x0-dir 模式）：live ⑤ 闭环下 AR 混沌放大（Python fp32
- * 重放 frame~20 起即与录制发散，见根 README 定性），硬门槛为 frame0 结构
- * 一致（mu0/latent0 cos）+ stop 帧接近 Python 基线 + 音频 sanity，非全轨迹
- * Pearson。各阶段逐帧正确性由既有工具保证（voxcpm-prefill-forward 十项
- * 对拍 + chain-m4 teacher-forced 全链）。
+ * --x0-dir 用于回放录制噪声，温度缩放在 UnifiedCFM 图内执行。
+ * 对拍检查 prefix_cond、首帧 mu 和停止行为，验收标准见 docs/quantization-qa.md。
  */
 
 #include "tts_engine.h"
@@ -353,9 +333,6 @@ void TtsEngine::submit_vae_block(int frames, bool tail) {
     task.snapshot_ready = Clock::now();
     task.enqueued = task.snapshot_ready;
     if (vae_pipeline_) {
-        // forkA：首块不再借 AR 线程池同步解码（producer 等待 ~56ms 全在 RTF 墙钟内），
-        // 首块与稳态块同样走 VAE 单线程异步解码；AR 产出节奏 71ms/帧 快于 VAE
-        // 消费节奏 ~49ms/帧，队列不会积压，首音频稍晚但 RTF_output 更低。
         vae_pipeline_->submit(std::move(task));
     } else
         consume_vae_task(std::move(task));
@@ -364,10 +341,8 @@ void TtsEngine::submit_vae_block(int frames, bool tail) {
 void TtsEngine::consume_vae_task(VaeTask task) {
     const auto begin = Clock::now();
     std::vector<float> audio;
-    // forkA：first-team 借池同步解码已移除，首块与稳态块同路径（VAE 单线程异步）
     if (task.tail && options_.parallel_vae && options_.ar_threads > 0 && ar_threadpool_) {
-        // 尾块：AR 循环已退出、AR 线程池空闲，借 3 线程解码最后一块
-        // （复用 first-team 的绑定/线程池接管模式；无生产者竞争，免 OmpIdle）
+        // 尾块提交后 AR 不再计算，可以借用其线程池和绑核配置。
         ScopedCpuAffinity affinity(options_.ar_cpu_mask);
         auto& decoder = vae_backend();
         decoder.set_n_threads(options_.ar_threads);
@@ -620,8 +595,12 @@ void TtsEngine::load_models() {
                          pin_requested ? 1 : 0);
     }
 
-    if (!vae_.load_from_store(store_, /*require_encoder=*/false)) die("加载 audio_vae.* 权重失败");
-    if (!vae_.ensure_derived_weights(vae_backend())) die("VAE 派生权重构建失败");
+    if (!vae_.load_from_store(store_)) die("加载 audio_vae.* 权重失败");
+    const bool tail_team = options_.parallel_vae && options_.ar_threads > 0 && ar_threadpool_;
+    const int alternate_threads = tail_team || options_.vae_warmup_ar_team
+                                      ? (options_.ar_threads > 0 ? options_.ar_threads : options_.threads)
+                                      : 0;
+    if (!vae_.ensure_derived_weights(vae_backend(), alternate_threads)) die("VAE 派生权重构建失败");
 
     run_cfg_.n_timesteps = options_.timesteps > 0 ? options_.timesteps : dcfg.n_timesteps;
     run_cfg_.cfg_value = options_.cfg > 0.0f ? options_.cfg : dcfg.cfg_value;
@@ -705,7 +684,7 @@ void TtsEngine::load_models() {
 }
 
 // =============================================================================
-// §3 分词（tools.tts.py:116-119 同口径，无 BOS）
+// §3 分词（无 BOS）
 // =============================================================================
 
 void TtsEngine::tokenize() {
@@ -736,7 +715,7 @@ void TtsEngine::build_prefill_inputs() {
     // 逐元素归一化到确定的行主序（兼容 F 序输入），布局见 prompt_layout.h
     pf_rm_ = prompt_layout::to_rowmajor(pf_a, patch_size_, in_dim_);
 
-    // build_prefill_inputs（lm/prefill.py:42-88）：text = ids++[audio_start]，
+    // build_prefill_inputs：text = ids++[audio_start]，
     // feat = zeros(L 行) ⊕ prompt_feat，T = L + T_a
     const prompt_layout::Layout layout = prompt_layout::layout(full_text_ids_.size(), prompt_feat_len_);
     text_length_ = layout.text_length;
@@ -796,7 +775,9 @@ void TtsEngine::run_prefill() {
         ggml_set_input(fm_t);
         ggml_set_input(feat_t);
 
-        const PrefillOutputs out = prefill_->forward(graph_ctx, tok_t, tm_t, fm_t, feat_t);
+        const PrefillOutputs out =
+            prefill_->forward(graph_ctx, tok_t, tm_t, fm_t, feat_t,
+                              audio_suffix(text_mask_, feat_mask_, feat_in_, in_dim_ * patch_size_));
         ggml_set_output(out.lm_hidden);
         ggml_set_output(out.residual_hidden);
         ggml_cgraph* graph = graph_ctx.new_graph();
@@ -1016,24 +997,7 @@ void TtsEngine::vae_flush() {
 }
 
 // =============================================================================
-// §7 max 帧（tts.py:164 逐字对齐）+ §8.5 AR 每帧静态图（一次构建，循环内仅换输入）
-//
-// ①mu / ③DiT / ⑤FeatEncoder / ⑦base / ⑦res 五张图形状与输入拓扑完全
-// 静态（每帧只有输入 buffer 内容变化），逐帧重建白白支付 graph build +
-// reserve + alloc，并把构建噪声混进 dit_ms/feat_ms/lm_ms 计时。
-// ⑦ base/res 单步图曾因 position 是构图期常量（KV 槽位偏移 + attention
-// 前缀长度烘焙）必须逐帧重建；KV 写入改 set_rows（槽位索引 = 运行期 pos
-// 张量）、attention 前缀改静态 n_kv_max + mask 输入后解耦，加入此列。
-// =============================================================================
-
-// =============================================================================
-// §7 max 帧（tts.py:164 逐字对齐）+ KV 容量自动收缩 + base/res 派生张量
-//
-// 原式第二项「base_lm 容量 - prefill」是容量约束项；本函数先把 KV 容量自动
-// 收缩到「prefill + 帧数上界」（min 交换后 effective_max 结果与固定 4096 容量
-// 完全一致，逐位等价），再回算 effective_max。收缩必须在 base/res 的派生张量
-// 分配（KV cache 按 max_length 定长）之前完成，故此函数编排于 run_prefill
-// 之前——prefill 的 forward_seq 也要写 KV cache。
+// 在 prefill 写入 KV 前，按前缀长度和生成上限为双 LM 分配持久缓存。
 // =============================================================================
 
 void TtsEngine::compute_effective_max() {
@@ -1056,8 +1020,8 @@ void TtsEngine::compute_effective_max() {
     // 晚于上面的 ensure_derived_weights（rope 因子回填后拷贝才完整）——原
     // load_models 时序在派生张量构建之前拷影子，容量收缩挪派生时机后即显形
     // （RoPE 空因子 → attention 数值错、stop 失灵）。
-    if (!base_lm_.ensure_seq_weights(*backend_)) die("BaseLM QC 影子权重派生失败");
-    if (!res_lm_.ensure_seq_weights(*backend_)) die("ResidualLM QC 影子权重派生失败");
+    if (!base_lm_.ensure_seq_weights(*backend_, prefill_len_)) die("BaseLM QC 影子权重派生失败");
+    if (!res_lm_.ensure_seq_weights(*backend_, prefill_len_)) die("ResidualLM QC 影子权重派生失败");
     if (!feat_encoder_.ensure_seq_weights(*backend_)) die("FeatEncoder QC 影子权重派生失败");
     if (!base_lm_.ensure_step_weights(*backend_)) die("BaseLM decode QC 影子权重派生失败");
     if (!res_lm_.ensure_step_weights(*backend_)) die("ResidualLM decode QC 影子权重派生失败");
@@ -1169,7 +1133,7 @@ void TtsEngine::build_ar_graphs() {
 }
 
 // =============================================================================
-// §9 AR 闭环（tts.py:194-248）
+// §9 AR 闭环
 // =============================================================================
 
 void TtsEngine::run_ar_loop() {
@@ -1186,8 +1150,7 @@ void TtsEngine::run_ar_loop() {
     }
 
     const auto t_ar = Clock::now();
-    // frame 0 的 mu 种子（稳态 mu 已并入 res 图，循环内不再现算；须在 §8.5
-    // 图构建之后——mu graph 于 build_ar_graphs 创建）
+    // 单独计算首帧 mu，后续各帧由 ResidualLM 单步图提供。
     mu_next_.assign(static_cast<size_t>(hidden_size_), 0.0f);
     backend_->tensor_set(mu_in_f_, lm_hidden_.data(), 0, static_cast<size_t>(hidden_size_) * sizeof(float));
     backend_->tensor_set(mu_in_r_, residual_hidden_.data(), 0, static_cast<size_t>(hidden_size_) * sizeof(float));
@@ -1216,10 +1179,7 @@ void TtsEngine::run_ar_loop() {
             event->frame = i;
             event->mu_begin = ms_since(t_pipeline_);
         }
-        // ---- ① mu 拼接（④ 的两个 proj，作用在上一帧 fsq 后 hidden 上） ----
-        // 已并入 res 图（§8.5）：mu_next_ 在上一帧 ⑦ 随 res compute 产出，
-        // frame 0 由 run_ar_loop 开头的种子计算填充。此处拷贝消费（⑧ 对拍
-        // 须用本帧 DiT 实际消费的 mu，不能被 ⑦ 的覆写污染——it13b 教训）
+        // ① 保存本帧 DiT 实际使用的 mu，避免后续 ResidualLM 覆写后对拍错帧。
         std::vector<float> mu_host = mu_next_;
         if (event) event->mu_end = ms_since(t_pipeline_);
 
@@ -1231,7 +1191,7 @@ void TtsEngine::run_ar_loop() {
             std::snprintf(fname, sizeof(fname), "frame_%04d.npz", i);
             const std::string fpath = (std::filesystem::path(options_.captures_dir) / fname).string();
             // read_npz_array 对缺失文件是 die（缺失成员才返回空），超出录制帧数
-            // 需先探存在性再回退现采（tts.py「超出后回退现采」同语义）
+            // 需先探存在性再回退现采
             const vio::NpyArray fr =
                 std::filesystem::exists(fpath) ? vio::read_npz_array(fpath, "x0") : vio::NpyArray{};
             if (!fr.empty()) {
@@ -1250,7 +1210,7 @@ void TtsEngine::run_ar_loop() {
         }
 
         // ---- ③ DiT 单帧采样（10 步 ODE 单图，CFG=2.0 batch=2） ----
-        // 图在 §8.5 一次构建，dit_ms 计时为纯模型侧（无构建噪声）
+        // 图由 build_ar_graphs 一次构建，dit_ms 计时为纯模型侧（无构建噪声）
         std::vector<float> latent_host(static_cast<size_t>(channel_size_) * patch_size_);
         {
             const auto t0 = Clock::now();
@@ -1284,8 +1244,7 @@ void TtsEngine::run_ar_loop() {
         patches_.push_back(latent_host);  // ggml [C,P] ≡ torch latent.transpose(1,2)
         if (vae_incremental_) {
             ++vae_pending_;
-            // 末帧（上限帧或 stop 已预告）触发的解码块标 tail：AR 循环即将
-            // 退出，借 AR 线程池 3 线程解码，省单线程 VAE 的 ~90ms 尾等待
+            // 达到生成上限或已预测停止时，将最后一块标为 tail。
             const voxcpm::ar_control::BlockPlan plan = voxcpm::ar_control::plan_block(
                 i, vae_pending_, options_.vae_decode_every, effective_max_, options_.min_len, last_stop_flag);
             if (plan.submit) {
@@ -1322,7 +1281,7 @@ void TtsEngine::run_ar_loop() {
         }
 
         // ---- ⑥ ⑤ FeatEncoder：curr_embed（pred_feat 直传零拷贝） ----
-        // 图在 §8.5 一次构建，feat_ms 计时为纯模型侧（无构建噪声）
+        // 图由 build_ar_graphs 一次构建，feat_ms 计时为纯模型侧（无构建噪声）
         std::vector<float> curr_embed(static_cast<size_t>(hidden_size_));
         {
             const auto t0 = Clock::now();
@@ -1336,7 +1295,7 @@ void TtsEngine::run_ar_loop() {
             if (event) event->feat_end = ms_since(t_pipeline_);
         }
 
-        // ---- ⑦ ③④ 单步（KV 续写；position = T_prefill + i，§8.5 静态图仅换输入） ----
+        // ---- ⑦ ③④ 单步（KV 续写；position = T_prefill + i，静态图仅换输入） ----
         // 纪律：图 ctx 输入张量（base_in/res_in_f/res_in_e）活在共享 gallocr
         // arena，必须在各自 compute 前最后一刻写入，中间不得插入其他图的
         // compute（mask/pos 是模型派生缓冲持久张量，无此约束）。

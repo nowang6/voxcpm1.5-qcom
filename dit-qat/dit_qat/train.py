@@ -12,6 +12,11 @@
 在固定 PTQ 批次上校准（--ltraj_bounds，缺省时 step 0 现算并记录），只查未乘 λ 的值，同一窗口连续
 --ltraj_strikes 次越界才判定持续异常。停训时保留更新前的检查点与记录。
 
+激活模式（docs/qat-w8a8-plan.md §3.2）：--act_mode ggml 时学生前向模拟 CPU 后端对矩阵乘输入的处理
+（量化权重入口动态 Q8_0，F16 权重入口 F16 舍入，STE）。训练、第零步基线、开发集评估与 Ltraj 校准共用
+同一模式；validate 另用另一模式只算轨迹指标存入 alt。latest.pt、step0 基线与 ltraj_bounds 都记录
+act_mode，与本次不一致即预检失败（旧检查点无该字段视为 none）。
+
 产物：manifest.json、train.log（JSONL）、latest.pt、ltraj_bounds.json、step_0000000/、best/、final/、
 val_history.json、diverged/；--fix_block_scale 另有 block_scale.pt。
 退出码：0 成功；3 发散/持续越界；4 预检失败。
@@ -32,7 +37,7 @@ import numpy as np
 import torch
 
 from . import calib, encode_stats, env, export, model, scalefix
-from .apply import apply_layout, clear_layout, trainable_parameters
+from .apply import act_mode_override, apply_layout, clear_layout, trainable_parameters
 from .data import (
     Batch,
     BlockConditionDataset,
@@ -45,7 +50,7 @@ from .data import (
     make_loader,
 )
 from .env import DEFAULT_CKPT, DEV_LMDB, PRETRAINED_DIR, TRAIN_LMDB, W, git_commit, sha256_file
-from .fakequant import fake_quant
+from .fakequant import ACT_MODES, fake_quant
 from .layouts import LAYOUTS
 from .losses import DEFAULT_WINDOWS, sample_tz, single_step_loss, trajectory_loss, windows_from_spec
 from .metrics import DevEvaluator, selection_key
@@ -63,6 +68,14 @@ def parse_args(argv=None) -> argparse.Namespace:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--layout", choices=LAYOUTS, required=True)
     p.add_argument("--save_path", type=Path, required=True)
+    p.add_argument(
+        "--act_mode", choices=ACT_MODES, default="none",
+        help="none = 只做权重伪量化；ggml = 另模拟 CPU 后端对矩阵乘输入的处理（训练与验证同口径）",
+    )
+    p.add_argument(
+        "--select_path", choices=("train", "alt"), default="train",
+        help="best/ 按哪条验证路径选模：train = 训练激活路径（主结果）；alt = 另一条路径（如仅权重训练时按含激活选）",
+    )
     p.add_argument("--lambda_traj", type=float, default=1.0, help="Ltraj 权重（开发集比较 0 与 1）")
     p.add_argument("--lr", type=float, default=1e-6)
     p.add_argument("--batch_size", type=int, default=256)
@@ -146,6 +159,7 @@ def save_latest(ctx: dict, step: int, epoch: int, batch_in_epoch: int) -> None:
             "num_iters": ctx["num_iters"],
             "args": {k: (str(v) if isinstance(v, Path) else v) for k, v in vars(ctx["args"]).items()},
             "layout": ctx["args"].layout,
+            "act_mode": ctx["args"].act_mode,
             "trainable_names": ctx["report"].trainable,
             "frozen_hash": ctx["report"].frozen_hash,
             "ckpt_sha256": ctx["manifest_base"]["ckpt_sha256"],
@@ -210,16 +224,24 @@ def pre_flight(ctx: dict, args: argparse.Namespace, *, fresh: bool, identity: fl
         if args.step0_baseline is not None:
             try:
                 base = json.loads(args.step0_baseline.read_text())
-            except (OSError, ValueError) as exc:
+                k, bs, seed = base["k_batches"], base["batch_size"], base["seed"]
+            except (OSError, ValueError, KeyError, TypeError) as exc:
                 print(f"[train] 无法读取第零步基线 {args.step0_baseline}：{exc}", file=sys.stderr)
                 return False
-            k, bs, seed = base["k_batches"], base["batch_size"], base["seed"]
+            base_mode = base.get("act_mode", "none")
+            if base_mode != args.act_mode:
+                print(
+                    f"[train] 第零步基线 {args.step0_baseline} 的激活模式 {base_mode} != --act_mode {args.act_mode}",
+                    file=sys.stderr,
+                )
+                return False
         else:
             k, bs, seed = args.step0_batches or 8, args.step0_batch_size, STEP0_SEED
             print(f"[train] 警告：未提供第零步基线，按 {k}×{bs} 现算并记录", file=sys.stderr)
         now = compute_step0_lv(
             ctx["student"], ctx["teacher"], dev_ds, k_batches=k, batch_size=bs, seed=seed, device=ctx["device"]
         )
+        now["act_mode"] = args.act_mode
         ctx["step0_lv"] = now
         ctx["step0_seed"] = seed
         if args.step0_baseline is not None:
@@ -274,6 +296,12 @@ def setup_guard(ctx: dict, dev_batches: list[Batch]) -> bool:
         if cal.get("layout") != args.layout or cal.get("ckpt_sha256") != ctx["manifest_base"]["ckpt_sha256"]:
             print("[train] Ltraj 校准布局或初始权重不一致", file=sys.stderr)
             return False
+        if cal.get("act_mode", "none") != args.act_mode:
+            print(
+                f"[train] Ltraj 校准的激活模式 {cal.get('act_mode', 'none')} != --act_mode {args.act_mode}",
+                file=sys.stderr,
+            )
+            return False
         if ctx.get("step0_lv") and cal.get("batch_sha256") != ctx["step0_lv"]["batch_sha256"]:
             print(f"[train] {args.ltraj_bounds} 的校准批次与第零步基线数据不一致", file=sys.stderr)
             return False
@@ -290,7 +318,9 @@ def setup_guard(ctx: dict, dev_batches: list[Batch]) -> bool:
             ctx["teacher"], ctx["student"], dev_batches[:k], windows=windows, seed=ctx.get("step0_seed", STEP0_SEED),
             bound_mult=args.ltraj_bound_mult, log_prefix="[calib]",
         )
-        cal.update({"layout": args.layout, "ckpt_sha256": ctx["manifest_base"]["ckpt_sha256"]})
+        cal.update(
+            {"layout": args.layout, "ckpt_sha256": ctx["manifest_base"]["ckpt_sha256"], "act_mode": args.act_mode}
+        )
         path = args.save_path / "ltraj_bounds.json"
         path.write_text(json.dumps(cal, indent=2, ensure_ascii=False))
         bounds = {key: float(v["bound"]) for key, v in cal["ltraj"].items()}
@@ -341,9 +371,15 @@ def _export_with_val(ctx: dict, sub: str, result: dict) -> None:
 
 
 def validate(ctx: dict, step: int, *, save_dir: str | None = None) -> dict:
+    """开发集评估（训练激活路径，全指标）+ 另一条激活路径的轨迹指标（alt）。选模键只用训练路径。"""
     args = ctx["args"]
     result = ctx["evaluator"].evaluate(ctx["student"], checkpoint_fn=ctx["val_ckpt_fn"])
+    result["act_mode"] = args.act_mode
     result["step"] = step
+    # 另一条路径只算轨迹：所有组都能在"含激活"路径上配对比较（docs/qat-w8a8-plan.md §4）
+    alt_mode = "none" if args.act_mode != "none" else "ggml"
+    with act_mode_override(ctx["student"], alt_mode):
+        result["alt"] = {"act_mode": alt_mode, **ctx["evaluator"].evaluate_terminal(ctx["student"])}
     result["lv_step0"] = (ctx.get("step0_lv") or {}).get("lv")
     if ctx["init_trainable"]:
         result["encode_change"] = encode_stats.trainable_encode_stats(
@@ -355,17 +391,21 @@ def validate(ctx: dict, step: int, *, save_dir: str | None = None) -> dict:
         if rate["scale_change_rate"] != 0.0:
             raise RuntimeError(f"块尺度约束失效：{rate['scale_change_rate']:.3%} 的块尺度改变")
     ctx["val_history"].append(result)
-    key = selection_key(result)
+    # 选模键默认用训练路径；--select_path alt 时用另一条路径的轨迹终点（仅权重训练 + 含激活选模）
+    key = selection_key(result["alt"] if args.select_path == "alt" else result)
+    result["selected_by"] = args.select_path
     if ctx["best"] is None or key < ctx["best"]["key"]:
         ctx["best"] = {"key": key, "step": step}
         _export_with_val(ctx, "best", result)
     if save_dir:
         _export_with_val(ctx, save_dir, result)
     (args.save_path / "val_history.json").write_text(json.dumps(ctx["val_history"], indent=2))
-    t = result["terminal"]
+    t, a = result["terminal"], result["alt"]["terminal"]
     print(
-        f"[val] step={step} 终点 cos p1={t['cos_p1']:.6f} mean={t['cos_mean']:.6f} min={t['cos_min']:.6f}"
-        f"@{t['worst_idx']} rel_l2={t['rel_l2_mean']:.3e} Lv@0.7={result['lv_on_grid'].get('0.7', float('nan')):.3e}"
+        f"[val] step={step} [{args.act_mode}] 终点 cos p1={t['cos_p1']:.6f} mean={t['cos_mean']:.6f}"
+        f" min={t['cos_min']:.6f}@{t['worst_idx']} rel_l2={t['rel_l2_mean']:.3e}"
+        f" Lv@0.7={result['lv_on_grid'].get('0.7', float('nan')):.3e}"
+        f" | [{alt_mode}] p1={a['cos_p1']:.6f} mean={a['cos_mean']:.6f} min={a['cos_min']:.6f}@{a['worst_idx']}"
         f" best@{ctx['best']['step']}"
     )
     if "encode_change" in result:
@@ -481,12 +521,21 @@ def run(args: argparse.Namespace) -> int:
     if state and bool(state.get("fix_block_scale")) != args.fix_block_scale:
         print("[train] latest.pt 的 --fix_block_scale 与本次不一致", file=sys.stderr)
         return EXIT_PREFLIGHT
+    if state and state.get("act_mode", "none") != args.act_mode:
+        print(
+            f"[train] latest.pt 的激活模式 {state.get('act_mode', 'none')} != --act_mode {args.act_mode}",
+            file=sys.stderr,
+        )
+        return EXIT_PREFLIGHT
 
     if state:
         for name in ("seed", "batch_size"):
             if state.get("args", {}).get(name) != getattr(args, name):
                 print(f"[train] latest.pt 的 --{name} 缺失或与本次不一致", file=sys.stderr)
                 return EXIT_PREFLIGHT
+        if state.get("args", {}).get("select_path", "train") != args.select_path:
+            print("[train] latest.pt 的 --select_path 与本次不一致（best 的选模路径须固定）", file=sys.stderr)
+            return EXIT_PREFLIGHT
 
     # ---- 数据与步数
     ds = BlockConditionDataset(args.lmdb_dir, args.pretrained_dir)
@@ -520,14 +569,14 @@ def run(args: argparse.Namespace) -> int:
     student.to(device)
     identity = None
     if state:
-        report = apply_layout(student, args.layout, ste=True)
+        report = apply_layout(student, args.layout, ste=True, act_mode=args.act_mode)
         if report.trainable != state["trainable_names"] or report.frozen_hash != state["frozen_hash"]:
             print("[train] latest.pt 的可训练集合或冻结哈希与当前布局不符", file=sys.stderr)
             return EXIT_PREFLIGHT
         student.load_state_dict({k: v.to(device) for k, v in state["model"].items()}, strict=True)
     else:
         identity = identity_check(teacher, student)
-        report = apply_layout(student, args.layout, ste=True)
+        report = apply_layout(student, args.layout, ste=True, act_mode=args.act_mode)
 
     dev_ds = BlockConditionDataset(args.dev_lmdb_dir, args.pretrained_dir)
     k_dev = args.val_batches or math.ceil(len(dev_ds) / args.batch_size)
@@ -580,6 +629,7 @@ def run(args: argparse.Namespace) -> int:
         "torch": torch.__version__,
         "device": str(device),
         "layout": args.layout,
+        "act_mode": args.act_mode,
         "ckpt": str(args.ckpt),
         "ckpt_sha256": ckpt_sha256,
     }

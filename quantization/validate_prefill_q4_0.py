@@ -429,10 +429,10 @@ def mock_stress_track(mine: PromptPrefill, device: str, extend: bool) -> None:
     orig_res.setup_cache(1, max_length, torch.device(device), torch.float32)
 
     def orig_prefill(text_token, text_mask, feat, feat_mask):
-        """原仓 prefill 九步（对照 voxcpm.py L794-854 逐行，同 tools.verify 腿 6）。"""
+        """原仓 prefill 九步（同 tools.verify 的 prefill 检查）。"""
         feat_embed = orig_enc(feat)
         feat_embed = orig_enc_proj(feat_embed)
-        scale_emb = 1.0  # use_mup=False（voxcpm.py L801-804）
+        scale_emb = 1.0  # use_mup=False
         text_embed = orig_base.embed_tokens(text_token) * scale_emb
         combined_embed = text_mask.unsqueeze(-1) * text_embed + feat_mask.unsqueeze(-1) * feat_embed
 

@@ -58,7 +58,7 @@ class TtsEngine {
     void run_prefill();             // §5 真实 KV 灌装 + lm/residual hidden
     void slice_first_frame_cond();  // §6 首帧条件切片 + cond0 哨兵
     void build_vae_decoder();       // §8 VAE 解码图（单图）
-    void build_ar_graphs();         // §8.5 AR 每帧五张静态图 + mask 种子
+    void build_ar_graphs();         // 构建首帧 mu 和 AR 循环静态图，初始化掩码
     void run_ar_loop();             // §9 AR 闭环（§7 已前移至 compute_effective_max）
     void finalize();                // §10 wav + sanity + 对拍 + RTF + profile
     void append_audio(const float* pcm, size_t samples);
@@ -188,7 +188,7 @@ class TtsEngine {
     ggml_tensor* vae_sr_cond_warmup_ = nullptr;  // 无 sr 条件时为空
     voxcpm::AudioVAEStreamWiring vae_warmup_wiring_;
 
-    // §8.5 AR 每帧静态图（ctx 持有内存池，graph/tensor 指针随其存活）
+    // AR 静态图（ctx 持有内存池，graph/tensor 指针随其存活）
     // mu 投影已并入 res 图（mu_out_fused_）；mu_ctx_* 仅作 frame 0 种子计算
     std::unique_ptr<voxcpm::VoxCPMContext> mu_ctx_;
     ggml_tensor* mu_in_f_ = nullptr;

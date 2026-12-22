@@ -36,3 +36,26 @@ EVAL_LANG=zh dev pull
 test -f "$RESULTS_ROOT/zero_shot/zh/wavs/1.wav"
 FRESH=1 dev start
 test ! -f "$fake/eval/out/1.wav"
+
+if (export DIT_QC=cpu_q5; source scripts/eval_config.sh); then exit 1; fi
+if (export PREFILL_QC=cpu_q8; source scripts/eval_config.sh); then exit 1; fi
+QC_ENV='VOXCPM_VAE_FUSE=on VOXCPM_PREFILL_QC=repack_only'
+source scripts/eval_config.sh
+[[ $QC_ENV == *PREFILL_QC=repack_only*VAE_FUSE=on* ]]
+DEV_EVAL="$fake/eval"
+MANIFEST_TSV=data/manifests
+split -n r/2 -d --suffix-length=1 "$MANIFEST_TSV/zh.tsv" "$fake/chunk"
+for i in 0 1; do
+  mv "$fake/chunk$i" "$DEV_EVAL/eval_manifest_$i.tsv"
+  mkdir "$DEV_EVAL/out_$i"
+  touch "$DEV_EVAL/ALL_DONE_$i"
+done
+if check_parallel_campaign zh 2 expected; then exit 1; fi
+export LEGACY_PARALLEL_LANG=zh
+check_parallel_campaign zh 2 expected
+echo wrong >> "$DEV_EVAL/eval_manifest_0.tsv"
+if check_parallel_campaign zh 2 expected; then exit 1; fi
+echo mismatch > "$DEV_EVAL/parallel.campaign"
+if check_parallel_campaign zh 2 expected; then exit 1; fi
+echo expected > "$DEV_EVAL/parallel.campaign"
+check_parallel_campaign zh 2 expected

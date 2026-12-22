@@ -25,7 +25,7 @@
  * 量化噪声参照）叠加 C++/录制偏差余量（首轮实测后 ×1.3 固化，README）。
  *
  *   CLI: --model <gguf> --mock-dir <dir> [--threads N] [--bench N]
- *        [--no-golden] [--no-seam] [--qc off|cpu_q8] [--scope S]
+ *        [--no-golden] [--no-seam] [--qc off|cpu_q8|repack_only] [--scope S]
  *        [--layers L]
  *
  * QC（阶段⑤' prefill 影子权重派生，见 include/voxcpm/seq-qc.h 与
@@ -42,11 +42,15 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
+#include <fstream>
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
 
+#include "../src/p0-options.h"
 #include "ggml-backend.h"
 #include "ggml.h"
 #include "io_utils.h"
@@ -85,7 +89,7 @@ void print_usage(const char* argv0) {
     std::fprintf(stderr,
                  "用法: %s --model <gguf> --mock-dir <dir>\n"
                  "          [--threads N] [--bench N] [--no-golden] [--no-seam]\n"
-                 "          [--qc off|cpu_q8] [--scope S] [--layers L]\n"
+                 "          [--qc off|cpu_q8|repack_only] [--scope S] [--layers L]\n"
                  "  --mock-dir 需含 prefill.npz / lm_init.npz / lm_steps.npz\n"
                  "  --no-golden 只做结构与计时（设备跑分）；--no-seam 跳过缝合验证\n"
                  "  --qc cpu_q8 影子权重落 CPU REPACK（I8MM 主路径）；off=现网行为。\n"
@@ -201,13 +205,24 @@ constexpr Gate kGates[] = {
 }  // namespace
 
 // =============================================================================
-// KV cache 对拍（读方向，索引逻辑镜像 chain_m4.cpp::kv_seed）
+// 逐层读取 KV cache，与录制前缀对拍
 //
 // lm_init 的 base_kv/res_kv 布局 [2(K/V), nL, 1, nKV, T, D] 行主序；K 段在前、
 // V 段在后，各段 (l, h) 的 [T, D] 块与 cache [D, max_length, nKV, 1] 中固定
 // (l, h) 的连续块一一对应（offset = h*D*max_length*2 字节，cache F16）。
 // =============================================================================
 
+// 按固定顺序导出有效编码列、全长中间量、双 KV、缝合和 mu。
+static std::ofstream dump;
+static void close_dump() {
+    if (dump.is_open()) {
+        dump.close();
+        if (!dump) die("关闭 L2 对照文件失败");
+    }
+}
+static void dump_bytes(const void* data, size_t bytes) {
+    if (dump.is_open() && !dump.write(static_cast<const char*>(data), bytes)) die("写入 L2 对照失败");
+}
 template <typename Model>
 vio::DiffStats compare_kv(Model& model, const NpyArray& kv, int64_t t_prefill, const char* tag) {
     const int nL = model.config().n_layer;
@@ -230,6 +245,7 @@ vio::DiffStats compare_kv(Model& model, const NpyArray& kv, int64_t t_prefill, c
                 const size_t off = static_cast<size_t>(h) * D * L * sizeof(ggml_fp16_t);
                 const size_t bytes = static_cast<size_t>(t_prefill) * D * sizeof(ggml_fp16_t);
                 ggml_backend_tensor_get(cache, got16.data(), off, bytes);
+                dump_bytes(got16.data(), bytes);
                 voxcpm::f16_to_f32_buf(got.data(), got16.data(), got.size());
                 const float* ref = part[part_i] + src;
                 total.merge(vio::compare(got, std::vector<float>(ref, ref + got.size())));
@@ -246,6 +262,10 @@ vio::DiffStats compare_kv(Model& model, const NpyArray& kv, int64_t t_prefill, c
 int main(int argc, char** argv) {
     using namespace voxcpm;
     const Options opt = parse_args(argc, argv);
+    if (auto path = std::getenv("VOXCPM_PREFILL_DUMP"); path && *path) {
+        dump.open(path, std::ios::binary);
+        if (!dump) die("无法打开 L2 对照文件");
+    }
     const fs::path mock_dir(opt.mock_dir);
     int failures = 0;
 
@@ -266,15 +286,9 @@ int main(int argc, char** argv) {
     if (!base.ensure_derived_weights(backend)) die("BaseLM 派生张量构建失败");
     if (!residual.ensure_derived_weights(backend)) die("ResidualLM 派生张量构建失败");
     if (!feat.ensure_derived_weights(backend)) die("FeatEncoder 派生张量构建失败");
-    // QC 影子权重集（VOXCPM_PREFILL_QC*，见 seq-qc.h；off 时全部 no-op）。
-    // 必须在组图前调用：forward_seq 组图时读取影子指针
-    if (!base.ensure_seq_weights(backend)) die("BaseLM QC 影子权重派生失败");
-    if (!residual.ensure_seq_weights(backend)) die("ResidualLM QC 影子权重派生失败");
-    if (!feat.ensure_seq_weights(backend)) die("FeatEncoder QC 影子权重派生失败");
-
     PrefillModel prefill(base, residual, feat);
     if (!prefill.load_from_store(store)) die("PrefillModel 加载失败（见上方日志）");
-    std::fprintf(stderr, "[Prefill] load(gguf+derived) = %.1f ms\n", ms_since(t_load));
+    std::fprintf(stderr, "[Prefill] load(gguf+derived, before QC) = %.1f ms\n", ms_since(t_load));
 
     const PrefillConfig& pcfg = prefill.config();
     std::fprintf(
@@ -321,7 +335,7 @@ int main(int argc, char** argv) {
     if (tok[static_cast<size_t>(text_length - 1)] != pcfg.audio_start_token)
         die("text_token[text_length-1] != audio_start_token");
     for (size_t i = 0; i < static_cast<size_t>(text_length) * pcfg.patch_size * feat.config().in_dim; ++i) {
-        if (std::fabs(feat_a.data[i]) > 1e-6f) die("feat 文本位非零（资产不同步？）");
+        if (!text_feature_zero(feat_a.data[i])) die("feat 文本位非零（资产不同步？）");
     }
     std::fprintf(stderr, "[Prefill] T=%d（text %d + audio %d）\n", T, text_length, audio_length);
 
@@ -373,6 +387,12 @@ int main(int argc, char** argv) {
     }
 
     // ---- 组图（九步单图）----
+    // QC 影子权重集（VOXCPM_PREFILL_QC*，见 seq-qc.h；off 时全部 no-op）。
+    // 必须在组图前调用：forward_seq 组图时读取影子指针
+    if (!base.ensure_seq_weights(backend, T)) die("BaseLM QC 影子权重派生失败");
+    if (!residual.ensure_seq_weights(backend, T)) die("ResidualLM QC 影子权重派生失败");
+    if (!feat.ensure_seq_weights(backend)) die("FeatEncoder QC 影子权重派生失败");
+
     const auto t_build = Clock::now();
     VoxCPMContext graph_ctx(ContextType::Graph, 4096, 8192);
 
@@ -385,11 +405,31 @@ int main(int argc, char** argv) {
     ggml_set_input(fm_t);
     ggml_set_input(feat_t);
 
-    const PrefillOutputs out = prefill.forward(graph_ctx, tok_t, tm_t, fm_t, feat_t);
+    const auto audio = audio_suffix(tm_a.data, fm_a.data, feat_a.data, pcfg.patch_size * feat.config().in_dim);
+    const PrefillOutputs out = prefill.forward(graph_ctx, tok_t, tm_t, fm_t, feat_t, audio);
+    // 原始 L2 始终检查全部编码列。紧凑路径另外逐位检查真实音频后缀。
+    auto* full_enc = out.feat_encoder_out;
+    auto* full_embed = out.feat_embed;
+    if (p0_enabled("VOXCPM_PREFILL_AUDIO_ONLY") && audio.begin && audio.count) {
+        auto full = feat.forward_step(graph_ctx, feat_t, true);
+        full_enc = ggml_cont(graph_ctx.raw_context(), full.feat_hidden);
+        full_embed = full.curr_embed;
+    }
+    auto* mu = residual.forward_mu(graph_ctx, out.lm_hidden, out.residual_hidden);
 
-    ggml_tensor* outs[] = {out.feat_encoder_out, out.feat_embed,     out.combined_embed, out.enc_outputs_raw,
-                           out.fsq_outputs,      out.enc_outputs,    out.lm_hidden,      out.residual_inputs,
-                           out.residual_outputs, out.residual_hidden};
+    std::vector<ggml_tensor*> outs = {out.feat_encoder_out,
+                                      out.feat_embed,
+                                      out.combined_embed,
+                                      out.enc_outputs_raw,
+                                      out.fsq_outputs,
+                                      out.enc_outputs,
+                                      out.lm_hidden,
+                                      out.residual_inputs,
+                                      out.residual_outputs,
+                                      out.residual_hidden,
+                                      mu};
+    const bool compact = full_enc != out.feat_encoder_out;
+    if (compact) outs.insert(outs.end(), {full_enc, full_embed});
     for (ggml_tensor* t : outs) ggml_set_output(t);
 
     ggml_cgraph* graph = graph_ctx.new_graph();
@@ -441,7 +481,7 @@ int main(int argc, char** argv) {
         profiler.dump_top(40, opt.bench);
     }
 
-    if (opt.no_golden) {
+    if (opt.no_golden && !dump.is_open()) {
         std::fprintf(stderr, "\n[Prefill] --no-golden：跳过数值对拍\n");
         return 0;
     }
@@ -453,9 +493,31 @@ int main(int argc, char** argv) {
         backend.tensor_get(t, v.data(), 0, n * sizeof(float));
         return v;
     };
-    // 布局说明：npz 行主序 [T, H] 与 ggml 列主序 [H, T] 内存一致，直读直比
-    const std::vector<float> got_enc = get_out(out.enc_outputs_raw);
-    const std::vector<float> got_res = get_out(out.residual_outputs);
+    const size_t skip = audio.count ? audio.begin * H : 0;
+    std::map<ggml_tensor*, std::vector<float>> outputs;
+    for (auto* t : outs) {
+        const auto& v = outputs.emplace(t, get_out(t)).first->second;
+        if (count_nan_inf(v)) die("L2 非有限值");
+        // 全长参考仅供紧凑路径内部校验，两种模式写出相同布局。
+        if (compact && (t == full_enc || t == full_embed)) {
+            const auto& actual = outputs.at(t == full_enc ? out.feat_encoder_out : out.feat_embed);
+            if (v.size() != actual.size() ||
+                std::memcmp(v.data() + skip, actual.data() + skip, (v.size() - skip) * sizeof(float))) {
+                ++failures;
+                std::fprintf(stderr, "[Prefill] %s 有效列逐位 FAIL\n", t == full_enc ? "encoder" : "embed");
+            }
+            continue;
+        }
+        const size_t offset = t == out.feat_encoder_out || t == out.feat_embed ? skip : 0;
+        dump_bytes(v.data() + offset, (v.size() - offset) * sizeof(float));
+    }
+    if (opt.no_golden) {
+        std::fprintf(stderr, "[Prefill] --no-golden 仅转储 prefill 输出，不含 KV 和缝合\n");
+        close_dump();
+        return failures ? 1 : 0;
+    }
+    const auto& got_enc = outputs.at(out.enc_outputs_raw);
+    const auto& got_res = outputs.at(out.residual_outputs);
 
     // ---- golden 重建（回混前口径，见文件头说明）----
     auto transpose_rows = [&](const NpyArray& a) {
@@ -495,23 +557,25 @@ int main(int argc, char** argv) {
                      name, d.max_abs, a > 0 ? d.max_abs / a : 0.0f, a, r, vio::cosine(got, ref), nan_inf, gate_abs,
                      gate_r, ok ? "OK" : "FAIL");
     };
-    check("feat_encoder_out", get_out(out.feat_encoder_out), transpose_rows(g_feat_enc), kGates[0].max_abs,
-          kGates[0].pearson, &failures);
-    check("feat_embed", get_out(out.feat_embed), transpose_rows(g_feat_emb), kGates[1].max_abs, kGates[1].pearson,
+    check("feat_encoder_out", outputs.at(full_enc), transpose_rows(g_feat_enc), kGates[0].max_abs, kGates[0].pearson,
           &failures);
-    check("combined_embed", get_out(out.combined_embed), transpose_rows(g_base_in), kGates[2].max_abs,
+    check("feat_embed", outputs.at(full_embed), transpose_rows(g_feat_emb), kGates[1].max_abs, kGates[1].pearson,
+          &failures);
+    check("combined_embed", outputs.at(out.combined_embed), transpose_rows(g_base_in), kGates[2].max_abs,
           kGates[2].pearson, &failures);
     check("enc_outputs_raw", got_enc, ref_enc, kGates[3].max_abs, kGates[3].pearson, &failures);
-    check("enc_outputs", get_out(out.enc_outputs), ref_enc_out, kGates[4].max_abs, kGates[4].pearson, &failures);
-    check("lm_hidden", get_out(out.lm_hidden), last_row(ref_enc_out), kGates[5].max_abs, kGates[5].pearson, &failures);
-    check("residual_inputs", get_out(out.residual_inputs), ref_res_in, kGates[6].max_abs, kGates[6].pearson, &failures);
+    check("enc_outputs", outputs.at(out.enc_outputs), ref_enc_out, kGates[4].max_abs, kGates[4].pearson, &failures);
+    check("lm_hidden", outputs.at(out.lm_hidden), last_row(ref_enc_out), kGates[5].max_abs, kGates[5].pearson,
+          &failures);
+    check("residual_inputs", outputs.at(out.residual_inputs), ref_res_in, kGates[6].max_abs, kGates[6].pearson,
+          &failures);
     check("residual_outputs", got_res, ref_res, kGates[7].max_abs, kGates[7].pearson, &failures);
-    check("residual_hidden", get_out(out.residual_hidden), last_row(ref_res), kGates[8].max_abs, kGates[8].pearson,
+    check("residual_hidden", outputs.at(out.residual_hidden), last_row(ref_res), kGates[8].max_abs, kGates[8].pearson,
           &failures);
 
     // fsq_raw：量化阶跃对 r/max|Δ| 不敏感，单独统计格点翻转（|Δ| > 半格）
     {
-        const std::vector<float> got_fsq = get_out(out.fsq_outputs);
+        const auto& got_fsq = outputs.at(out.fsq_outputs);
         const float half = 0.5f / 9.0f;  // fsq 网格步长 1/9
         size_t flips = 0;
         const vio::DiffStats d = vio::compare(got_fsq, ref_fsq);
@@ -548,6 +612,9 @@ int main(int argc, char** argv) {
     // ---- 缝合验证：prefill 后 position=T 续写单步（③④；set_rows 静态拓扑）----
     if (!opt.no_seam) {
         std::fprintf(stderr, "\n[Seam] prefill → 单步续写（position=%d, lm_steps 第 0 帧）\n", t_prefill);
+        base.release_seq_weights();
+        residual.release_seq_weights();
+        feat.release_seq_weights();
         VoxCPMContext seam_ctx(ContextType::Graph, 2048, 8192);
         ggml_tensor* in_emb = seam_ctx.new_tensor_2d(GGML_TYPE_F32, H, 1);
         ggml_set_input(in_emb);
@@ -561,9 +628,11 @@ int main(int argc, char** argv) {
         ggml_set_output(o3.fsq_hidden);
         ResidualLMOutputs o4 = residual.forward_step(seam_ctx, o3.fsq_hidden, in_emb, n_kv_max);
         ggml_set_output(o4.residual_hidden);
+        ggml_set_output(o4.mu);
 
         ggml_cgraph* seam_graph = seam_ctx.new_graph();
         seam_ctx.build_forward(seam_graph, o4.residual_hidden);
+        seam_ctx.build_forward(seam_graph, o4.mu);
         seam_ctx.build_forward(seam_graph, o3.raw_hidden);
         seam_ctx.build_forward(seam_graph, o3.fsq_hidden);
         for (ggml_tensor* s : o3.sinks) seam_ctx.build_forward(seam_graph, s);
@@ -582,6 +651,11 @@ int main(int argc, char** argv) {
                            static_cast<size_t>(n_kv_max) * sizeof(ggml_fp16_t));
         if (backend.compute(seam_graph) != GGML_STATUS_SUCCESS) die("seam compute failed");
 
+        for (auto* t : {o3.raw_hidden, o3.fsq_hidden, o4.residual_hidden, o4.mu}) {
+            auto v = get_out(t);
+            if (count_nan_inf(v)) die("seam 非有限值");
+            dump_bytes(v.data(), v.size() * sizeof(float));
+        }
         auto seam_check = [&](const char* name, const std::vector<float>& got, const float* ref, float gate_abs,
                               float cos_floor) {
             const std::vector<float> r(ref, ref + H);
@@ -607,6 +681,7 @@ int main(int argc, char** argv) {
         seam_check("seam residual_hidden", get_out(o4.residual_hidden), s_res_out.data.data(), 2.1e-1f, 0.999f);
     }
 
+    close_dump();
     // ---- 汇总 ----
     std::fprintf(stderr, "\n[Summary] %s（%d 项 FAIL）\n", failures == 0 ? "PASS" : "FAIL", failures);
     return failures == 0 ? 0 : 1;

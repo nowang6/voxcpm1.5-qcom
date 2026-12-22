@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """raw_dir 下五个 TTS 原始数据集 → 统一 44.1kHz mono wav 散文件 + jsonl manifest。
 
-目标采样率等于 VoxCPM1.5 AudioVAE 的 44100 Hz（VoxCPM-0.5B 为 16000 Hz，两套产物不可混用）。
+目标采样率等于 VoxCPM1.5 AudioVAE 的 44100 Hz。
 五个数据集的原始形态各异，本脚本分别流式解析并统一落盘：
 
 - AISHELL-3（zh）：HF parquet 分片（audio bytes 内嵌 44.1kHz wav + text 列，无需重采样）
@@ -12,7 +12,7 @@
 - emilia_en_hq（en）：train/valid jsonl（自带 text/speaker/duration/dnsmos）+ wavs/ 散文件
   （16kHz mono PCM16，需重采样）；自带官方 valid（speaker 与 train 不重叠）
 
-除 AISHELL-3 外都是重采样：16kHz 源（WenetSpeech、emilia，约占 v2 配方 79% 时长）重采样后
+除 AISHELL-3 外都是重采样：16kHz 源（WenetSpeech、emilia）重采样后
 带宽仍限 8kHz，与 1.5 AudioVAE 的全带训练分布不同，是已知的分布偏移风险。
 
 输出布局：
@@ -30,14 +30,14 @@ manifest 每行字段：audio / text / duration / ref_audio / dataset / speaker 
 与 scripts/precompute_dit_conditions.py 及 train.py 的输入约定一致。
 ref_audio 为同 (dataset, speaker) 组内随机选取的 3-10s 样本（排除自身 uttid 后无候选时为空串）。
 
-子集模式（``--subset_manifest``）：只整理给定清单（如历史 demo 子集的 train/val.jsonl）中
+子集模式（``--subset_manifest``）：只整理给定清单（如子集的 train/val.jsonl）中
 出现过的 uttid 及其 ref_audio，并把清单逐行重写到新目录（text/duration/配对/划分原样保留）。
 tar 型数据集在读取字节前就跳过子集外成员，避免 WenetSpeech 整 shard（约 11 GB）落临时文件。
 
 用法：
     # 全量（约 580 GB wav，务必放 /data）
     python scripts/prepare_tts_data.py --out_dir /data/datasets/cfg-distill/voxcpm1.5/processed-full-44k --num_workers 8
-    # 子集：按历史 1/20 demo 清单重建 44.1kHz 版本
+    # 子集：按已有子集清单重建 44.1kHz 版本
     python scripts/prepare_tts_data.py --out_dir /data/datasets/cfg-distill/voxcpm1.5/processed-subset20-44k \\
         --subset_manifest <demo>/manifests/train.jsonl <demo>/manifests/val.jsonl
     # 冒烟：每个 shard 只处理前 N 条（注意是每 shard 而非每集；务必换 --out_dir，_mode.json 会拒绝混用）

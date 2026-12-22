@@ -10,15 +10,15 @@
 #   eval/scripts/device_eval.sh stop    # 终止设备端循环 + 恢复 governor
 #
 # 生成配置（run_device.sh.tmpl）：seed=42 cfg=2.0 threads=3 OMP_NUM_THREADS=3 taskset e0，--backend cpu；
-# 默认 DiT cpu_q4 + scope=mlp，prefill cpu_q8，timesteps=10，原速。
+# 默认 DiT、prefill、LM 影子均关闭，timesteps=10，原速。
 #
 # 可用环境变量覆盖：
 #   EVAL_LANG=<zh|en|hard_zh|hard_en>  评测子集（默认 zh；勿用 LANG，会撞 locale 变量）
 #   RESULTS_ROOT=<结果根>              默认 <eval>/results/<MODEL 去掉 gguf>
-#   MODEL=<models/ 下的 gguf 文件名>   默认 voxcpm1-0.5b-distill-unified-q4_0.gguf
+#   MODEL=<models/ 下的 gguf 文件名>   默认 dit_fsq_lm10，三组影子关闭
 #   REPO_ROOT=<仓库根>                 默认脚本所在 eval/ 的上一级
-#   DIT_QC / DIT_QC_SCOPE / DIT_QC_LAYERS / PREFILL_QC / TIMESTEPS
-#                                    空值使用默认配置。关闭影子请传 DIT_QC=off 或 PREFILL_QC=off。
+#   DIT_QC / DIT_QC_SCOPE / DIT_QC_LAYERS / PREFILL_QC / LM_QC / TIMESTEPS
+#                                    空值使用默认配置。
 #   FRESH=1                           start 前清空设备端 out/ 与 ALL_DONE。
 #                                    切换 EVAL_LANG 时必须置 1：out/ 是
 #                                    单一目录，不同配置 uttid 同名会被断点续跑误跳过。
@@ -29,7 +29,7 @@ EVAL_DIR=$(cd "$SCRIPT_DIR/.." && pwd)
 REPO_ROOT=${REPO_ROOT:-$(cd "$EVAL_DIR/.." && pwd)}
 
 LANG_SUBSET=${EVAL_LANG:-zh}
-MODEL=${MODEL:-voxcpm1-0.5b-distill-unified-q4_0.gguf}
+source "$SCRIPT_DIR/eval_config.sh" || exit 1
 TOK_MODEL=voxcpm-tokenizer.gguf
 
 RESULTS_ROOT=${RESULTS_ROOT:-${EVAL_DIR}/results/${MODEL%.gguf}}
@@ -42,22 +42,12 @@ DEV_DIR=/data/local/tmp/voxcpm-mp
 EV=$DEV_DIR/eval
 RUNNER_PATTERN="$EV/[r]un_eval[.]sh"
 
-# 生成配置 → runner 占位符（见文件头注释）
-DIT_QC=${DIT_QC:-cpu_q4}
-DIT_QC_SCOPE=${DIT_QC_SCOPE:-mlp}
-DIT_QC_LAYERS=${DIT_QC_LAYERS-}
-PREFILL_QC=${PREFILL_QC:-cpu_q8}
-TIMESTEPS=${TIMESTEPS:-10}
-DIT_ENV=${DIT_QC:+VOXCPM_DIT_QC=$DIT_QC}${DIT_QC_SCOPE:+ VOXCPM_DIT_QC_SCOPE=$DIT_QC_SCOPE}${DIT_QC_LAYERS:+ VOXCPM_DIT_QC_LAYERS=$DIT_QC_LAYERS}
-PREFILL_ENV=${PREFILL_QC:+VOXCPM_PREFILL_QC=$PREFILL_QC}
-
 # 推送成功的配置和已有音频的来源分别记录，切换语言时仍可取回上一轮结果。
 case "$LANG_SUBSET" in
   zh|en|hard_zh|hard_en) ;;
   *) echo "不支持的 EVAL_LANG=$LANG_SUBSET" >&2; exit 2 ;;
 esac
-config_hash=$(printf '%s\n' "$MODEL" "$DIT_ENV" "$PREFILL_ENV" "$TIMESTEPS" | sha256sum | cut -d' ' -f1)
-campaign="$LANG_SUBSET-$config_hash"
+campaign=$(eval_campaign "$LANG_SUBSET")
 
 require_idle() {
   local runner_pids
@@ -91,14 +81,10 @@ push)
   # runner 按当前配置实例化后推送（占位符替换）
   runner=$(mktemp)
   trap 'rm -f "$runner"' EXIT
-  sed -e "s/__MODEL__/$MODEL/g" \
-      -e "s/__DIT_ENV__/$DIT_ENV/g" \
-      -e "s/__PREFILL_ENV__/$PREFILL_ENV/g" \
-      -e "s/__TIMESTEPS__/$TIMESTEPS/g" \
-      "$SCRIPT_DIR/run_device.sh.tmpl" > "$runner"
+  render_eval_runner > "$runner"
   adb push "$runner" "$EV/run_eval.sh"
   adb shell "echo '$campaign' > $EV/pushed"
-  echo "push 完成（MODEL=$MODEL, LANG=$LANG_SUBSET, 生成配置=[$DIT_ENV $PREFILL_ENV ts=$TIMESTEPS], 结果目录=$RESULTS_DIR）"
+  echo "push 完成（MODEL=$MODEL, LANG=$LANG_SUBSET, 生成配置=[$QC_ENV ts=$TIMESTEPS], 结果目录=$RESULTS_DIR）"
   ;;
 
 start)

@@ -54,7 +54,7 @@ struct AndroidPcmPlayer::Impl {
 
     bool open(int rate) {
         sample_rate = rate;
-        // 默认 240ms 输入在 tempo=0.75 时为 320ms，整块入队不产生人为等待。
+        // 每个缓冲区容纳 320 ms PCM 数据，较长的音频分块入队。
         for (auto& buffer : buffers) buffer.resize(static_cast<size_t>(rate) * 320 / 1000);
         if (slCreateEngine(&engine_object, 0, nullptr, 0, nullptr, nullptr) != SL_RESULT_SUCCESS ||
             (*engine_object)->Realize(engine_object, SL_BOOLEAN_FALSE) != SL_RESULT_SUCCESS ||

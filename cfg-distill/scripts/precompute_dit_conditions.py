@@ -111,7 +111,7 @@ def main():
     feat_dim = model.config.feat_dim
     dit_hidden = model.config.dit_config.hidden_dim
     vae_sr = model.audio_vae.sample_rate
-    vae_fps = model.audio_vae.sample_rate / model.audio_vae.hop_length  # 隐变量帧率（VoxCPM1.5 与 0.5B 均为 25 Hz）
+    vae_fps = model.audio_vae.sample_rate / model.audio_vae.hop_length  # VoxCPM1.5 每秒 25 个 latent 帧
     print(
         f"teacher: patch_size={patch_size} feat_dim={feat_dim} dit_hidden={dit_hidden} "
         f"vae_sample_rate={vae_sr} vae_fps={vae_fps}",

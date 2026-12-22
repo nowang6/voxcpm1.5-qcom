@@ -17,7 +17,7 @@
 namespace voxcpm {
 namespace ar_control {
 
-// 生成上限（tts.py:164 口径）：min(目标 token 数 × 6 + 10, max_len)，正数 max_frames 进一步
+// 生成上限：min(目标 token 数 × 6 + 10, max_len)，正数 max_frames 进一步
 // 限制，再与剩余 KV 容量（kv_max_length − prefill_len）取小。参考转写只占用前缀，不计入
 // 目标 token 数。kv_capacity 是双 LM set_kv_capacity 的入参：须容纳前缀和允许生成的全部位置。
 struct Capacity {

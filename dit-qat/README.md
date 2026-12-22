@@ -1,8 +1,8 @@
 # VoxCPM1.5 蒸馏 DiT 量化感知训练方案
 
-[下一轮 W8A8 训练与验收方案](docs/qat-w8a8-plan.md)涵盖 P 布局激活模拟补测、A 布局 56 个矩阵的训练对照及板端验收。
+[下一轮 W8A8 训练与验收方案](docs/qat-w8a8-plan.md)涵盖 P 布局激活模拟补测、A 布局 56 个矩阵的训练对照及板端验收；训练侧能力与六组短程对照已完成（§0.8，方案 §6）。
 
-**状态（2026-12-21）：子工程已实现并冒烟验证；QAT 产物的导出 → 量化 → 主机/QCS8550 L2/L4/开环/RTF 链路已用 40 步冒烟检查点打通（§0.6）。首轮完整训练 `runs/P`（lr=1e-6）在单步阶段退化，于 step 14312 被误设的越界判据终止，best 仍为 PTQ。训练保护已按 [退化分析](docs/training-P-lr1e-6-degradation.md) §5 修复（§0.7），帧 13 已定位到 ggml 动态激活量化（分析 §7.4），四组短程对照结果见分析 §7.5。** 参考同机 `voxcpm-qnn/dit-qat` 的分阶段实验，目标是在 QCS8550 和 SM6650 三核 CPU 上降低克隆合成 RTF，保持 K12 教材朗读准确性、音色、音质和停止行为。首轮固定已通过主机和 QCS8550 L4 的 `dit_fsq_lm10` 的非 DiT 权重，先测无需训练的离线量化（PTQ）。有可重复的速度收益且质量不足时，才对同一布局做量化感知训练（QAT）。§1～§5 为设计正文，§0 记录实现、用法与首轮结果；两者冲突处以 §0 为准并在 §0 说明原因。
+**状态（2026-12-22）：子工程已实现并冒烟验证；QAT 产物的导出 → 量化 → 主机/QCS8550 L2/L4/开环/RTF 链路已用 40 步冒烟检查点打通（§0.6）。首轮完整训练 `runs/P`（lr=1e-6）在单步阶段退化，于 step 14312 被误设的越界判据终止，best 仍为 PTQ。训练保护已按 [退化分析](docs/training-P-lr1e-6-degradation.md) §5 修复（§0.7），帧 13 已定位到 ggml 动态激活量化（分析 §7.4），四组短程对照结果见分析 §7.5。激活伪量化训练（`--act_mode ggml`）与 P/M/A 两路径 PTQ、六组 2,000 步对照已完成（§0.8）：激活 STE 无增益，仅权重训练的收益迁移到含激活路径；A 训练后仍不及 P。** 参考同机 `voxcpm-qnn/dit-qat` 的分阶段实验，目标是在 QCS8550 和 SM6650 三核 CPU 上降低克隆合成 RTF，保持 K12 教材朗读准确性、音色、音质和停止行为。首轮固定已通过主机和 QCS8550 L4 的 `dit_fsq_lm10` 的非 DiT 权重，先测无需训练的离线量化（PTQ）。有可重复的速度收益且质量不足时，才对同一布局做量化感知训练（QAT）。§1～§5 为设计正文，§0 记录实现、用法与首轮结果；两者冲突处以 §0 为准并在 §0 说明原因。
 
 ## 0. 实现、用法与首轮 PTQ 结果
 
@@ -20,22 +20,22 @@ dit-qat/
 ├── dit_qat/
 │   ├── env.py        路径常量、合成包加载、精度设置（TF32 关、matmul 最高精度、SDPA 固定 MATH 后端）
 │   ├── model.py      build_locdit / build_tiny_locdit、load_checkpoint（strict 91 键，默认路径强制 SHA）、frozen_bytes_hash
-│   ├── fakequant.py  Q8_0 / Q4_0 / F16 伪量化（与 ggml _ref 字节一致）、to_bytes、STE、forward_value_check、q8_0_act_round
+│   ├── fakequant.py  Q8_0 / Q4_0 / F16 伪量化（与 ggml _ref 字节一致）、to_bytes、STE、forward_value_check、q8_0_act_round、激活伪量化 fake_quant_act(_ste)
 │   ├── ggml_ref.py   ctypes 封装两份 libggml-base.so（0.9.7 / 0.22.0），load_both() 以 ggml_version() 自检
 │   ├── parity.py     单张量字节对拍：本实现 vs gguf.quants vs 两份 ggml vs 现有 GGUF 文件
 │   ├── layouts.py    布局 F/P/M/A/B/C 规则表与计数
-│   ├── apply.py      FakeQuantLinear（类替换 + _version 缓存）、apply_layout / clear_layout
+│   ├── apply.py      FakeQuantLinear（类替换 + _version 缓存 + act_mode 激活伪量化）、apply_layout / clear_layout / act_mode_override
 │   ├── solver.py     make_t_span / rollout / rollout_window（镜像 verify_distill.py:76-97）
 │   ├── data.py       LMDB 读取 + Batch + epoch_indices / make_loader(start_batch) / load_batches
 │   ├── losses.py     E(e)、Lv、Ltraj、窗口集合、t 网格与分桶诊断
-│   ├── metrics.py    开发集逐步指标（cos / rel_l2 / max_abs，p1 选模键）、求解点速度误差 vel_on_traj
+│   ├── metrics.py    开发集逐步指标（cos / rel_l2 / max_abs，p1 选模键）、求解点速度误差 vel_on_traj；evaluate_terminal 只做轨迹
 │   ├── scalefix.py   F1 固定块尺度约束（capture / project / scale_change_rate）
 │   ├── encode_stats.py  §3.5 编码与尺度变化五项比例
-│   ├── ptq_replay.py CLI：固定输入 PTQ 回放、第零步 Lv 基线、字节对拍
-│   ├── calib.py      CLI：各窗口 Ltraj 分布与上限、Lv / Ltraj 梯度范数
+│   ├── ptq_replay.py CLI：固定输入 PTQ 回放（--act_mode）、第零步 Lv 基线、字节对拍、--dev_eval 全开发集两路径评估
+│   ├── calib.py      CLI：各窗口 Ltraj 分布与上限、Lv / Ltraj 梯度范数（--act_mode）
 │   ├── step_dump.py  CLI：逐步轨迹转储（FP32 / 伪量化 / 模拟 ggml 激活处理），配合 VOXCPM_DIT_STEP_DUMP 归因
-│   ├── report.py     CLI：多个训练目录的开发集对照表（p1 / mean / min / rel_l2 / 第 6～10 步 / Lv@0.7 / 求解点误差 / 编码五项）
-│   ├── train.py      CLI：QAT 训练 / 续训 / 预检 / 评估 / 保存，含训练保护
+│   ├── report.py     CLI：多个训练目录的开发集对照表（p1 / alt p1 / mean / min / rel_l2 / 第 6～10 步 / Lv@0.7 / 求解点误差 / 编码五项）
+│   ├── train.py      CLI：QAT 训练 / 续训 / 预检 / 评估 / 保存，含训练保护与 --act_mode
 │   └── export.py     91 键 FP32 裸名 model.safetensors + manifest，可选 GGUF 字节对拍
 └── tests/            conftest.py、tiny_workspace.py（tiny 模型 + tiny LMDB）与各模块测试（以 pytest --collect-only 为准）
 ```
@@ -65,6 +65,17 @@ python -m dit_qat.train --layout P --save_path runs/smoke/P --device cuda --max_
 # F1：固定每个 32 元素块的尺度（冻结初始极值元素，Q4_0 还须避免更早的异号元素在 F16 舍入后并列）
 python -m dit_qat.train --layout P --save_path runs/F1 --lr 1e-7 --fix_block_scale --stop_after 2000 --num_iters auto --val_every 200
 
+# 激活伪量化（docs/qat-w8a8-plan.md §3.2）：--act_mode ggml 在量化权重矩阵乘入口做动态 Q8_0、F16 权重入口做 F16 舍入，
+# STE 对输入恒等；训练 / 第零步基线 / 开发集评估 / Ltraj 校准须用同一模式，validate 另算另一条路径存入 alt。
+# 每个布局 × 激活模式各自 ptq_replay 生成基线（ggml → runs/ptq/<layout>-act），--dev_eval 另给两路径的全开发集评估。
+python -m dit_qat.ptq_replay --layout A --act_mode ggml --dev_eval --device cuda
+python -m dit_qat.train --layout A --act_mode ggml --save_path runs/A-QAT-1 --lr 1e-7 \
+    --step0_baseline runs/ptq/A-act/step0_lv.json --num_iters auto --phase1_frac 1.0 --lambda_traj 0 --stop_after 2000 --val_every 200
+python -m dit_qat.calib --layout A --act_mode ggml --out runs/ptq/A-act/ltraj_bounds.json   # 进轨迹阶段时才需要
+# 仅权重训练 + 按含激活路径选模（§0.8 结论）：训练路径 none，best/ 取 alt（ggml）的终点 p1
+python -m dit_qat.train --layout P --save_path runs/P-full --lr 1e-7 --fix_block_scale --select_path alt \
+    --step0_baseline runs/ptq/P/step0_lv.json --num_iters auto --phase1_frac 1.0 --lambda_traj 0 --val_every 500
+
 # 导出核对：step_0000000 与检查点等价，应与同布局 GGUF 逐字节一致；final 只记录（训练后自然不同）
 python -m dit_qat.export --ckpt runs/smoke/P/step_0000000/model.safetensors --layout P \
     --gguf ../models/voxcpm1.5-0.5b-distill-unified-q4_0.gguf --require_parity
@@ -77,9 +88,9 @@ python -m dit_qat.step_dump --layout P --emulate_act --out ../assets/qat/frame13
 python -m dit_qat.report runs/B1 runs/B2 runs/C1 runs/F1
 ```
 
-`ptq_replay` 产物（`--out`）：`openloop.csv`（每帧每步 cos / rel_l2 / max_abs，vs 本进程教师与 vs `latent_ref`）、`summary.json`（恒等检查、终点 cos mean/p1/min、worst_idx、index_13、逐步 vs 教师、首个低于 0.9999/0.999/0.99 的步）、`step0_lv.json`（固定 dev 批次与种子的第零步 Lv，含批次内容摘要）、`byte_parity.json`、`latents.npz`（师生 11 步轨迹）。退出码 1 表示恒等失败、非有限值或同类型字节不一致。
+`ptq_replay` 产物（`--out`，默认 `runs/ptq/<layout>`，`--act_mode ggml` 为 `runs/ptq/<layout>-act`）：`openloop.csv`（每帧每步 cos / rel_l2 / max_abs，vs 本进程教师与 vs `latent_ref`）、`summary.json`（恒等检查、`act_mode`、终点 cos mean/p1/min、worst_idx、index_13、逐步 vs 教师、首个低于 0.9999/0.999/0.99 的步）、`step0_lv.json`（固定 dev 批次与种子的第零步 Lv，含批次内容摘要与 `act_mode`，train.py 两者都核对）、`byte_parity.json`、`latents.npz`（师生 11 步轨迹）、`dev_eval.json`（`--dev_eval`：`none` / `ggml` 两条激活路径的全开发集 `DevEvaluator` 全指标，z 种子与 `train --seed 42` 一致）。退出码 1 表示恒等失败、非有限值或同类型字节不一致。
 
-`train` 产物（`--save_path`）：`manifest.json`（提交、args、逐张量 {target, trainable, shape}、冻结哈希、数据指纹、`n_optimizer_params`、`guard`、`fix_block_scale`）、`train.log`（JSONL，含窗口、裁剪、ips）、`latest.pt`（模型 / 优化器 / 调度器 / 步 / epoch / 批位置 / num_iters / 可训练集合 / 冻结哈希 / 最佳 / 评估历史 / 保护基准与越界计数 / RNG）、`ltraj_bounds.json`（现算时）、`block_scale.pt`（F1）、`step_0000000/`、`best/`（按终点 cos p1 选模）与 `final/`（各含 `val.json`）、`val_history.json`（含 `encode_change`、`vel_on_traj`、`block_scale`）、`diverged/`。退出码 0 成功、3 非有限值 / Lv 越界 / 同窗口 Ltraj 连续越界、4 预检失败。
+`train` 产物（`--save_path`）：`manifest.json`（提交、args、`act_mode`、逐张量 {target, trainable, shape}、冻结哈希、数据指纹、`n_optimizer_params`、`guard`、`fix_block_scale`）、`train.log`（JSONL，含窗口、裁剪、ips）、`latest.pt`（模型 / 优化器 / 调度器 / 步 / epoch / 批位置 / num_iters / `act_mode` / 可训练集合 / 冻结哈希 / 最佳 / 评估历史 / 保护基准与越界计数 / RNG）、`ltraj_bounds.json`（现算时，含 `act_mode`）、`block_scale.pt`（F1）、`step_0000000/`、`best/`（按训练激活路径的终点 cos p1 选模）与 `final/`（各含 `val.json`）、`val_history.json`（含 `act_mode`、`alt`（另一条激活路径的 terminal / per_step）、`encode_change`、`vel_on_traj`、`block_scale`）、`diverged/`。退出码 0 成功、3 非有限值 / Lv 越界 / 同窗口 Ltraj 连续越界、4 预检失败（含 `--act_mode` 与 latest.pt、step0 基线或 Ltraj 校准不一致）。
 
 ### 0.3 与设计正文的差异及依据
 
@@ -110,8 +121,9 @@ GPU 冒烟（RTX 5060 Ti 16 GB）：预检恒等 0、前向值核对通过、第
 
 ### 0.5 待办
 
-- **完整训练配方待定**：短程对照支持 lr 1e-7 + `--fix_block_scale` + 单步目标（分析 §7.5）。开跑前先决定是否加入激活伪量化——帧 13 已定位到 ggml 对量化权重矩阵乘输入的动态 Q8_0 量化（分析 §7.4），当前选模指标不含该误差；加入后须先重跑 step 0 基线与短程对照。lr 3e-8 未测。
-- M / A / B / C 的 PTQ 回放（`ptq_replay` 已支持，无需 GGUF）；落地 GGUF 需 quantization 新增 `--dit-layout` 显式策略（§5）。
+- **P 布局完整训练待启动**：配方已定——仅权重训练、lr 1e-7、`--fix_block_scale`、单步目标、`--select_path alt` 按含激活路径选模（§0.8；B1、F1、P-W 三次 2,000 步一致）。激活伪量化 STE 在 P、A 上都无增益，不进配方。
+- **A 布局不投入长训**（§0.8）：训练后仍不及未训练的 P。候选转向 M（PTQ 退化温和）或 §2 预留的 Q/K 保留 F16 保护布局，后者需先在 `config/dit_layouts.json` 增加规则并做两路径 PTQ。
+- 落地 M / A / 保护布局的 GGUF 需 quantization 新增 `--dit-layout` 显式策略（§5），端侧同型重排范围另行评审；ARM 内核舍入实测核对未做。
 - 完整训练产物按 §0.6 同一链路处理，并与 PTQ、F 比质量和 RTF。
 
 ### 0.6 导出与推理链路（P-smoke，2026-12-20）
@@ -181,6 +193,28 @@ PyTorch 侧：伪量化前向对 FP32 主权重 mean 0.999656、min 0.964849@67�
 - **新指标**：`vel_on_traj` 为教师轨迹各求解点上的速度误差，与固定插值输入的 `lv_on_grid` 分开。
 - **帧 13 已定位**：ggml 对量化权重矩阵乘输入做动态 Q8_0 量化（每 32 元素一块，d = max\|x\|/127 落盘 F16，取整到 int8）。主机与 QCS8550 的逐步转储（`VOXCPM_DIT_STEP_DUMP`）都显示首个明显偏离在第 6 步（t=0.707 评估，cos 0.9992 / 0.9986，max\|Δ\| 0.16 / 0.22），第 5 步已有 4 倍跳变，此后沿另一分支放大到 0.71；F16 权重路径全程 1.000000。PyTorch 只给 21 个 Q8_0 矩阵加入同口径激活量化（`step_dump --emulate_act`）即与 ggml 逐步贴合（帧 13 ≥ 0.9997，128 帧非混沌帧终点均值 0.99997）；单独启用任一矩阵都停留在基线分支，是叠加效应。结论：该误差与权重字节无关，仅权重伪量化的 QAT 看不到；继续 QAT 应在前向加入激活伪量化。
 - **四组短程对照**（各 2000 / 1000 步，每 200 步评估开发集前 19,968 个 patch（当时丢弃尾批，现已保留全部 20,152 个），`runs/{B1,B2,C1,F1}`）：lr 1e-7 单步（B1）终点 cos p1 0.9821 → 0.9957、rel_l2 −46%、Lv@0.7 −69%、最差样本 0.588 → 0.757，训练 Lv 单调下降；lr 3e-7（B2）200 步后回落到 0.9873，与首轮同模式；加固定块尺度（F1）与 B1 前 1400 步一致，末段略优（0.9959，尺度变化率 0，权重值改动只有 B1 的 1/5）；轨迹损失 λ=0.05 从 step 0（C1）同步数 p1 0.9908 低于 B1 0.9946，每步约 7 倍耗时，不采纳。四组均未被保护判据停训。细节见[分析 §7.5](docs/training-P-lr1e-6-degradation.md)。
+
+### 0.8 激活伪量化训练与 W8A8 短程对照（2026-12-22）
+
+按[W8A8 方案](docs/qat-w8a8-plan.md) §3～§4 实施，完整数据表与判定见其 §6。旧 `runs/` 产物已清理，基线与对照全部重建。
+
+- **激活伪量化**（`--act_mode ggml`）：量化权重矩阵乘入口做动态 Q8_0 分块、F16 权重入口做 F16 舍入，STE 对输入恒等，口径与帧 13 归因用的 x86 模拟逐位一致（`tests/test_act_quant.py` 在 tiny 与真实模型、三种布局上固定）。训练、第零步基线、开发集评估、Ltraj 校准共用同一模式并记录 `act_mode`，不一致即预检失败；`validate` 另算另一条路径存入 `alt`，`--select_path alt` 可按另一条路径选 `best/`。`DevEvaluator` 缓存教师在自身轨迹与 t 网格上的速度（与学生无关），评估前向数 −37%。
+- **P / M / A 两路径 PTQ**（开发集 20,152 patch）：含激活 p1 分别为 0.9748 / 0.9649 / **0.9207**（仅权重 0.9824 / 0.9796 / 0.9578），激活处理使第零步 Lv 增至 3.1～3.4 倍；M→A（32 个注意力矩阵）贡献主要退化（p1 −0.044、Lv@0.7 +92%）。A-PTQ 不满足直接评审条件。字节对拍三布局 91/91。
+- **六组 2,000 步对照**（含激活路径，主口径）：
+
+| 组 | 配置 | 含激活 p1 / rel_l2 @2000 | 仅权重 p1 / rel_l2 @2000 | 训练 Lv |
+|---|---|---|---|---|
+| P-W | P，仅权重，lr 1e-7（= B1） | 0.9848 / 1.457e-2 | 0.9957 / 8.40e-3 | 8.2e-5 → 2.0e-5（−76%） |
+| P-ACT | P，激活 STE，lr 1e-7 | 0.9816 / 1.542e-2（best@800 0.9856 / 1.523e-2） | 0.9883 / 1.159e-2 | 2.5e-4 → 2.1e-4（−18%） |
+| A-W | A，仅权重，lr 1e-7 | **0.9466 / 2.322e-2** | **0.9907 / 1.151e-2** | 1.4e-4 → 3.2e-5（−76%） |
+| A-QAT-1 | A，激活 STE，lr 1e-7 | 0.9301 / 2.496e-2 | 0.9742 / 1.618e-2 | 4.7e-4 → 4.0e-4（−15%） |
+| A-QAT-2 | A，激活 STE，lr 3e-8 | 0.9505 / 2.375e-2 | 0.9803 / 1.485e-2 | 4.8e-4 → 4.1e-4 |
+| A-QAT-3 | A，激活 STE，lr 1e-7，固定块尺度 | 0.9312 / 2.555e-2 | 0.9667 / 1.729e-2 | 4.6e-4 → 4.0e-4 |
+
+- **激活 STE 无增益**：两种布局上仅权重训练在含激活路径的每次评估都领先，训练 Lv 降 76% 对 15%～18%。STE 对激活取整传恒等梯度，权重只能在量化后的输入上拟合教师，可补偿的是激活量化误差的偏置部分；该误差主要是输入相关的零均值噪声，构成权重无法消除的底噪。仅权重训练的收益会迁移到含激活路径（P rel_l2 1.93 → 1.46e-2，A 3.03 → 2.32e-2）。
+- **A 不投入长训**：训练后含激活 rel_l2 仍比未训练的 P 高 20%、比 P-W 高 59%，且板端收益本轮无数据。lr 3e-8 对激活 STE 组略有益，固定块尺度在激活 STE 下无益。
+- **配方**：P 布局完整训练用仅权重 + lr 1e-7 + `--fix_block_scale` + 单步目标 + `--select_path alt`。剩余的含激活误差（训练后仍约为仅权重路径的 1.7 倍）是动态 Q8_0 激活量化本身的底噪，若要进一步压低需在推理侧减少激活量化点，而非继续训练。
+- 吞吐（RTX 5060 Ti，B=256）：P-W 4.4 it/s、P-ACT 4.2、A-W 3.72、A-QAT 3.57，峰值显存 4.4～5.3 GB；全开发集评估（主 + alt）约 2.4 min。
 
 ## 1. 先隔离两种误差
 

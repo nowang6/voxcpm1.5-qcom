@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-set -euo pipefail
+# lint: no-set-e: 由调用脚本决定 errexit，配置错误显式返回
+set -uo pipefail
 
 # 由主机和 ADB 脚本 source。优先级为 QC_ENV、短变量名、VOXCPM_*、模型默认值。
 # 只接受可直接传给 adb shell 的赋值，避免在远端解释任意 shell 语法。
@@ -33,30 +34,44 @@ configure_qc() {
     *) return 1 ;;
   esac
 
+  local -a keys=(DIT_QC DIT_QC_SCOPE DIT_QC_LAYERS PREFILL_QC PREFILL_QC_SCOPE PREFILL_QC_LAYERS LM_QC LM_QC_SCOPE LM_QC_LAYERS)
+  local -A allowed=([DIT_QC]='off|cpu_q4|cpu_q8' [LM_QC]='off|cpu_q4|cpu_q8'
+    [DIT_QC_SCOPE]='all|attn|mlp' [LM_QC_SCOPE]='all|attn|mlp' [PREFILL_QC_SCOPE]='all|attn|mlp|enc|no_enc'
+    [DIT_QC_LAYERS]='[0-9]+(,[0-9]+)*' [LM_QC_LAYERS]='[0-9]+(,[0-9]+)*' [PREFILL_QC_LAYERS]='[0-9]+(,[0-9]+)*')
+  local line pattern='^P0\(([A-Z_]+), "([a-z0-9_|]+)"\)$'
+  while IFS= read -r line; do
+    [[ $line =~ $pattern ]] || { echo "无效的 P0 定义: $line" >&2; return 1; }
+    key=${BASH_REMATCH[1]}
+    allowed[$key]=${BASH_REMATCH[2]}
+    if [[ $key != PREFILL_QC ]]; then keys+=("$key"); fi
+  done < "$root/inference/src/p0-options.def" || return 1
+
+  [[ ${QC_ENV:-} != *$'\n'* ]] || return 1
   read -r -a overrides <<< "${QC_ENV:-}"
   for item in "${overrides[@]}"; do
-    if [[ ! $item =~ ^VOXCPM_((DIT|LM|PREFILL)_QC(_SCOPE|_LAYERS)?)=([a-zA-Z0-9_,]+)$ ]]; then
+    if [[ ! $item =~ ^VOXCPM_([A-Z_]+)=([a-zA-Z0-9_,]+)$ || -z ${allowed[${BASH_REMATCH[1]}]+x} ]]; then
       echo "无效的 QC_ENV 参数: $item" >&2
       return 1
     fi
-    printf -v "${BASH_REMATCH[1]}" '%s' "${BASH_REMATCH[4]}"
+    printf -v "${BASH_REMATCH[1]}" '%s' "${BASH_REMATCH[2]}"
   done
   QC_ENV=
-  for key in DIT_QC DIT_QC_SCOPE PREFILL_QC PREFILL_QC_SCOPE LM_QC LM_QC_SCOPE DIT_QC_LAYERS PREFILL_QC_LAYERS LM_QC_LAYERS; do
+  for key in "${keys[@]}"; do
     full=VOXCPM_$key
     value=${!key:-${!full:-}}
     case "$key" in
       DIT_QC) value=${value:-$dit} ;;
       PREFILL_QC) value=${value:-$prefill} ;;
       LM_QC) value=${value:-$lm} ;;
-      DIT_QC_SCOPE|LM_QC_SCOPE) value=${value:-mlp} ;;
+      DIT_QC_SCOPE) value=${value:-mlp} ;;
+      LM_QC_SCOPE) [[ -n $value || ${1:-} != eval ]] || continue; value=${value:-mlp} ;;
       *) [[ -n $value ]] || continue ;;
     esac
-    if [[ ! $value =~ ^[a-zA-Z0-9_,]+$ ]] || [[ $key == *_QC && ! $value =~ ^(off|cpu_q4|cpu_q8)$ ]]; then
+    if [[ ! $value =~ ^(${allowed[$key]})$ ]]; then
       echo "无效的 $key=$value" >&2
       return 1
     fi
-    if [[ $key == *_QC && $value != off ]] &&
+    if [[ $key == *_QC && $value != off && $value != repack_only ]] &&
        [[ $profile == off || ($profile == dit-only && $key != DIT_QC) ||
           ($profile == official && $key == DIT_QC) || ($key == PREFILL_QC && $value != cpu_q8) ]]; then
       echo "模型 $MODEL 不支持 $key=$value" >&2
@@ -71,7 +86,7 @@ configure_qc() {
     QC_ENV+="${QC_ENV:+ }$full=$value"
   done
 }
-configure_qc || return 1
+configure_qc "${1:-}" || return 1
 
 # 候选数只能说明选中了矩阵，不能证明派生成功。逐字段比对，避免把 21 匹配为 2。
 check_dit_shadow() {

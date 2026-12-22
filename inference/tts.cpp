@@ -1,8 +1,8 @@
 /**
  * @file tts.cpp
- * @brief tts-bin：端到端文本→语音推理入口（M5），薄 main
+ * @brief tts-bin：端到端语音合成入口
  *
- * 实现已拆分到 tts/ 目录：
+ * 模块分工：
  *   - tts/tts_cli.h      CLI（Options + parse_args）
  *   - tts/tts_utils.h    计时统计 / x0 噪声 / KV 清零
  *   - tts/tts_engine.*   TtsEngine：§1–§10 编排（口径说明见其文件头注释）

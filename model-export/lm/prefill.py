@@ -1,7 +1,6 @@
 """Prompt Prefill 导出模块：base_lm + residual_lm 全序列因果前向。
 
-逻辑逐行对齐 VoxCPM1.5 voxcpm.py 的 _generate_with_prompt_cache（L608-748，
-输入拼接）与 _inference prefill 段（L757-854）：
+逻辑逐行对齐 VoxCPM1.5 voxcpm.py 的 _generate_with_prompt_cache（输入拼接）与 _inference prefill 段：
 
     feat_embed     = enc_to_lm_proj(feat_encoder(feat))            # [B,T,1024]
     text_embed     = base_lm.embed_tokens(text_token) * scale_emb  # scale_emb=1.0（use_mup=False）
@@ -21,7 +20,7 @@ position T_prefill 起继续（kv_cache.step() 返回 T_prefill）。
 组合式设计（无自有参数）：复用 BaseLMStep（含 embed_tokens）、
 ResidualLMStep、FeatureEncoderStep；全序列前向复用
 lm/minicpm.py 新增的 MiniCPMModel.forward。流式上下文补丁
-（context_patches）口径对齐 voxcpm.py L817-824（streaming_prefix_len=3）。
+（context_patches）口径对齐 voxcpm.py（streaming_prefix_len=3）。
 """
 
 from dataclasses import dataclass
@@ -50,7 +49,7 @@ def build_prefill_inputs(
     audio_start_token: int | None = None,
     device: str = "cpu",
 ) -> dict[str, torch.Tensor]:
-    """拼接 prefill 输入（逐行对齐 voxcpm.py L654-689）。
+    """拼接 prefill 输入。
 
     text_token_ids:   tokenize(prompt_text + target_text) 的 id 序列（无 BOS）
     prompt_audio_feat: [T_a, P, 64] 参考音频 latent patch（P=patch_size，T_a=0 表示无 prompt）
@@ -180,7 +179,7 @@ class PromptPrefill(nn.Module):
         feat: torch.Tensor,
         feat_mask: torch.Tensor,
     ) -> PrefillResult:
-        """Prefill 九步（逐行对齐 voxcpm.py L757-854）。
+        """Prefill 九步。
 
         text_token [B,T] int64 / text_mask、feat_mask [B,T] / feat [B,T,P,64]（P=patch_size）。
         """
@@ -198,7 +197,7 @@ class PromptPrefill(nn.Module):
         # 逐位置互斥回混
         combined_embed = text_mask.unsqueeze(-1) * text_embed + feat_mask.unsqueeze(-1) * feat_embed
 
-        # DiT 首帧 cond 与流式上下文（对齐 L809-824，audio_patch_count=0 守卫）
+        # DiT 首帧 cond 与流式上下文（audio_patch_count=0 守卫）
         prefix_feat_cond = feat[:, -1, ...]  # [B,P,D]
         audio_patch_count = int(feat_mask.sum().item())
         context_patches = None

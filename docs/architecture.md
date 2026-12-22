@@ -1,10 +1,10 @@
-# VoxCPM1.5-QNN 架构与设计决策
+# VoxCPM1.5 高通 CPU 推理架构与设计决策
 
 VoxCPM1.5 在 Linux x86_64 主机上导出、量化和验证，在高通 ARM64 设备上用三个 CPU 核合成语音。
-VoxCPM1.5 官方 DiT 通过有条件、无条件两路计算 CFG。[蒸馏](../cfg-distill/README.md)学生 `k12_single_v1` 只算一路，已导出并量化，L0 通过，L1 与主机 L2 未通过，详见[量化验收快照](../quantization/README.md#验收快照)。
+VoxCPM1.5 官方 DiT 通过有条件、无条件两路计算 CFG。[蒸馏](../cfg-distill/README.md)学生 `k12_single_v1` 只算一路。默认蒸馏量化产物 `q4_0` 的 L0 通过，L1 与主机 L2 未通过，详见[量化验收快照](../quantization/README.md#验收快照)。
 唯一合成入口 `tts-bin` 接收目标文本、参考音色特征和转写，输出 44.1 kHz PCM16 WAV。
 
-**合成链路已按 VoxCPM1.5 迁移（2026-12-20），评测仍待迁移。** 主机日常 unit/graph 测试 22 项通过；FP16 与 `dit_fsq_lm10` 候选通过主机和 QCS8550 的 L4，默认 `q4_0` 的 frame0 mu cos 为 0.9989 未达 0.999；QCS8550 三核在役影子下 RTF 中位数 2.287（默认 `q4_0` 未通过 L4，仅作性能记录），**未达实时**，见[1.5 复测记录](#74-qcs8550-复测记录voxcpm152026-12-20)。2026-12-21 的[九列内核对照](#75-qcs8550-九列内核)在通过 L4 的 P-smoke 候选上将 DiT 从 332.3 降至 108.2 ms/帧，RTF 从 2.598 降至 1.419。本文的层数、张量数和生成流程按 VoxCPM1.5 的配置与权重描述；标注"VoxCPM-0.5B"的表格、门槛和实测记录是旧模型的校准依据，替换前继续有效。
+主机[日常测试](../inference/unit-test-plan.md)共 25 项。`dit_fsq_lm10` 关闭三个影子开关后通过主机与 QCS8550 L4，评测特征和脚本已迁移，质量评分待实测。端侧性能见[九列内核](#75-qcs8550-九列内核)与 [P0 实验](p0-results.md)。
 
 - 修改模型或量化策略时，先核对[产物契约](../model-export/README.md#产物契约)和[验收范围](#5-验证与误差归因)。
 - 修改推理代码时，先看[生成流程](#3-一次合成如何执行)和[运行时约束](#6-推理运行时)。
@@ -40,7 +40,7 @@ VoxCPM1.5 官方 DiT 通过有条件、无条件两路计算 CFG。[蒸馏](../c
 
 [`tts.cpp`](../inference/tts.cpp)解析参数、应用影子权重默认值并初始化播放接口。
 [`TtsEngine`](../inference/tts/tts_engine.cpp)负责从加载到写盘的完整流程。每轮自回归（AR）生成一个 patch，含 4 个 latent 帧。
-每帧对应 1764 个采样点，所以每轮产生 7056 个采样点，即 44.1 kHz 原速 160 ms 音频。VoxCPM-0.5B 为每轮 2 帧、640 采样、80 ms。
+每帧对应 1764 个采样点，所以每轮产生 7056 个采样点，即 44.1 kHz 原速 160 ms 音频。
 
 ### 3.1 Prefill 初始化双 KV
 
@@ -59,7 +59,7 @@ mu、cond、噪声 x0 → DiT → 当前 patch → 流式 AudioVAE → 变速 �
 
 继续生成时
   当前 patch → FeatEncoder → curr_embed → BaseLM → FSQ
-  curr_embed + FSQ 输出 → ResidualLM → 与 FSQ 输出分别投影并拼接 → 下一轮 mu
+  curr_embed + FSQ 输出 → ResidualLM → 与 FSQ 输出分别投影并相加 → 下一轮 mu
   当前 patch → 下一轮 cond
 ```
 
@@ -78,7 +78,7 @@ mu、cond、噪声 x0 → DiT → 当前 patch → 流式 AudioVAE → 变速 �
 | 权重 | 在役 GGUF 类型 | 依据 |
 |---|---|---|
 | stop 头、偏置、归一化参数、alpha、特殊 token、深度卷积核 | F16 | 保留小张量和敏感参数 |
-| DiT 第 0 层以外的 SwiGLU 矩阵 | Q8_0 | 第 0 层存在激活离群值，其他 DiT 权重保留 F16（D4）。VoxCPM-0.5B 为第 1～3 层 9 个矩阵，VoxCPM1.5 按同一规则为第 1～7 层 21 个 |
+| DiT 第 0 层以外的 SwiGLU 矩阵 | Q8_0 | 第 0 层存在激活离群值，其他 DiT 权重保留 F16（D4），共 21 个 Q8_0 矩阵 |
 | 词嵌入、双 LM、FeatEncoder、FSQ 和相关投影的其余矩阵 | Q8_0 | 限制误差进入深层网络和 FSQ（D3、D6） |
 | AudioVAE 转置卷积核 | Q8_0 | 运行时重排成单次 GEMM 的权重（D5） |
 | AudioVAE 可分块的普通卷积核 | Q4_0 | 折叠后行宽无法被 32 整除时保留 F16 |
@@ -86,7 +86,7 @@ mu、cond、噪声 x0 → DiT → 当前 patch → 流式 AudioVAE → 变速 �
 ggml 沿行宽分块，直接使用卷积核宽度常常无法对齐。量化器把三维卷积核折叠成二维，保持扁平元素顺序不变。
 运行时再按计算布局重排转置卷积权重。实验类型与完整优先级见[量化说明](../quantization/README.md)。
 
-表中的依据来自 VoxCPM-0.5B 的实验。VoxCPM1.5 的 DiT 和解码器层数、卷积核宽度都已变化。2026-12-20 已用同一规则量化 1.5 蒸馏候选（DiT 第 1～7 层 21 个 SwiGLU 矩阵 Q8_0，解码器 16 Q4_0 / 5 Q8_0），L0 通过；L0/L1 不覆盖 DiT 与 VAE 的数值。合成链路迁移后的首句 L4 已跑通（FP16 mu cos 0.999750），但 D4 在 1.5 上的离线量化范围仍须用多语句 L4 和蒸馏开环回放重新校准，不能直接沿用旧结论。
+默认蒸馏版解码器含 16 个 Q4_0 和 5 个 Q8_0 张量。L0 检查文件内容，L1 不覆盖 DiT 和 VAE 前向。D4 的量化范围仍须结合多语句 L4 与[同源回放](quantization-qa.md#41-蒸馏-dit-开环对拍)复验。
 
 ## 5. 验证与误差归因
 
@@ -152,24 +152,22 @@ GQA 由 `flash_attn_ext` 直接处理不同的查询头和 KV 头数量，禁止
 |---|---|---|
 | Prefill | `VOXCPM_PREFILL_QC=cpu_q8` | 序列前向使用 Q8_0 副本，L2 工具默认关闭此项 |
 | LM 单步 | `VOXCPM_LM_QC=cpu_q4`，范围 `mlp` | 双 LM 的 MLP 使用 Q4_0 副本，与 prefill 分开选择 |
-| DiT（VoxCPM-0.5B 蒸馏版） | `VOXCPM_DIT_QC=cpu_q4`，范围 `mlp` | 兼容旧参数，保留 GGUF 精度，仅重排第 1～3 层已有的 9 个 Q8_0 SwiGLU 矩阵 |
 | DiT（VoxCPM1.5 蒸馏版） | `VOXCPM_DIT_QC=cpu_q4`，范围 `mlp` | 保持 44 个 F16 矩阵，只重排第 1～7 层的 21 个 Q8_0 SwiGLU 矩阵。QCS8550 已核对 `q8_copy=21`、转精度计数全 0。DiT 全 F16 的候选（如 `dit_fsq_lm10`）无 Q8_0 可重排，关闭影子后无 DiT 派生日志，此时三个 QC 开关须全 `off` |
 | DiT（VoxCPM1.5 官方版） | `off` | 精度保护只对蒸馏模型生效，`cpu_q4 + mlp` 会把 8 层的 24 个 MLP 矩阵降为 Q4_0，因此官方版关闭 DiT 影子 |
 
-[DiT](../inference/src/unified-cfm.cpp)预计算时间条件表和 F32 常量。VoxCPM-0.5B 蒸馏版单请求每步的序列由 1 个条件向量、2 个前缀位置和 2 个带噪位置组成，共 5 列。
-支持 FP16FML 的 ARM64 CPU 对这 5 列使用[五列矩阵乘法](../inference/src/dit-matmul.cpp)。VoxCPM1.5 的每条分支为 1 + 4 + 4 = 9 列，官方双分支保留 ggml。
+[DiT](../inference/src/unified-cfm.cpp)预计算时间条件表和 F32 常量。VoxCPM1.5 每条分支有 1 个条件向量、4 个前缀位置和 4 个带噪位置，共 9 列。官方双分支使用 ggml。
 
 [九列原生内核](../inference/README.md#dit-九列矩阵乘法)只处理蒸馏单分支的连续矩阵。F16 分成 5+4 列计算，保持四组 F32 归约。第 1～7 层的 21 个 Q8_0 SwiGLU 矩阵复用受保护的 CPU_REPACK 权重。当前 ggml 0.22 的 ARM I8MM 将其按 `q8_0_4x8` 交错排列，四行共用一个 136 字节块。静态图先把每列激活按 32 个值动态量化，再由[融合内核](../inference/src/dit-matmul-q8.cpp)读一遍权重，同时执行前八列 SMMLA 和尾列 SDOT。每块先算 INT32 点积，再按原顺序缩放和 F32 累加。权重由模型持有，打包激活由 arena 复用。若更新 ggml，须先复核 REPACK 布局、激活舍入和逐位等价性。
-五列内核中，每个线程独占一段输出行，复用同一行的权重，F16 乘法、F32 累加，按原 ggml 的顺序归约。线程号与物理核一一绑定（ggml 线程池 `strict_cpu`）时，[行分配](../inference/src/dit-matmul-split.cpp)按各线程实测的每行耗时把连续行分给线程，其余情形均分；每行是独立点积，两种分配的输出逐位相同。输入转换节点和计算节点都在建图时创建，图运行期间无需另分配持久权重。五列量化矩阵、其他形状和不支持的 CPU 仍走 ggml。见[精度与耗时复验](quantization-qa.md#44-dit-五列矩阵乘法)。
+[行分配](../inference/src/dit-matmul-split.cpp)在九列内核中按线程划分连续输出行。F16 以一行为单位，Q8_0 以四行为单位。线程与物理核一一绑定时可以按两轮测量的耗时加权，条件不足时均分。两种方式的输出逐位一致。
 做 A/B 时按[影子权重专题](shadow-weights.md)限制范围或层号，并核对日志中实际派生的类型和数量。
 
 ### 6.4 流式 AudioVAE
 
 [AudioVAE](../inference/src/audio-vae.cpp)使用通道连续的 `[C,T,1]` 布局，将转置卷积权重重排为 `W_cat [Cin,K·Cout]`。
-因果卷积无需未来帧，解码器按站点保存状态，跨调用复用历史信息（D11）。站点数为 `4 × 块数 + 1`：VoxCPM-0.5B 4 块 17 处，VoxCPM1.5 5 块 21 处（QCS8550 实测 host 影子 622 KB）。
+因果卷积无需未来帧，解码器按站点保存状态，跨调用复用历史信息（D11）。站点数为 `4 × 块数 + 1`，5 个解码块共 21 处（QCS8550 实测 host 影子 622 KB）。
 
-- **预热**用参考音频末尾两个 patch，专用图只消费这两个 patch 的 latent 帧（VoxCPM1.5 为 8 帧，VoxCPM-0.5B 为 4 帧），避免前置补零经过卷积偏置后污染状态。
-- **稳态**默认每积累 3 个 patch 解码一次。每次只处理新增的 12 个 latent 帧（VoxCPM-0.5B 为 6 帧），停止时输出剩余有效音频。z 布局为 `[6 帧历史 | 12 帧新区]`；历史前缀 6 帧来自 model.0 深度卷积 k7 的因果左邻域，是模型结构常量，引擎用 `static_assert` 将其绑定到 `AudioVAE::kStreamLatentHistory`。
+- **预热**用参考音频末尾两个 patch，专用图只消费这两个 patch 的 latent 帧（共 8 帧），避免前置补零经过卷积偏置后污染状态。
+- **稳态**默认每积累 3 个 patch 解码一次。每次只处理新增的 12 个 latent 帧，停止时输出剩余有效音频。z 布局为 `[6 帧历史 | 12 帧新区]`；历史前缀 6 帧来自 model.0 深度卷积 k7 的因果左邻域，是模型结构常量，引擎用 `static_assert` 将其绑定到 `AudioVAE::kStreamLatentHistory`。
 - **回归对照**可用 `--vae-window` 恢复滚动 3 个 patch、逐轮重解码的旧路径。VoxCPM1.5 两条路径前 6 帧输出的 Pearson 为 0.999850。
 - **采样率与 patch 长度**以 GGUF 为准（`voxcpm_audio_vae_config_sample_rate`、`encoder_rates` 乘积 × `patch_size`），`--manifest` 的值只做交叉校验，不一致即退出。
 
@@ -190,47 +188,15 @@ GQA 由 `flash_attn_ext` 直接处理不同的查询头和 KV 头数量，禁止
 
 ### 7.2 ARM64 三核 CPU 基准
 
-按[QCS8550 部署步骤](../inference/README.md#qcs8550-部署与合成)同步并通过 L4 后，在板端仓库的 `inference/` 目录运行。
-Android 使用 [SM6650 部署命令](../inference/README.md#sm6650-部署与合成)和 `taskset e0`。
-VoxCPM1.5 蒸馏版的在役影子配置已在 QCS8550 核对（2026-12-20）：LM `cpu_q4 + mlp`、prefill `cpu_q8`、DiT `cpu_q4 + mlp`（只重排 21 个 Q8_0）。keep-f16 候选（`*-f16-q4_0`、`*-fp16`）三个开关须全 `off`，否则恢复的 F16 会被再量化。VoxCPM-0.5B 蒸馏版用 `VOXCPM_DIT_QC=cpu_q4 VOXCPM_DIT_QC_SCOPE=mlp VOXCPM_PREFILL_QC=cpu_q8`。
-
-```bash
-mkdir -p ../assets/out
-VOXCPM_LM_QC="${VOXCPM_LM_QC:-cpu_q4}" VOXCPM_LM_QC_SCOPE="${VOXCPM_LM_QC_SCOPE:-mlp}" \
-VOXCPM_DIT_QC="${VOXCPM_DIT_QC:-cpu_q4}" VOXCPM_DIT_QC_SCOPE="${VOXCPM_DIT_QC_SCOPE:-mlp}" VOXCPM_PREFILL_QC=cpu_q8 \
-OMP_NUM_THREADS=3 LD_LIBRARY_PATH="$PWD/build-qcs8550/ggml/src" \
-  taskset -c 5-7 ./build-qcs8550/examples/tts-bin --backend cpu --threads 3 \
-  --model ../models/voxcpm1.5-0.5b-distill-unified-q4_0.gguf \
-  --tokenizer ../models/voxcpm-tokenizer.gguf \
-  --prompt-feat ../assets/out/zero_shot_prompt_feat.npz --prompt-text "$(cat ../assets/zero_shot_prompt.txt)" \
-  --text "你好，欢迎体验端侧语音合成。" --seed 42 \
-  --timesteps 10 --enable-time-stretch --tempo 0.85 --out ../assets/out/tts.wav \
-  >../assets/out/tts.log 2>&1
-```
-
+按[推理说明](../inference/README.md#rtf-测量)执行部署、L2、同配置 L4 和克隆合成。QCS8550 使用 `taskset -c 5-7`，SM6650 使用 `taskset e0`。两端均设置 `OMP_NUM_THREADS=3`，固定 `--backend cpu --threads 3 --timesteps 10 --enable-time-stretch --tempo 0.85`。
 **RTF = (prefill 耗时 + decode 耗时) / 变速后音频时长**。统一时间单位，排除加载、建图和预热。
 使用串行解码日志和 [rtf.awk](../inference/scripts/rtf.awk) 统计，取回音频和日志，报告板型、后端、绑核、线程数、影子配置、两段耗时、合计及 RTF。
-在主机 `inference/` 目录执行 `awk -f scripts/rtf.awk ../assets/out/tts.log`。
+在主机 `inference/` 目录执行 `awk -f scripts/rtf.awk "../assets/out/$run.log"`，其中 `run` 由 QCS8550 合成命令设置。
 日志中的 `prefill+decoder` 使用原速音频时长，`RTF_output` 包含建图、预热和背压，两者都与本节口径不同。
 
-### 7.3 QCS8550 复测记录（VoxCPM-0.5B，2026-12-17）
+### 7.3 基准对照条件
 
-以下为 VoxCPM-0.5B 蒸馏模型在[蒸馏 DiT 精度保护](quantization-qa.md#43-蒸馏-dit-精度保护)前的历史基准。VoxCPM1.5 适配后须重测：每轮音频从 80 ms 变为 160 ms，帧数和每帧耗时都不能与下表直接比较。
-蒸馏模型，CPU5～7 均为 performance，3 线程，AR 与 VAE 串行。LM 和 DiT 使用 `cpu_q4`（范围 `mlp`），prefill 使用 `cpu_q8`。
-派生日志确认 DiT 的 12 个 MLP 矩阵使用 Q4_0（9 个来自 Q8_0，3 个来自 F16），16 个注意力矩阵和 7 个顶层矩阵使用 Q8_0。
-
-L2 全部通过。L4 的 cond0 最大绝对误差为 0，首帧 mu 余弦相似度为 0.999314，共生成 188 帧，在索引 187 正常停止。
-本次录制覆盖索引 0～182，最后 5 帧现场采样。L4 使用原速音频，单独做克隆合成测速。
-
-两句交替各跑三轮，均使用上述克隆输入、seed 42、10 步和 0.85 倍速。表中每行取该句 RTF 居中的一轮，同句三轮 WAV 逐字节一致。
-
-| 目标文本 | Prefill | Decode | 合计 | 变速后时长 | RTF 中位数 |
-|---|---:|---:|---:|---:|---:|
-| 你好，欢迎体验端侧语音合成。 | 353 ms | 1853 ms | 2206 ms | 3.287750 s | 0.671 |
-| 你好，欢迎体验 VoxCPM 语音合成模型。 | 369 ms | 3035 ms | 3404 ms | 5.357250 s | 0.635 |
-
-两句分别生成 35 和 57 帧，平均每帧解码约 53 ms。较短一句的 prefill 占总计算时间的 16%，较长一句占 11%。
-比较不同构建的 RTF 时应固定目标文本、音色、seed 和变速参数。
+比较不同构建时固定板型、目标文本、参考音色、seed、模型和影子开关。交错运行并记录温度，分别报告中位数。早期设备数据见[实验归档](voxcpm-0.5b-history.md)。
 
 ### 7.4 QCS8550 复测记录（VoxCPM1.5，2026-12-20）
 
@@ -243,13 +209,13 @@ L2 全部通过。L4 的 cond0 最大绝对误差为 0，首帧 mu 余弦相似�
 | 仅 DiT `cpu_q4+mlp`（重排 21 个 Q8_0），LM 与 prefill `off` | [dit-qat 冒烟](../dit-qat/README.md#06-导出与推理链路p-smoke2026-12-20) `fsq_lm10` 候选（DiT 21 个 Q8_0，2026-12-20） | 30 | 1797 ms | 12846 ms | 14648 ms | 5.645261 s | 2.595 |
 | 三开关全 `off` | 同上 | 29 | 1805 ms | 15909 ms | 17714 ms | 5.447846 s | 3.252 |
 
-目标文本"你好，欢迎体验 VoxCPM 语音合成模型。"。每帧 418 ms 中 DiT 332、VAE 56、LM 15、FeatEncoder 15。对比同板 0.5B 在役配置的 0.826，**1.5 未达实时**：DiT 层数翻倍、序列由 5 列变 9 列，且五列 FMLAL 内核不命中而回退通用 ggml F16 矩阵乘（0.5B 上该内核曾把 DiT 从 115.7 降至 39.4 ms/帧）。默认 `q4_0` 的 L4 frame0 mu cos 为 0.998910 未达 0.999，按规则该行 RTF 仅作性能记录；`dit_fsq_lm10` 通过 L4 但三开关全关，无 I8MM 加速。dit-qat 冒烟候选与 `dit_fsq_lm10` 的非 DiT 字节相同、DiT 的 21 个 MLP 为 Q8_0，因此可重排进 I8MM（DiT 每帧 452 → 332 ms），L4 通过（frame0 mu cos 0.999239，`q8_copy=21`，转精度计数全 0）；该检查点只训了 40 步，数值接近 PTQ，两行仅证明链路与收益来源，不代表 QAT 质量。同一默认策略 `q4_0` 在 QCS8550 三开关全 `off` 时 frame0 mu cos 为 0.999274 通过，说明默认版 L4 未过的首帧偏差来自 LM MLP → Q4_0 的运行时影子，而非文件精度。
+目标文本"你好，欢迎体验 VoxCPM 语音合成模型。"。每帧 418 ms 中 DiT 332、VAE 56、LM 15、FeatEncoder 15。该构建的九列矩阵乘回退 ggml，尚未实时。默认 `q4_0` 的 L4 frame0 mu cos 为 0.998910 未达 0.999，按规则该行 RTF 仅作性能记录；`dit_fsq_lm10` 通过 L4 但三开关全关，无 I8MM 加速。dit-qat 冒烟候选与 `dit_fsq_lm10` 的非 DiT 字节相同、DiT 的 21 个 MLP 为 Q8_0，因此可重排进 I8MM（DiT 每帧 452 → 332 ms），L4 通过（frame0 mu cos 0.999239，`q8_copy=21`，转精度计数全 0）；该检查点只训了 40 步，数值接近 PTQ，两行仅证明链路与收益来源，不代表 QAT 质量。同一默认策略 `q4_0` 在 QCS8550 三开关全 `off` 时 frame0 mu cos 为 0.999274 通过，说明默认版 L4 未过的首帧偏差来自 LM MLP → Q4_0 的运行时影子，而非文件精度。
 
 ### 7.5 QCS8550 九列内核
 
 2026-12-21，QCS8550 Ubuntu ARM64，CPU5～7 performance、三线程、串行解码。用 `qat-P-smoke-fsq_lm10-f16-q4_0` 验证内核。固定 LM 和 prefill 影子为 `off`，DiT 为 `cpu_q4 + mlp`，四组均为 `q8_copy=21`、转精度计数全零。该检查点只训练了 40 步，数据用于比较计算路径。旧默认 `q4_0` 的全影子配置仍未通过 L4，不能用 §7.4 的 2.287 计算本次加速比。
 
-- 同一构建的 [72 组九列测试](../inference/tests/dit_matmul9_test.cpp)与 ggml 逐位相同，旧五列与行分配测试通过。主机和板端 L2 通过，主机三开关全关时 L4 的 mu cos 为 0.999373。
+- 同一构建的 [72 组九列测试](../inference/tests/dit_matmul9_test.cpp)与 ggml 逐位相同，行分配测试通过。主机和板端 L2 通过，主机三开关全关时 L4 的 mu cos 为 0.999373。
 - 板端四组 L4 的 cond0 最大绝对误差为 0，mu cos 均为 0.999239，均在索引 127 正常停止。128 帧 latent 哈希和 WAV 完全一致。按 `off / f16 / q8 / all` 排列，L4 的 DiT 均值为 332.1 / 127.1 / 310.2 / 108.5 ms/帧。
 - [同源开环](quantization-qa.md#67-蒸馏-dit-专项验收)使用本批 142 帧录制和 P-smoke 自身的 FP32 参考。四组 CSV 和 F32 输出逐字节一致，平均 cos 0.999898416，最低 0.997251153（索引 13）。开环长度由录制决定，闭环帧数由 stop 决定。
 - 双内核的四种 F16 与两种 Q8_0 形状分别按两窗测量加权，实测 CPU 为 5、6、7。复用原有 21 个 CPU_REPACK 副本，新增持久权重 0 字节。Q8_0 激活打包节点最多占 41,472 字节。四组 L4 在 DiT reserve 后的共享计算缓冲区均为 86,630,912 字节。
@@ -270,8 +236,8 @@ L2 全部通过。L4 的 cond0 最大绝对误差为 0，首帧 mu 余弦相似�
 
 ## 8. 设计决策记录
 
-编号供其他文档引用。表中性能和精度数据来自决策时的实验，全部在 VoxCPM-0.5B 上得出，当前构建须按第 5、7 节复验。
-D3～D7、D11 的结论与模型规模相关，VoxCPM1.5 适配后逐条复验：复验前沿用原决策，结论变化时追加新编号并保留原条目。
+D1～D11 保留原编号和决策时的实验数据。数据来自[旧模型实验](voxcpm-0.5b-history.md)，当前构建须按第 5、7 节复验。
+D3～D7、D11 与模型规模相关。更新结论时追加新编号并保留原条目。D12～D13 为 VoxCPM1.5 蒸馏 DiT 的 QAT 结论（2026-12-22，[W8A8 方案 §6](../dit-qat/docs/qat-w8a8-plan.md)）。
 
 | 编号 | 决策 | 依据与结果 |
 |---|---|---|
@@ -286,6 +252,8 @@ D3～D7、D11 的结论与模型规模相关，VoxCPM1.5 适配后逐条复验�
 | D9 | 门槛调整必须记录校准依据 | 绝对门槛受夹具幅值影响。L1 使用相对判据和 10% 护栏，校准时考虑 FP16 实现差异 |
 | D10 | 随机输入只做压力测试 | 分布外激活经深层网络放大，数值验收使用真实录制的 `prefill.npz` |
 | D11 | 流式 VAE 缓存因果卷积状态 | 每 3 个 patch 解码一次时，VAE 从 42.4 降至 16.5 ms/帧，解码 RTF 从 2.262 降至 1.940。每次聚合 1、2、3、5 个 patch 的输出逐位一致，与旧窗口路径的 Pearson 为 0.997 |
+| D12 | 蒸馏 DiT 的 QAT 只做权重伪量化训练，按含激活路径选模 | 端侧开环偏差主要来自 ggml 对量化权重矩阵乘输入的动态 Q8_0 激活量化（[退化分析 §7.4](../dit-qat/docs/training-P-lr1e-6-degradation.md)），该口径的激活伪量化 STE 在 P、A 两种布局的 2,000 步对照中均未超过仅权重训练：含激活 rel_l2 P 为 1.542e-2 对 1.457e-2，A 为 2.496e-2 对 2.322e-2，训练 Lv 降幅 15%～18% 对 76%。激活量化误差是输入相关的零均值噪声，恒等 STE 下权重只能补偿其偏置部分；仅权重训练的收益会迁移到含激活路径（rel_l2 −24% / −23%）。P 布局配方为 lr 1e-7 + 固定块尺度 + 单步目标，`--select_path alt` |
+| D13 | 全部 decoder Q8 的 A 布局不投入训练，候选转向 M 或 Q/K 保留 F16 的保护布局 | 两路径 PTQ 的含激活 p1：P 0.9748、M 0.9649、A 0.9207，M→A 的 32 个注意力矩阵贡献主要退化（Lv@0.7 +92%），首层 MLP 代价温和（P→M p1 −0.010，与 D4 的旧模型结论不同）。A 经 2,000 步仅权重训练后含激活 rel_l2 2.32e-2，仍比未训练的 P 高 20%。A 的板端收益未测：量化器尚无 `--dit-layout`，端侧只允许重排 P 的 21 个 SwiGLU 矩阵 |
 
 ## 9. 代码检查与守卫
 

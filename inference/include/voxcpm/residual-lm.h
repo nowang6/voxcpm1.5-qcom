@@ -1,21 +1,10 @@
 /**
  * @file residual-lm.h
- * @brief VoxCPM Residual LM 单步解码 GGML 实现（阶段④）
+ * @brief VoxCPM1.5 ResidualLM 全序列与单步前向。
  *
- * 一次自回归单步：residual_lm（6 层 MiniCPM decoder，GQA + LongRoPE + 静态
- * KV cache）→ mu 拼接（lm_to_dit_proj / res_to_dit_proj）。
- *
- * 与 model-export/lm/residual.py::ResidualLMStep.forward_step 逐行对齐：
- * - 输入 fsq_lm_hidden [B=1, hidden] F32 + input_embed [B=1, hidden] F32
- *   （ggml_set_input），residual_input = fsq_lm_hidden + input_embed；
- * - RoPE（post-rope 的 k 写 KV cache，torch 语义）后对 cache[0..position]
- *   做 GQA SDPA（单 token 无需 causal mask）；
- * - KV cache 静态定长 [D, max_length, nKV, B] F16，持久 backend buffer，
- *   图内经 ggml_cpy 写入槽位 view（sink 节点）；
- * - 输出 residual_hidden / mu 两个 F32 张量，mu 供阶段② UnifiedCFM。
- *
- * residual_lm 与 base_lm 同构（lm_config 深拷贝仅改 num_hidden_layers=6 /
- * vocab_size=0 → embed_tokens=Identity），图拓扑与 base-lm.cpp 逐节点一致。
+ * 单步输入为 fsq_lm_hidden + input_embed。8 层 MiniCPM 解码器使用
+ * 独立的持久 KV cache。末层输出 residual_hidden 与 fsq_lm_hidden
+ * 分别投影后相加，得到下一轮 DiT 的 mu。
  */
 
 #ifndef VOXCPM_RESIDUAL_LM_H
@@ -42,7 +31,7 @@ struct ResidualLMConfig {
     // 架构
     int hidden_size = 1024;
     int intermediate_size = 4096;
-    int n_layer = 6;  // voxcpm_lm_config_residual_num_hidden_layers
+    int n_layer = 8;  // voxcpm_lm_config_residual_num_hidden_layers
     int n_heads = 16;
     int n_kv_heads = 2;
     int head_dim = 64;
@@ -80,7 +69,7 @@ struct ResidualLMLayerWeights {
 };
 
 struct ResidualLMHeadWeights {
-    // mu 拼接（voxcpm.py L857-859：作用在 fsq 后的 lm_hidden 与 residual_hidden）
+    // mu 的两个带偏置投影
     ggml_tensor* lm_to_dit_w = nullptr;   // [hidden, hidden]  Q8_0
     ggml_tensor* lm_to_dit_b = nullptr;   // [hidden]          F16
     ggml_tensor* res_to_dit_w = nullptr;  // [hidden, hidden]  Q8_0
@@ -90,13 +79,12 @@ struct ResidualLMHeadWeights {
 struct ResidualLMOutputs {
     ggml_tensor* residual_hidden = nullptr;  // [hidden, 1] F32
     ggml_tensor* mu = nullptr;               // [hidden, 1] F32
-    // KV cache 写入节点（ggml_cpy 的 dst = 槽位 view），本图内无下游读取，
-    // 必须作为 sink expand 进图，否则下一步读不到本步写入
+    // 调用方将每层的 K/V 写入节点一并展开到计算图。
     std::vector<ggml_tensor*> sinks;
 };
 
 // =============================================================================
-// ResidualLMModel - 单步解码（residual_lm + mu 拼接）
+// ResidualLMModel - 单步解码（residual_lm + mu 投影求和）
 // =============================================================================
 
 class ResidualLMModel {
@@ -137,13 +125,13 @@ class ResidualLMModel {
      * forward_seq 自动使用影子集；forward_step（AR 单步 decode）恒用
      * layers_ 原指针，零影响。幂等；off 时为 no-op。
      */
-    bool ensure_seq_weights(VoxCPMBackend& backend);
+    bool ensure_seq_weights(VoxCPMBackend& backend, int seq_len = 0);
 
     /**
      * @brief 释放 forward_seq 影子权重集并回退 layers_（prefill 完成后调用）
      *
      * prefill 之后编排层只走 forward_step / forward_mu（恒用 layers_ /
-     * step 影子），seq 影子不再有任何读取方，立即归还可省数百 MB 常驻。
+     * step 影子），seq 影子不再有任何读取方，可释放其持久缓冲区。
      * 幂等；未派生时 no-op。
      *
      * @return 释放的字节数，0 = 无影子可放
@@ -154,10 +142,8 @@ class ResidualLMModel {
      * @brief 构建 forward_step / forward_mu 专用影子权重集（LM decode QC，
      *        见 seq-qc.h lm_qc_spec_from_env）
      *
-     * 读 VOXCPM_LM_QC* 环境（缺省 cpu_q4 启用 / cpu_q8 / off 关闭）。成功派生后
-     * forward_step / forward_mu 自动使用影子集（含 lm_to_dit/res_to_dit 两个
-     * mu 投影）；forward_seq（prefill）不受影响。幂等；off 时为 no-op。
-     * 影子集与 Q8_0 原权重并存，增约 60 MB（Q4_0）常驻内存。
+     * VOXCPM_LM_QC 控制单步影子权重。派生副本与原权重共存，
+     * 不影响 forward_seq。重复调用不会重新派生。
      */
     bool ensure_step_weights(VoxCPMBackend& backend);
 
@@ -183,10 +169,9 @@ class ResidualLMModel {
                                    int n_kv_max) const;
 
     /**
-     * @brief 仅 mu 拼接小图（M4 链每帧在 ③④ 单步之前计算）
+     * @brief 用 prefill 末位隐藏状态计算首帧 mu，后续由 forward_step 计算
      *
      * mu = lm_to_dit_proj(fsq_lm_hidden) + res_to_dit_proj(residual_hidden)
-     * （voxcpm.py L857-859，作用在上一帧的 fsq 后 lm_hidden 与 residual_hidden）
      *
      * @param ctx             VoxCPMContext（图上下文，no_alloc=true）
      * @param fsq_lm_hidden   [hidden, 1] F32（ggml_set_input 由调用方标记）
@@ -198,7 +183,7 @@ class ResidualLMModel {
     /**
      * @brief 全序列因果前向组图（阶段⑤' Prompt Prefill，T>1）
      *
-     * 与 base_lm 的 forward_seq 同构（6 层，末层 rms_norm 收尾，无 mu 拼接 ——
+     * 与 base_lm 的 forward_seq 同构（末层 rms_norm 收尾，
      * mu 由调用方按需对末位 hidden 另行计算）。KV cache 写入槽位
      * [n_past, n_past+T)。
      *
@@ -278,6 +263,8 @@ class ResidualLMModel {
     ResidualLMHeadWeights step_head_;
     ggml_context* step_ctx_ = nullptr;
     ggml_backend_buffer_t step_buffer_ = nullptr;
+    int seq_threads_ = 0;
+    bool repack_only_ = false;
     ggml_context* seq_ctx_ = nullptr;
     ggml_backend_buffer_t seq_buffer_ = nullptr;
 

@@ -1,6 +1,6 @@
 # VoxCPM1.5-0.5B CFG 蒸馏
 
-> 2026-12-19 起本目录面向 **VoxCPM1.5-0.5B**：教师 `/data/models/VoxCPM1.5`（8 层 DiT、patch 4、44.1 kHz AudioVAE）。代码迁移完成并通过冒烟，**训练数据为 K12 教材 TTS 音频（`k12_tts_out`，单一音色，161.7 小时）**，首个学生权重 `k12_single_v1` 已训出（验证 loss 0.0226），待 ASR 评测。VoxCPM-0.5B 的 140k 在役学生权重、v2 LMDB 和评测记录见[历史附录](#历史附录voxcpm-05b-v2)，不能复用。
+> 2026-12-19 起本目录面向 **VoxCPM1.5-0.5B**：教师 `/data/models/VoxCPM1.5`（8 层 DiT、patch 4、44.1 kHz AudioVAE）。代码迁移完成并通过冒烟，**训练数据为 K12 教材 TTS 音频（`k12_tts_out`，单一音色，161.7 小时）**，首个学生权重 `k12_single_v1` 已训出（验证 loss 0.0226），待 ASR 评测。[旧版蒸馏记录](../docs/voxcpm-0.5b-history.md#旧版蒸馏训练与评测)中的权重和缓存不能复用。
 
 蒸馏把 LocDiT 每个 Euler 步的有条件、无条件两路计算合成一路。VoxCPM1.5 每步序列为 9 列（1 个条件向量、4 个前缀位置、4 个带噪位置），官方版每步算 2 × 9 行，蒸馏后只算 9 行；生成一个音频 patch 仍用 10 步。历史 GPU 脚本的无克隆计时已移除。端侧合成与 RTF 使用 `tts-bin` 和克隆提示，固定 10 步、0.85 倍速，按[架构 §7.2](../docs/architecture.md#72-arm64-三核-cpu-基准)复测。
 
@@ -159,7 +159,6 @@ PYTHONPATH=. python scripts/train_voxcpm_distill.py \
 首步 loss 是学生（= 教师条件分支）与教师 CFG 组合场之间的 MSE，由教师和首批数据决定，与权重是否正确加载强相关。VoxCPM1.5 的基准：**K12 数据首步 loss 0.093**（验证集 20,152 个 patch 上的零初始化期望为 0.089）；五库混合语料冒烟时为 0.098。换语料时基准会在 ±10% 内浮动。
 
 - 新训练首步 loss 须与 0.093 相差不超过 ±10%，否则停训，检查 `--pretrained_path` 是否指向 `/data/models/VoxCPM1.5`、日志是否为 `matched=87 missing=4 unexpected=0`。
-- VoxCPM-0.5B v2 的"约 0.12、约 0.04 立即停训"不适用于 1.5。
 
 #### K12 v1 训练记录
 
@@ -262,48 +261,3 @@ Emilia 可用 `--min_dnsmos` 过滤低质量样本，默认关闭。其官方 va
 | 初始化和训练 | [cfg_mlp](voxcpm/modules/locdit/local_dit.py)、[训练脚本](scripts/train_voxcpm_distill.py)、[加载器](voxcpm/model/loader.py) |
 | 教师目标和学生采样 | [compute_cfg_distill_loss 与 distill_solver](voxcpm/modules/locdit/unified_cfm.py)、[生成参数传递](voxcpm/model/generation.py) |
 | 推理对比与评测生成 | [test_distill_inference.py](scripts/test_distill_inference.py)、[gen_cv3_audio.py](scripts/gen_cv3_audio.py) |
-
-## 历史附录：VoxCPM-0.5B v2
-
-以下记录只对应 VoxCPM-0.5B（patch 2、4 层 DiT、16 kHz、教师 `/data/models/VoxCPM-0.5B`），保留作校准依据和对照。在役学生权重 `/data/models/voxcpm1-0.5b-cfg-distill/voxcpm-dit-distill-v2-140k-best.safetensors`（55 张量）。
-
-**训练配置**：`--w 2.0 --batch_size 256 --num_iters 644640 --num_workers 16 --learning_rate 2.5e-5 --cfg_lr_mult 10 --warmup_steps 500 --t_sampling uniform`，单个余弦周期约 2 epoch，首步 loss 约 0.12（约 0.04 表示权重漏载）。单卡 B=256 约 21 it/s。v2 缓存共 82,513,240 个有效 patch，80,580 块，约 228 GB；整理后的 16 kHz wav 约 199 GB。
-
-**v2 评测（2026-10-16，CV3-Eval zero-shot，seed 42）**。中文看 CER，英文看 WER，均为百分数；SIM 和 DNSMOS 越高越好。
-
-| 权重 | 约合 epoch | zh CER | en WER | 均值 |
-|---|---:|---:|---:|---:|
-| 教师 | — | 3.39 | 3.81 | 3.60 |
-| 64k | 0.20 | **3.26** | 5.07 | 4.16 |
-| **140k** | **0.43** | 3.34 | **4.81** | **4.08** |
-| 320k | 1.00 | 3.39 | 5.10 | 4.24 |
-| final（644,640 步） | 2.00 | 3.43 | 5.00 | 4.21 |
-
-| 子集 | CER 或 WER（教师 / final） | 差值 | SIM（教师 / final） | DNSMOS（教师 / final） |
-|---|---:|---:|---:|---:|
-| zh（500） | 3.39 / 3.43 | +0.04 | 72.33 / 70.88 | 3.697 / 3.669 |
-| en（500） | 3.81 / 5.00 | +1.19 | 67.83 / 65.94 | 3.590 / 3.582 |
-| hard_zh（60） | 8.18 / 10.04 | +1.86 | 69.25 / 66.78 | 3.626 / 3.489 |
-| hard_en（64） | 5.77 / 10.43 | +4.66 | 64.91 / 64.05 | 3.684 / 3.638 |
-
-140k 补评：hard_zh CER 12.08 / SIM 65.28 / DNSMOS 3.423；hard_en WER 8.76 / 62.34 / 3.650。中英综合优先选 140k，相对教师中文低 0.05 个百分点、英文高 1.00 个百分点；英文和困难集始终弱于教师，怀疑与训练（ref_audio 配对率 97.8%，实际使用量未核对）和克隆推理的提示分布差异有关。
-
-**语料统计（2026-10-14）**：
-
-| 数据集 | 条数 | 时长(h) | speaker 数 | ref_audio 配对率 |
-|---|---:|---:|---:|---:|
-| AISHELL-3 | 63,262 | 63.2 | 174 | 99.9% |
-| LibriTTS (clean-100+360) | 142,863 | 243.2 | 1,147 | 99.8% |
-| VCTK | 84,128 | 78.6 | 104 | 100% |
-| WenetSpeech4TTS Premium | 407,492 | 949.9 | 44,886（视频级伪 speaker） | 95.8% |
-| emilia_en_hq | 178,991 | 494.7 | 8,434 | 98.2% |
-| **合计 train** | **875,093** | **1825.5** | | 97.8% |
-
-**更早的实验**：旧版使用约 69.7 万条样本，single 采用 140k 步、batch 256、学习率 5e-5；分阶段重启学习率后中文 CER 曾从 3.48 升至 3.64，因此 v2 沿用单周期调度，加入 Emilia，将英文占比从约 24% 提至 45%，并调低学习率。旧轮（`~/code/voxcpm-cv3-eval`，英文基线有 5 条静音失败）CER/WER：
-
-| 子集 | 基线 | 20k | 100k(两阶段) | 200k | refine(三阶段) | single |
-|---|---:|---:|---:|---:|---:|---:|
-| zh (500) | 3.40 | 3.48 | 3.64 | 3.66 | 3.42 | 3.41 |
-| en (500) | 4.49 | 5.10 | 4.94 | 5.13 | 5.56 | 5.12 |
-| hard_zh (60) | 8.20 | 10.00 | 9.44 | 11.59 | 12.23 | 10.76 |
-| hard_en (64) | 8.10 | 12.21 | 10.93 | 12.31 | 7.81 | 13.07 |

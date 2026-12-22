@@ -21,6 +21,7 @@
 
 #include <vector>
 
+#include "../prefill-matmul.h"
 #include "llama-model.h"
 
 struct ggml_context;
@@ -57,6 +58,7 @@ class llm_graph_context {
         return ctx_;
     }
 
+    mutable PrefillMatmul projection;
     // ---- 图级参数（每个图/每层前由驱动方设置）----
 
     // RoPE 位置张量：step = kv.pos_step；seq = pos_seq 的 [n_past, n_past+T) 前缀 view

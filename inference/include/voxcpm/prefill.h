@@ -43,6 +43,15 @@
 namespace voxcpm {
 
 class VoxCPMWeightStore;
+inline constexpr bool text_feature_zero(float x) {
+    return x >= -1e-6f && x <= 1e-6f;
+}
+struct AudioSuffix {
+    int begin = 0, count = 0;
+    const char* reason = "missing";
+};
+AudioSuffix audio_suffix(const std::vector<float>& text, const std::vector<float>& mask,
+                         const std::vector<float>& features, size_t width);
 
 // prefill 序列长度上限：
 constexpr int prefill_max_len = 512;
@@ -108,7 +117,7 @@ class PrefillModel {
      * @return 10 个输出 + KV sinks（调用方 ggml_set_output + build_forward_expand）
      */
     PrefillOutputs forward(VoxCPMContext& ctx, ggml_tensor* token_ids, ggml_tensor* text_mask, ggml_tensor* feat_mask,
-                           ggml_tensor* feat) const;
+                           ggml_tensor* feat, AudioSuffix audio = {}) const;
 
     const PrefillConfig& config() const {
         return config_;

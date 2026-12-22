@@ -1,17 +1,17 @@
 /**
  * @file llama-graph.cpp
- * @brief 精简版 llama.cpp src/llama-graph.cpp —— llm_graph_context 基本块 +
- *        llama_model_granite step/seq 前向
+ * @brief BaseLM 的 MiniCPM 解码器图，基于 llama.cpp 的 granite 实现。
  *
- * build_* 基本块的数值语义逐行对齐本项目 base-lm.cpp 的已验证实现（静态
- * KV cache sink 写入、前缀 view 零拷贝直读、kv_sync 排序边、swiglu_split、
- * permute(0,2,1,3) flash 约定布局），见各方法注释。
+ * prefill 通过 ggml_cpy 将 K/V 写入持久 cache 的槽位 view。
+ * 单步图通过 ggml_set_rows 写运行时位置，注意力读取固定长度的
+ * cache view，用前缀掩码屏蔽未写槽位，整张图可跨步复用。
  */
 
 #include "llama-graph.h"
 
 #include <cmath>
 
+#include "../p0-options.h"
 #include "ggml.h"
 #include "voxcpm/common.h"
 
@@ -57,9 +57,9 @@ ggml_tensor* llm_graph_context::build_qkv(ggml_tensor* x, const llama_layer& lay
                                           ggml_tensor** k, ggml_tensor** v) const {
     const auto& hp = hparams();
     // mul_mat → q:[n_head*D, T], k/v:[n_head_kv*D, T]（x: [H, T]）
-    *q = ggml_mul_mat(ctx_, layer.wq, x);
-    *k = ggml_mul_mat(ctx_, layer.wk, x);
-    *v = ggml_mul_mat(ctx_, layer.wv, x);
+    *q = projection.project(ctx_, layer.wq, x);
+    *k = projection.project(ctx_, layer.wk, x);
+    *v = projection.project(ctx_, layer.wv, x);
 
     // → [D, n_head, T, 1] / [D, n_head_kv, T, 1]（col-major 合法 reshape，
     // (d,h) ↔ head=h, dim=d）
@@ -92,22 +92,15 @@ ggml_tensor* llm_graph_context::build_attn_step(ggml_tensor* x, const llama_laye
     k = ggml_permute(ctx_, k, 0, 2, 1, 3);  // [D, 1, nKV, 1]
     v = ggml_permute(ctx_, v, 0, 2, 1, 3);  // [D, 1, nKV, 1]
 
-    // --- KV cache 写入（set_rows，槽位索引 = pos 运行期张量） ---
-    // set_rows 结果是 dst 的 view（数据落持久 cache buffer）；attention 直读
-    // 该结果 ⇒ 本步写→读依赖边天然成立，无需 upstream kv_sync 排序边（较旧
-    // 实现省 6 节点/层）。indices [1] I32：kernel 按 i02 % ne11 广播到全部
-    // nKV head 平面，K/V 分别落入 cache 槽位 pos。
+    // 位置索引广播到各 KV 头。set_rows 返回持久 cache 的 view，
+    // 注意力直接依赖写入结果，保证先写后读。
     ggml_tensor* k_store = ggml_set_rows(ctx_, kv_k, k, pos);
     ggml_tensor* v_store = ggml_set_rows(ctx_, kv_v, v, pos);
     sinks->push_back(k_store);
     sinks->push_back(v_store);
 
-    // --- attention：静态满长 view [0, n_kv_max) + mask 输入 ---
-    // 图拓扑与 position 解耦的关键：前缀长度改为构图期常量 n_kv_max，未写槽位
-    // 经 mask_step 输入置 -inf 屏蔽（exp(-inf)=0 精确归零，合法前缀的累加
-    // 顺序不变，与旧前缀 view 位精确等价）。cache 须由调用方 memset 0 初始化
-    // （掩码槽位做 0×V 累加，遇 Inf/NaN 位型会污染输出）。
-    // flash kernel 按 nb 步长索引，支持非连续视图（nb2 跨越未写槽位）。
+    // mask 将未写槽位置为 -inf。cache 仍须预先清零，避免 0×NaN 污染输出。
+    // view 的头间步长按实际容量 L 计算，不能用 n_kv_max 代替。
     const size_t elem = ggml_type_size(kv_k->type);
     const size_t nb1 = static_cast<size_t>(D) * elem;            // dim1 (seq) 步长
     const size_t nb2 = static_cast<size_t>(D) * L * elem;        // dim2 (nKV) 步长
@@ -163,10 +156,7 @@ ggml_tensor* llm_graph_context::build_attn_seq(ggml_tensor* x, const llama_layer
     sinks->push_back(k_write);
     sinks->push_back(v_write);
 
-    // kv_sync（上游同款）：把写入节点与 attention 输出连成数据依赖（×0 不改
-    // 数值）。仅分块 prefill（n_past>0，本期断言挡住）需要执行序双保险；
-    // n_past==0 时 attention 读图内新鲜 k/v 本无竞争，跳过省 5 节点/层 +
-    // 一次 [H,T] 全宽加法
+    // 完整 prefill 直接使用图内 K/V。只有读取既有前缀时才需要额外的写入依赖。
     ggml_tensor* attn_sync = nullptr;
     if (n_past > 0) {
         attn_sync = ggml_scale(
@@ -190,16 +180,16 @@ ggml_tensor* llm_graph_context::build_attn_seq(ggml_tensor* x, const llama_layer
     }
     // 输出 reshape 到 [nH*D, T] 喂 o_proj（FeatEncoder 全序列已验证的同款）
     attn = ggml_reshape_2d(ctx_, attn, nH * D, seq_len);
-    return ggml_mul_mat(ctx_, layer.wo, attn);  // [H, T]
+    return projection.project(ctx_, layer.wo, attn);  // [H, T]
 }
 
 ggml_tensor* llm_graph_context::build_ffn(ggml_tensor* cur, const llama_layer& layer) const {
     // SwiGLU 融合（GGML_OP_GLU，ggml_swiglu_split）：SiLU(gate)·up 单次遍历，
     // aarch64 下与分步 SILU+MUL 同用 ggml_v_silu/vmulq（bit 级一致），
     // 省一次 [inter,T] 全宽读写与一个节点同步
-    ggml_tensor* gate = ggml_mul_mat(ctx_, layer.ffn_gate, cur);
-    ggml_tensor* up = ggml_mul_mat(ctx_, layer.ffn_up, cur);
-    return ggml_mul_mat(ctx_, layer.ffn_down, ggml_swiglu_split(ctx_, gate, up));
+    ggml_tensor* gate = projection.project(ctx_, layer.ffn_gate, cur);
+    ggml_tensor* up = projection.project(ctx_, layer.ffn_up, cur);
+    return projection.project(ctx_, layer.ffn_down, ggml_swiglu_split(ctx_, gate, up));
 }
 
 // =============================================================================
@@ -255,6 +245,7 @@ ggml_tensor* llama_model_granite::forward_seq(ggml_context* ctx, const llama_mod
                                               ggml_tensor* inp, ggml_tensor* causal_mask, int seq_len, int n_past,
                                               std::vector<ggml_tensor*>& sinks) const {
     llm_graph_context gc(ctx, model);
+    gc.projection.enabled = p0_enabled("VOXCPM_PREFILL_FMLAL");
     gc.pos = kv.pos_seq;  // build_rope(seq) 内取 [n_past, n_past+T) 前缀 view
     gc.kv_k = kv.k[0];
     gc.kv_v = kv.v[0];
@@ -286,6 +277,11 @@ ggml_tensor* llama_model_granite::forward_seq(ggml_context* ctx, const llama_mod
         cur = ggml_add(ctx, inp_ffn, cur);
     }
 
+    const auto& p = gc.projection;
+    if (p.enabled)
+        std::fprintf(stderr,
+                     "[BaseLM] prefill_fmlal 1024x4096=%d 1024x1024=%d 1024x128=%d 4096x1024=%d casts=%d T=%d\n",
+                     p.hits[0], p.hits[1], p.hits[2], p.hits[3], p.casts, seq_len);
     return gc.build_norm(cur, model.output_norm);  // [n_embd, T] F32
 }
 

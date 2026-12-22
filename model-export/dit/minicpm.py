@@ -6,7 +6,6 @@
 与原实现的差异：
 - 去掉 forward_step / KV cache / embed_tokens（DiT 不需要）；
 - 去掉 use_mup 分支（lm_config.use_mup=False，残差直连）；
-- MiniCPMRMSNorm 去掉 debug print（原 model.py L38-40）；
 - MiniCPMLongRoPE 只保留 short_factor 路径并预计算 cos/sin 缓存
   （scaling_factor=1.0，见 dit/config.py 说明），逐位置数值与原实现一致；
 - Model.forward 只返回 hidden（原实现还返回每层 KV，DiT 场景不使用）。

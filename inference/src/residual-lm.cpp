@@ -1,22 +1,10 @@
 /**
  * @file residual-lm.cpp
- * @brief VoxCPM Residual LM 单步解码（阶段④）+ 全序列前向（阶段⑤' Prefill）
- *        GGML 实现
+ * @brief ResidualLM 的解码器和 DiT 条件投影。
  *
- * 逻辑逐行对齐 model-export/lm/residual.py::ResidualLMStep.forward_step（本仓
- * 导出实现）与原仓 voxcpm.py 自回归循环（_inference L895-899 + L857-859）。
- *
- * 与 base-lm.cpp 图拓扑逐节点一致（同一个 MiniCPMModel，仅层数 24→6、
- * 无 fsq/stop、双输入相加、输出换 mu 拼接）：
- * - 持久 KV cache：2*n_layer 个 F16 张量 [D, max_length, nKV, B]，独立
- *   backend buffer；图内经 ggml_cpy 写槽位 view（post-rope 的 k），作为
- *   sink 节点；
- * - attention 的 K/V 直读持久 cache 前缀视图 [0..position]（零拷贝，旧实现
- *   concat 物化整个前缀是长文 decode 的 O(L²) 流量瓶颈）；cache view 与写
- *   本步槽位的 cpy 间无天然依赖边，靠把 ×0 写入校验和广播加到 q 上建立
- *   排序边（flash 先写后读由拓扑序保证）；
- * - position 是构图期常量（槽位偏移 + 前缀长度），每步重建图；
- * - mu = lm_to_dit_proj(fsq_lm_hidden) + res_to_dit_proj(residual_hidden)。
+ * prefill 通过 ggml_cpy 将 K/V 写入持久 cache 的槽位 view。
+ * 单步图通过 ggml_set_rows 写运行时位置，注意力读取固定长度的
+ * cache view，用前缀掩码屏蔽未写槽位，整张图可跨步复用。
  */
 
 #include "voxcpm/residual-lm.h"
@@ -169,7 +157,7 @@ bool ResidualLMModel::load_from_store(const std::shared_ptr<VoxCPMWeightStore>& 
         if (!get(buf, &lw.down_proj)) return false;
     }
 
-    // mu 拼接两个投影（带 bias）
+    // mu 的两个带偏置投影
     if (!get("lm_to_dit_proj.weight", &head_.lm_to_dit_w)) return false;
     if (!get("lm_to_dit_proj.bias", &head_.lm_to_dit_b)) return false;
     if (!get("res_to_dit_proj.weight", &head_.res_to_dit_w)) return false;
@@ -386,27 +374,15 @@ ggml_tensor* ResidualLMModel::attention_step(ggml_context* ctx, ggml_tensor* x, 
     k = ggml_permute(ctx, k, 0, 2, 1, 3);  // [D, 1, nKV, 1]
     v = ggml_permute(ctx, v, 0, 2, 1, 3);  // [D, 1, nKV, 1]
 
-    // 当前步 K/V 下转 cache 类型（F16）：set_rows 内部走 from_float（F32→F16
-    // 标准逐行转换，与旧 cpy 路径同例程）；flash_attn_ext 支持 F32 q ×
-    // F16 K/V（与 base-lm.cpp 同款）
-
-    // --- KV cache 写入（set_rows，槽位索引 = pos 运行期张量） ---
-    // set_rows 结果是 dst 的 view（数据落持久 cache buffer）；attention 直读
-    // 该结果 ⇒ 本步写→读依赖边天然成立，无需旧实现的 kv_sync 排序边（省
-    // 6 节点/层）。indices [1] I32：kernel 按 i02 % ne11 广播到全部 nKV head
-    // 平面，K/V 分别落入 cache 槽位 pos。
+    // 位置索引广播到各 KV 头。set_rows 返回持久 cache 的 view，
+    // 注意力直接依赖写入结果，保证先写后读。
     ggml_tensor* k_store = ggml_set_rows(ctx, kv_k_[layer], k, pos_tensor_);
     ggml_tensor* v_store = ggml_set_rows(ctx, kv_v_[layer], v, pos_tensor_);
     sinks.push_back(k_store);
     sinks.push_back(v_store);
 
-    // --- attention：静态满长 view [0, n_kv_max) + mask 输入 ---
-    // 图拓扑与 position 解耦的关键：前缀长度改为构图期常量 n_kv_max，未写槽位
-    // 经 mask 输入置 -inf 屏蔽（exp(-inf)=0 精确归零，合法前缀的累加顺序不变，
-    // 与旧前缀 view 位精确等价；旧 concat/前缀 view 两代实现的取舍记录见
-    // attention_seq 同段注释）。cache 须由调用方 memset 0 初始化（掩码槽位
-    // 0×V 累加，遇 Inf/NaN 位型会污染输出）。
-    // flash kernel 按 nb 步长索引，支持非连续视图（nb2 跨越未写槽位）。
+    // mask 将未写槽位置为 -inf。cache 仍须预先清零，避免 0×NaN 污染输出。
+    // view 的头间步长按实际容量 L 计算，不能用 n_kv_max 代替。
     const size_t elem = ggml_type_size(kv_k_[layer]->type);
     const size_t nb1 = static_cast<size_t>(D) * elem;            // dim1 (seq) 步长
     const size_t nb2 = static_cast<size_t>(D) * L * elem;        // dim2 (nKV) 步长
@@ -498,8 +474,7 @@ ggml_tensor* ResidualLMModel::attention_seq(ggml_context* ctx, ggml_tensor* x, g
     sinks.push_back(k_write);
     sinks.push_back(v_write);
 
-    // kv_sync（上游同款）：仅分块 prefill（n_past>0，本期断言挡住）需要，
-    // n_past==0 时跳过省节点与一次 [H,T] 全宽加法（与 base-lm 同款）
+    // 完整 prefill 直接使用图内 K/V。只有读取既有前缀时才需要额外的写入依赖。
     ggml_tensor* attn_sync = nullptr;
     if (n_past > 0) {
         attn_sync = ggml_scale(
@@ -539,7 +514,7 @@ ggml_tensor* ResidualLMModel::decoder_layer_seq(ggml_context* ctx, ggml_tensor* 
 }
 
 // =============================================================================
-// forward_step - 单步解码组图（含 mu 拼接）
+// forward_step - 单步解码组图（含 mu 投影求和）
 // =============================================================================
 
 ResidualLMOutputs ResidualLMModel::forward_step(VoxCPMContext& ctx, ggml_tensor* fsq_lm_hidden,
@@ -552,7 +527,7 @@ ResidualLMOutputs ResidualLMModel::forward_step(VoxCPMContext& ctx, ggml_tensor*
     ggml_tensor* mask = ggml_view_2d(g, attn_mask_tensor_, n_kv_max, 1,
                                      static_cast<size_t>(config_.max_length) * ggml_type_size(GGML_TYPE_F16), 0);
 
-    // 与 residual.py::forward_step L120 一致：加法顺序 fsq_lm_hidden + input_embed
+    // 残差输入为 FSQ 输出与当前音频嵌入之和
     ggml_tensor* x = ggml_add(g, fsq_lm_hidden, input_embed);  // [H, 1] F32
     // 影子权重集（LM decode QC 派生）：未启用时恒用 layers_/head_ 原指针
     const bool use_step = !step_layers_.empty();
@@ -564,7 +539,7 @@ ResidualLMOutputs ResidualLMModel::forward_step(VoxCPMContext& ctx, ggml_tensor*
     out.residual_hidden = rms_norm(g, x, norm_weight_);
 
     // mu = lm_to_dit_proj(fsq_lm_hidden) + res_to_dit_proj(residual_hidden)
-    // （voxcpm.py L857-859，作用在 fsq 后的 lm_hidden 上 —— 注意不是残差输入）
+    // LM 投影只取 FSQ 输出，不能混入 input_embed。
     ggml_tensor* mu_lm = linear_bias(g, hd.lm_to_dit_w, hd.lm_to_dit_b, fsq_lm_hidden);
     ggml_tensor* mu_res = linear_bias(g, hd.res_to_dit_w, hd.res_to_dit_b, out.residual_hidden);
     out.mu = ggml_add(g, mu_lm, mu_res);
@@ -590,7 +565,10 @@ ggml_tensor* ResidualLMModel::forward_seq(VoxCPMContext& ctx, ggml_tensor* x, gg
     VOXCPM_ASSERT(seq_len > 1 && seq_len <= config_.max_length);
 
     // 影子权重集（QC 派生，prefill 专用）：forward_step 恒用 layers_ 原指针
-    const std::vector<ResidualLMLayerWeights>& lw_set = !seq_layers_.empty() ? seq_layers_ : layers_;
+    const bool use_shadow = !repack_only_ || seq_layer_paired(config_, seq_len, seq_threads_);
+    if (repack_only_ && seq_buffer_)
+        std::fprintf(stderr, "[ResLM] T=%d repack_only=%s\n", seq_len, use_shadow ? "paired" : "fallback-reduction");
+    const std::vector<ResidualLMLayerWeights>& lw_set = !seq_layers_.empty() && use_shadow ? seq_layers_ : layers_;
     for (int i = 0; i < config_.n_layer; ++i) {
         x = decoder_layer_seq(g, x, causal_mask, seq_len, n_past, lw_set[i], i, sinks);
     }
@@ -601,12 +579,19 @@ ggml_tensor* ResidualLMModel::forward_seq(VoxCPMContext& ctx, ggml_tensor* x, gg
 // ensure_seq_weights - forward_seq 影子权重集（QC，见 seq-qc.h）
 // =============================================================================
 
-bool ResidualLMModel::ensure_seq_weights(VoxCPMBackend& backend) {
+bool ResidualLMModel::ensure_seq_weights(VoxCPMBackend& backend, int seq_len) {
+    seq_threads_ = backend.n_threads();
     if (seq_ctx_ != nullptr) return true;  // 幂等
     if (!store_ || layers_.empty()) return false;
 
     const SeqQCSpec spec = seq_qc_spec_from_env();
+    repack_only_ = spec.repack_only;
     if (!spec.enable || !seq_qc_model_participates(spec.scope, "lm")) return true;
+    // 一次性 prefill 已知 T 时，在派生前排除不能逐位复现的矩阵。
+    if (repack_only_ && seq_len > 0 && !seq_layer_paired(config_, seq_len, seq_threads_)) {
+        std::fprintf(stderr, "[ResLM] T=%d fallback-reduction bytes=0 conversions=0\n", seq_len);
+        return true;
+    }
 
     // 影子层表：先整表拷贝原指针（norm 等 F16 1D 共享），2D 矩阵槽位由派生回写
     seq_layers_ = layers_;
@@ -626,8 +611,8 @@ bool ResidualLMModel::ensure_seq_weights(VoxCPMBackend& backend) {
         }
     }
 
-    const SeqQCResult r =
-        derive_seq_q8_0_shadow(backend, spec.scope, spec.layers, "ResLM", slots, &seq_ctx_, &seq_buffer_);
+    const SeqQCResult r = derive_seq_q8_0_shadow(backend, spec.scope, spec.layers, "ResLM", slots, &seq_ctx_,
+                                                 &seq_buffer_, spec.repack_only);
     if (r.derived == 0) {
         seq_layers_.clear();  // 无影子集：forward_seq 回退 layers_
     }

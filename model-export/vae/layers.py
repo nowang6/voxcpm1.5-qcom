@@ -1,11 +1,6 @@
 """AudioVAE 基础层，忠实复制自 VoxCPM1.5/voxcpm/modules/audiovae/audio_vae.py。
 
-对应关系（原文件行号）：
-    CausalConv1d          L20-27
-    CausalTransposeConv1d L30-37
-    snake / Snake1d       L49-64
-    CausalResidualUnit    L74-98    （kernel 形参未参与 pad 计算，pad 固定按 7 计算——
-                                     原实现如此，保持一致以保证 bit 级对齐）
+CausalResidualUnit 的 padding 固定按卷积核宽度 7 计算，与原实现一致。
 
 未搬入原文件中 decoder 路径未使用的层：
     WNConv1d / WNConvTranspose1d（非 causal 版本）、NoiseBlock

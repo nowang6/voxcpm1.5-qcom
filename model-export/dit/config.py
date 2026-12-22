@@ -1,4 +1,4 @@
-"""DiT（VoxCPMLocDiT）配置，字段取值对齐 VoxCPM1.5 的构造方式（voxcpm.py L168-181）。
+"""DiT（VoxCPMLocDiT）配置，字段取值对齐 VoxCPM1.5 的构造方式。
 
 原实现用 lm_config 深拷贝后覆写得到 decoder_config：
   hidden_size=1024, intermediate_size=4096, num_attention_heads=16,

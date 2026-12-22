@@ -27,8 +27,6 @@ struct AudioVAESnakeOpData {
 // 融合 snake 的 ggml custom1 回调
 void snake_fused_l2_custom(ggml_tensor* dst, const ggml_tensor* x, int ith, int nth, void* userdata);
 
-ggml_tensor* snake_activation(ggml_context* ctx, ggml_tensor* x, ggml_tensor* alpha, float eps = 1e-9f);
-
 // ===== 增量流式解码（VAE 版 KV cache）=====
 // decoder 全部卷积严格因果（零 lookahead），故每个带时间维的卷积只需缓存
 // 边界历史即可与离线整序列解码严格等价，每步只解新增 latent 帧。
@@ -56,6 +54,8 @@ struct AudioVAEStreamBank {
 // 图内接线：decode_stream 填充；state_in 为图输入张量，state_out 为
 // concat 尾段视图（set_output 钉住 view_src，compute 后 tensor_get 读取）。
 struct AudioVAEStreamWiring {
+    int split_sites = 0;
+    int fused_residual = 0, fused_overlap = 0;
     std::vector<ggml_tensor*> state_in;
     std::vector<ggml_tensor*> state_out;
 };
@@ -67,15 +67,6 @@ struct ResidualUnitWeights {
     ggml_tensor* snake2_alpha = nullptr;
     ggml_tensor* conv2_weight = nullptr;
     ggml_tensor* conv2_bias = nullptr;
-};
-
-struct EncoderBlockWeights {
-    ResidualUnitWeights res0;
-    ResidualUnitWeights res1;
-    ResidualUnitWeights res2;
-    ggml_tensor* snake_alpha = nullptr;
-    ggml_tensor* conv_weight = nullptr;
-    ggml_tensor* conv_bias = nullptr;
 };
 
 struct DecoderBlockWeights {
@@ -102,12 +93,6 @@ struct DecoderBlockWeights {
 };
 
 struct AudioVAEWeights {
-    ggml_tensor* encoder_block_0_weight = nullptr;
-    ggml_tensor* encoder_block_0_bias = nullptr;
-    std::vector<EncoderBlockWeights> encoder_blocks;
-    ggml_tensor* encoder_fc_mu_weight = nullptr;
-    ggml_tensor* encoder_fc_mu_bias = nullptr;
-
     ggml_tensor* decoder_model_0_weight = nullptr;
     ggml_tensor* decoder_model_0_bias = nullptr;
     ggml_tensor* decoder_model_1_weight = nullptr;
@@ -126,26 +111,20 @@ class AudioVAE {
     AudioVAE(const AudioVAE&) = delete;
     AudioVAE& operator=(const AudioVAE&) = delete;
 
-    /**
-     * @brief 加载权重。require_encoder=false 允许 decode-only 模型（统一 GGUF
-     *        仅含 audio_vae.decoder.*，无 encoder），跳过 encoder 权重加载。
-     */
-    bool load_from_store(const std::shared_ptr<VoxCPMWeightStore>& store, bool require_encoder = true);
+    // 统一 GGUF 仅包含 AudioVAE 解码权重。
+    bool load_from_store(const std::shared_ptr<VoxCPMWeightStore>& store);
 
-    std::vector<float> preprocess(std::vector<float> audio_data, int sample_rate = -1) const;
-
-    ggml_tensor* encode(VoxCPMContext& ctx, std::vector<float>& audio_data, int sample_rate = -1);
     ggml_tensor* decode(VoxCPMContext& ctx, ggml_tensor* z);
     void prepare_decode_inputs(VoxCPMBackend& backend) const;
 
     /**
      * @brief 构建 decoder 派生权重（幂等，首帧 decode 前调用一次）
      *
-     * 派生内容：convT 权重行重排拆半 W_A/W_B（Q4_0 字节级，行序 k 主序）、
+     * 派生内容：convT 权重重排为单次 GEMM 使用的 W_cat、
      * bias/alpha 的 F32 化、inv = 1/(alpha+eps)（折叠 snake 除法）。
      * 派生张量整体常驻 CPU buft 上的持久 buffer，服务 L2 decoder 图。
      */
-    bool ensure_derived_weights(VoxCPMBackend& backend);
+    bool ensure_derived_weights(VoxCPMBackend& backend, int alternate_threads = 0);
     ggml_tensor* lookup_derived(const std::string& key) const;
 
     // ---- 增量流式解码（默认 CPU 单图路径；--vae-window 走旧窗口模式）----
@@ -159,7 +138,7 @@ class AudioVAE {
      *
      * 同一 AudioVAE 可先后构建多张共存图（稳态 T=patch_size·N 图 + 预热 T=2·patch_size 小图）：
      * 本函数**不清空** depthwise_ops_/snake_ops_（custom op userdata 生命周期
-     * 覆盖所有存活图；decode()/encode() 入口的 clear 语义不变）。
+     * 覆盖所有存活图）。
      * @param w_out       状态接线存放处；nullptr 用内置稳态成员（stream_state_in_/out_）
      * @param sr_cond_out 非空时本图的 sr_bucket 输入张量写入 *sr_cond_out
      *        （且不触碰 last_decode_sr_cond_tensor_，调用方自行 tensor_set）；
@@ -185,17 +164,11 @@ class AudioVAE {
     const AudioVAEWeights& weights() const {
         return weights_;
     }
-    ggml_tensor* last_input_tensor() const {
-        return last_input_tensor_;
-    }
     ggml_tensor* last_decode_sr_cond_tensor() const {
         return last_decode_sr_cond_tensor_;
     }
     int32_t last_decode_sr_bucket() const {
         return last_decode_sr_bucket_;
-    }
-    const std::vector<float>& last_preprocessed_audio() const {
-        return last_preprocessed_audio_;
     }
     const void* shared_store_token() const {
         return shared_store_.get();
@@ -223,37 +196,10 @@ class AudioVAE {
     ggml_tensor* residual_unit_forward_l2(ggml_context* ctx, ggml_tensor* x, const ResidualUnitWeights& weights,
                                           int dilation, AudioVAEStreamWiring* w = nullptr, int site = -1) const;
 
-    ggml_tensor* causal_conv1d(ggml_context* ctx, ggml_tensor* x, ggml_tensor* weight, ggml_tensor* bias,
-                               int kernel_size, int stride, int dilation, int padding) const;
-
-    ggml_tensor* causal_conv1d_dw(ggml_context* ctx, ggml_tensor* x, ggml_tensor* weight, ggml_tensor* bias, int stride,
-                                  int dilation, int padding) const;
-
-    ggml_tensor* causal_transpose_conv1d(ggml_context* ctx, ggml_tensor* x, ggml_tensor* weight, ggml_tensor* bias,
-                                         int expected_kernel, int stride, int padding, int output_padding) const;
-
-    ggml_tensor* residual_unit_forward(ggml_context* ctx, ggml_tensor* x, const ResidualUnitWeights& weights,
-                                       int dilation) const;
-
-    ggml_tensor* encoder_block_forward(ggml_context* ctx, ggml_tensor* x, const EncoderBlockWeights& weights,
-                                       int stride) const;
-
-    ggml_tensor* decoder_block_forward(ggml_context* ctx, ggml_tensor* x, const DecoderBlockWeights& weights,
-                                       ggml_tensor* sr_bucket, int stride) const;
-    ggml_tensor* sample_rate_condition_forward(ggml_context* ctx, ggml_tensor* x,
-                                               const DecoderBlockWeights::SampleRateConditionWeights& weights,
-                                               ggml_tensor* sr_bucket) const;
-
-    ggml_tensor* encode_tensor(VoxCPMContext& ctx, ggml_tensor* audio) const;
-
-    bool load_encoder_weights(const VoxCPMWeightStore& store);
     bool load_decoder_weights(const VoxCPMWeightStore& store);
 
     AudioVAEConfig config_;
     AudioVAEWeights weights_;
-
-    ggml_context* weight_ctx_ = nullptr;
-    ggml_backend_buffer_t weight_buffer_ = nullptr;
 
     // Stage 2c 派生权重（decoder L2 图专用）：W_cat（convT 单 GEMM 权重）与
     // bias/alpha/inv/dw 的 F32 化，统一常驻一个 CPU ctx/buffer。
@@ -262,13 +208,16 @@ class AudioVAE {
         ggml_backend_buffer_t buffer = nullptr;
         std::map<std::string, ggml_tensor*> tensors;
         bool ready = false;
+        int threads = 0;
+        bool split_dw = false;
+        bool fuse = false;
+        std::vector<std::pair<ggml_context*, ggml_backend_buffer_t>> packed;
+        std::map<ggml_tensor*, ggml_tensor*> pointwise;
     };
     Derived derived_;
 
-    ggml_tensor* last_input_tensor_ = nullptr;
     ggml_tensor* last_decode_sr_cond_tensor_ = nullptr;
     int32_t last_decode_sr_bucket_ = 0;
-    std::vector<float> last_preprocessed_audio_;
 
     // 增量流式解码：图内状态张量与站点规格（decode_stream 构建时填充）
     mutable std::vector<ggml_tensor*> stream_state_in_;

@@ -10,6 +10,9 @@
 
 #include <cstdio>
 
+#include "ggml-cpu.h"
+#include "p0-options.h"
+#include "voxcpm/seq-qc.h"
 #include "voxcpm/weight-store.h"
 
 namespace voxcpm {
@@ -88,8 +91,24 @@ ggml_tensor* PrefillModel::build_causal_mask(ggml_context* ctx, ggml_tensor* pos
 // forward - 九步单图组图
 // =============================================================================
 
+AudioSuffix audio_suffix(const std::vector<float>& text, const std::vector<float>& mask,
+                         const std::vector<float>& features, size_t width) {
+    if (!width || text.size() != mask.size() || features.size() / width != mask.size() || features.size() % width)
+        return {0, 0, "shape"};
+    int begin = 0;
+    for (size_t i = 0; i < mask.size(); ++i) {
+        if (mask[i] == 1 && text[i] == 0) continue;
+        if (mask[i] != 0 || text[i] != 1) return {0, 0, "mask"};
+        if (i != static_cast<size_t>(begin)) return {0, 0, "non-contiguous"};
+        for (size_t j = 0; j < width; ++j)
+            if (!text_feature_zero(features[i * width + j])) return {0, 0, "nonzero-text"};
+        ++begin;
+    }
+    int count = static_cast<int>(mask.size()) - begin;
+    return {begin, count, count ? "suffix" : "no-audio"};
+}
 PrefillOutputs PrefillModel::forward(VoxCPMContext& ctx, ggml_tensor* token_ids, ggml_tensor* text_mask,
-                                     ggml_tensor* feat_mask, ggml_tensor* feat) const {
+                                     ggml_tensor* feat_mask, ggml_tensor* feat, AudioSuffix audio) const {
     ggml_context* g = ctx.raw_context();
     const int H = base_.config().hidden_size;
     const int T = static_cast<int>(feat->ne[2]);
@@ -103,9 +122,30 @@ PrefillOutputs PrefillModel::forward(VoxCPMContext& ctx, ggml_tensor* token_ids,
     PrefillOutputs out;
 
     // ① feat_embed = enc_to_lm_proj(feat_encoder(feat))
-    const FeatEncoderOutputs fo = feat_.forward_step(ctx, feat);  // [H, T]
-    out.feat_encoder_out = ggml_cont(g, fo.feat_hidden);          // 视图转连续，供对拍
+    const bool enabled = p0_enabled("VOXCPM_PREFILL_AUDIO_ONLY");
+    const bool valid = audio.begin >= 0 && audio.begin < T && audio.count == T - audio.begin;
+    int start = enabled && valid ? audio.begin : 0;
+    if (enabled && !valid) std::fprintf(stderr, "[Prefill] WARNING: AUDIO_ONLY 回退全长，原因=%s\n", audio.reason);
+    // 保留能复现全长图点积归约的最短后缀。
+    if (ggml_cpu_has_matmul_int8()) {
+        const int s = config_.patch_size + 1;
+        while (start > 0 && !feat_.suffix_matches(T * s, (T - start) * s)) --start;
+    }
+    std::fprintf(stderr, "[Prefill] audio_only=%s T=%d A=%d begin=%d encoded=%d columns=%d\n",
+                 !enabled                ? "off"
+                 : valid || !audio.count ? audio.reason
+                                         : "bounds",
+                 T, audio.count, audio.begin, T - start, (T - start) * (config_.patch_size + 1));
+    auto* input = start ? ggml_view_3d(g, feat, feat->ne[0], feat->ne[1], T - start, feat->nb[1], feat->nb[2],
+                                       start * feat->nb[2])
+                        : feat;
+    const auto fo = feat_.forward_step(ctx, input, true, T);
+    out.feat_encoder_out = ggml_cont(g, fo.feat_hidden);
     out.feat_embed = fo.curr_embed;
+    if (start) {
+        out.feat_encoder_out = ggml_pad_ext(g, out.feat_encoder_out, 0, 0, start, 0, 0, 0, 0, 0);
+        out.feat_embed = ggml_pad_ext(g, out.feat_embed, 0, 0, start, 0, 0, 0, 0, 0);
+    }
 
     // ② text_embed = embed_tokens(text_token) * scale_emb（use_mup=false → 1.0）
     ggml_tensor* text_embed = ggml_get_rows(g, embed_tokens_w_, token_ids);

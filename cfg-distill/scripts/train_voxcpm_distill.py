@@ -363,12 +363,8 @@ def main():
         sampler=sampler,
     )
 
-    # ---- 优化器：分层 LR（教师副本已在加载段挂好，恒为 base 权重） ----
-    # 主干从教师初始化、只需小步微调；零初始化的 cfg 嵌入需要快得多 的学习率。
-    # 冻结教师副本 + 学生全网络：回归目标静止，学生全容量（两个历史问题一次
-    # 解决：共享权重的自蒸馏目标随更新移动会发散；cfg-only 又欠拟合）。
-    # 按 requires_grad 过滤：teacher_estimator 挂到 student 上后也会出现在 named_parameters()
-    # 里（已冻结），不应进入优化器参数组。
+    # 主干从教师初始化，零初始化的 cfg_mlp 使用更高的学习率。
+    # teacher_estimator 也出现在 named_parameters() 中，按 requires_grad 排除冻结的教师。
     cfg_params = [pm for nm, pm in student.named_parameters() if "cfg_mlp" in nm and pm.requires_grad]
     base_params = [pm for nm, pm in student.named_parameters() if "cfg_mlp" not in nm and pm.requires_grad]
     assert cfg_params, "cfg_mlp params not found -- is init_cfg_embedding_zero() called?"

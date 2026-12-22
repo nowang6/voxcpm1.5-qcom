@@ -7,7 +7,7 @@
 #
 # 环境变量:
 #   EVAL_LANGS  子集列表，空格分隔（默认 "hard_zh hard_en zh en"，难集先跑便于早出结论）
-#   MODEL       models/ 下的 gguf 文件名（默认 voxcpm1-0.5b-distill-unified-q4_0.gguf）
+#   MODEL       models/ 下的 gguf 文件名（默认 dit_fsq_lm10，三组影子关闭）
 #   ASR_NJOBS   ASR 并行进程数，每进程一张 GPU（默认 2）
 #   RUNNERS     设备端并行 runner 数（默认 1）。>1 时 manifest 轮转拆 N 份，所有 runner 共享
 #               CPU5～7，输出到 out_i/，完成标记 ALL_DONE_i。
@@ -23,7 +23,7 @@ set -uo pipefail
 
 SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
 EVAL_DIR=$(cd "$SCRIPT_DIR/.." && pwd)
-MODEL=${MODEL:-voxcpm1-0.5b-distill-unified-q4_0.gguf}
+source "$SCRIPT_DIR/eval_config.sh" || exit 1
 EVAL_LANGS=${EVAL_LANGS:-"hard_zh hard_en zh en"}
 ASR_NJOBS=${ASR_NJOBS:-2}
 RUNNERS=${RUNNERS:-1}
@@ -49,16 +49,14 @@ parallel_fresh_start() {
     chunk=$(printf "/tmp/evalchunk_%02d" "$i")
     [ -f "$chunk" ] || continue
     adb push "$chunk" "$DEV_EVAL/eval_manifest_$i.tsv" >/dev/null || return 1
-    sed -e "s/__MODEL__/$MODEL/g" \
-        -e "s/__DIT_ENV__/$DIT_ENV/g" \
-        -e "s/__PREFILL_ENV__/$PREFILL_ENV/g" \
-        -e "s/__TIMESTEPS__/$TIMESTEPS/g" \
+    render_eval_runner \
         -e "s|eval_manifest.tsv|eval_manifest_$i.tsv|" \
         -e "s|\$EV/out/|\$EV/out_$i/|" \
         -e "s|ALL_DONE|ALL_DONE_$i|" \
-        "$SCRIPT_DIR/run_device.sh.tmpl" > "/tmp/run_eval_$i.gen.sh"
+        > "/tmp/run_eval_$i.gen.sh" || return 1
     adb push "/tmp/run_eval_$i.gen.sh" "$DEV_EVAL/run_eval_$i.sh" >/dev/null || return 1
   done
+  adb shell "echo '$parallel_campaign' > $DEV_EVAL/parallel.campaign" || return 1
   # 确保 root（已 root 则跳过，避免 adb root 重启 adbd 造成后续 adb 瞬时离线）。
   # 放在推送之前，给 adbd 重启留出恢复时间。
   if [ "$(adb shell 'id -u' 2>/dev/null | tr -d '\r')" != "0" ]; then
@@ -80,15 +78,6 @@ parallel_fresh_start() {
   done
   [ -n "$started" ] && echo "[$lang] runner 已启动" || { echo "[$lang] runner 启动失败（设备端进程可能仍在跑，重跑本脚本可续等）"; return 1; }
 }
-
-# 与 device_eval.sh 默认一致，供 parallel_fresh_start 内 sed 使用
-DIT_QC=${DIT_QC:-cpu_q4}
-DIT_QC_SCOPE=${DIT_QC_SCOPE:-mlp}
-DIT_QC_LAYERS=${DIT_QC_LAYERS-}
-PREFILL_QC=${PREFILL_QC:-cpu_q8}
-TIMESTEPS=${TIMESTEPS:-10}
-DIT_ENV=${DIT_QC:+VOXCPM_DIT_QC=$DIT_QC}${DIT_QC_SCOPE:+ VOXCPM_DIT_QC_SCOPE=$DIT_QC_SCOPE}${DIT_QC_LAYERS:+ VOXCPM_DIT_QC_LAYERS=$DIT_QC_LAYERS}
-PREFILL_ENV=${PREFILL_QC:+VOXCPM_PREFILL_QC=$PREFILL_QC}
 
 echo "=== 全量评测 | MODEL=$MODEL | 子集=[$EVAL_LANGS] | RUNNERS=$RUNNERS | 结果根=$RESULTS_ROOT"
 
@@ -113,8 +102,13 @@ for lang in $EVAL_LANGS; do
   out=$(adb shell "pgrep -f '[r]un_eval.sh'" 2>/dev/null) && [ -n "$out" ] && running=1
   done_ct=$(adb shell "ls -d $DEV_EVAL/ALL_DONE_* 2>/dev/null | wc -l" 2>/dev/null | tr -d '\r')
   para_residue=""
-  out=$(adb shell "ls -d $DEV_EVAL/out_* $DEV_EVAL/ALL_DONE_* 2>/dev/null" 2>/dev/null) && [ -n "$out" ] && para_residue=1
+  out=$(adb shell "for f in $DEV_EVAL/out_* $DEV_EVAL/ALL_DONE_*; do if [ -e \"\$f\" ]; then echo yes; break; fi; done") || exit 1
+  [ -n "$out" ] && para_residue=1
 
+  parallel_campaign="$(eval_campaign "$lang")-$RUNNERS"
+  if [ "$RUNNERS" -gt 1 ] && [ -n "$para_residue" ]; then
+    check_parallel_campaign "$lang" "$RUNNERS" "$parallel_campaign" || exit 1
+  fi
   if [ "$n_local" -ge "$total" ]; then
     echo "[$lang] 本地已有 $n_local/$total wavs，跳过设备端生成"
   elif [ "$RUNNERS" -le 1 ] && [ -n "$all_done_remote" ] && [ "$dev_md5" = "$local_md5" ]; then
@@ -177,8 +171,8 @@ for lang in $EVAL_LANGS; do
   if [ "$RUNNERS" -gt 1 ]; then
     adb shell "ls $DEV_EVAL/out_*/*.wav 2>/dev/null" 2>/dev/null | tr -d '\r' | while read -r f; do
       base=$(basename "$f")
-      [ -f "$RESULTS_ROOT/zero_shot/$lang/wavs/$base" ] || adb pull "$f" "$RESULTS_ROOT/zero_shot/$lang/wavs/$base" >/dev/null
-    done
+      [ -f "$RESULTS_ROOT/zero_shot/$lang/wavs/$base" ] || adb pull "$f" "$RESULTS_ROOT/zero_shot/$lang/wavs/$base" >/dev/null || exit 1
+    done || exit 1
     adb shell "rm -rf $DEV_EVAL/out_* $DEV_EVAL/ALL_DONE_* $DEV_EVAL/eval_manifest_*.tsv $DEV_EVAL/run_eval_*.sh" >/dev/null 2>&1 || true
   else
     bash "$SCRIPT_DIR/device_eval.sh" pull || exit 1

@@ -23,7 +23,7 @@
   （randn pred_feat），比较 feat_encoder 输出与 curr_embed（AR 单步口径
   [B,1,4,64] 与 prompt 预填口径 [B,T,4,64] 两种形状）；
 - 腿 6 Prompt Prefill：本仓 PromptPrefill（unified.safetensors，含
-  embed_tokens）vs 原仓 voxcpm.py L757-854 的九步 prefill（base_lm +
+  embed_tokens）vs 原仓 voxcpm.py 的九步 prefill（base_lm +
   residual_lm 全序列因果 + fsq 回混 + fill_caches），输入为 mock
   （randn text_ids + randn prompt latent；含 T_a=0 无 prompt 口径），
   比较全部中间量与两套 KV cache，并做 prefill→单步缝合检查。
@@ -97,7 +97,7 @@ def verify_vae_decoder(device: str = "cpu") -> float:
 
 
 def build_orig_estimator() -> torch.nn.Module:
-    """原仓库 VoxCPMLocDiT：decoder_config = lm_config 深拷贝 + dit_config 覆写（voxcpm.py L168-181）。
+    """原仓库 VoxCPMLocDiT：decoder_config = lm_config 深拷贝 + dit_config 覆写。
 
     load_state_dict 会把 bf16 权重 copy_ 进 fp32 参数（无损），与本仓导出权重逐位一致。
     """
@@ -279,7 +279,7 @@ def verify_base_lm(device: str = "cpu") -> float:
 def build_orig_residual_lm_parts(device: str = "cpu"):
     """原仓库 Residual LM 单步解码：MiniCPMModel(8 层) + mu 投影相加两个 proj。
 
-    对齐 voxcpm.py L151-156：lm_config 深拷贝仅改 num_hidden_layers=
+    对齐 voxcpm.py：lm_config 深拷贝仅改 num_hidden_layers=
     config.residual_lm_num_layers、vocab_size=0（→ embed_tokens=Identity，
     checkpoint 中亦无该权重）；其余结构与 base_lm 完全一致。
     """
@@ -374,7 +374,7 @@ def verify_residual_lm(device: str = "cpu") -> float:
 def build_orig_feat_encoder(device: str = "cpu"):
     """原仓库 Feature Encoder：VoxCPMLocEnc + enc_to_lm_proj。
 
-    对齐 voxcpm.py L158-166：encoder_config = lm_config 深拷贝后覆写
+    对齐 voxcpm.py：encoder_config = lm_config 深拷贝后覆写
     hidden_size/intermediate_size/num_attention_heads/num_hidden_layers=4、
     vocab_size=0（→ embed_tokens=Identity），其余（GQA/RoPE/rms_norm_eps）
     继承 lm_config；input_dim = config.json feat_dim(64)。
@@ -452,7 +452,7 @@ def verify_feat_encoder(device: str = "cpu") -> float:
 def verify_prefill(device: str = "cpu") -> float:
     """腿 6：Prompt Prefill 对拍（mock 输入：randn text_ids + randn prompt latent）。
 
-    逐行复刻 voxcpm.py L757-854 的 prefill 九步（feat_embed → embed×scale_emb
+    逐行复刻 voxcpm.py 的 prefill 九步（feat_embed → embed×scale_emb
     → mask 回混 → base_lm 全序列因果 → fill_caches → fsq 全位置回混 → 末位
     hidden → residual_inputs → residual_lm 全序列 → fill_caches），比较全部
     中间量、两套 KV cache，并做 prefill→单步缝合检查（风险最高接缝）。
@@ -477,10 +477,10 @@ def verify_prefill(device: str = "cpu") -> float:
     orig_res.setup_cache(1, max_length, torch.device(device), torch.float32)
 
     def orig_prefill(text_token, text_mask, feat, feat_mask):
-        """原仓 prefill 九步（对照 voxcpm.py L757-854 逐行）。"""
+        """原仓 prefill 九步。"""
         feat_embed = orig_enc(feat)
         feat_embed = orig_enc_proj(feat_embed)
-        scale_emb = 1.0  # use_mup=False（voxcpm.py L797-800）
+        scale_emb = 1.0  # use_mup=False
         text_embed = orig_base.embed_tokens(text_token) * scale_emb
         combined_embed = text_mask.unsqueeze(-1) * text_embed + feat_mask.unsqueeze(-1) * feat_embed
 

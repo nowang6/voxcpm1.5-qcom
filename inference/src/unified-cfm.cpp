@@ -306,7 +306,7 @@ bool LocDiTModel::ensure_derived_weights(VoxCPMBackend& backend) {
     }
 
     // sinusoidal freq table: freqs[i] = exp(-log(10000) * (i % half) / (half - 1))
-    // 用于 time_embedding 内 mul（与 dit.py:32-34 完全一致）
+    // 用于 time_embedding 内 mul
     {
         std::vector<float> freqs(H);
         const float base = std::log(10000.0f) / static_cast<float>(half_H - 1);
@@ -318,7 +318,7 @@ bool LocDiTModel::ensure_derived_weights(VoxCPMBackend& backend) {
 
     // RoPE freq_factors：值为 rope_short_factor 自身（长度 = half_D）
     // ggml_rope_ext 内部会执行 theta[i] = p * inv_freq[i] / c[i]
-    // 与 PyTorch minicpm.py:69-73 等价：freqs[p, i] = p * inv_freq[i] / ext_factor[i]
+    // freqs[p, i] = p * inv_freq[i] / ext_factor[i]
     if (config_.rope_short_factor.size() != static_cast<size_t>(half_D)) {
         std::fprintf(stderr, "[LocDiT] rope_short_factor size=%zu, expected %d\n", config_.rope_short_factor.size(),
                      half_D);
@@ -389,13 +389,9 @@ bool LocDiTModel::ensure_derived_weights(VoxCPMBackend& backend) {
             const char* layers_env = std::getenv("VOXCPM_DIT_QC_LAYERS");
             const std::string layers = layers_env ? layers_env : "";
 
-            // 子集 scope（attn/mlp）时按补集双 pass，保证"全部 repack"不变量：
-            // scope 外张量若留在文件 Q8_0/F16，mul_mat 走通用 vec_dot 慢路径
-            // （非 I8MM repack），实测 q4 mlp + 未 repack attn 混排 dit 反而
-            // 67.6→118+ ms/帧。请求 q4 → 补集采用 Q8-preference：Q8/F16 源
-            // 派生 Q8，已有 Q4 源保持 Q4 并同样 repack（mixed 模型 q/o-Q4 +
-            // k/v-Q8 由此共存）；请求 q8 → 补集仍同策略。顶层 7 个小 GEMM
-            // 不属 attn/mlp 分类，子集模式单独走 Q8-preference pass。
+            // 蒸馏精度保护优先，只重排已有的 Q8_0 MLP 矩阵。
+            // 其余模型请求局部 Q4 时，补集和顶层投影分别走 Q8 优先的重排路径，
+            // 避免未重排的矩阵回退到通用 vec_dot。
             std::vector<SeqQCResult> passes;
             std::vector<std::pair<ggml_context*, ggml_backend_buffer_t>> pass_pairs;
             auto run_pass = [&](std::vector<SeqQCSlot> slots, bool pass_q4, const std::string& pass_scope) {
@@ -465,10 +461,8 @@ bool LocDiTModel::ensure_derived_weights(VoxCPMBackend& backend) {
                 .no_alloc = true,
             });
             if (sctx != nullptr) {
-                // t 序列必须逐位复刻 forward 的累减路径（t -= dt 与 a-(a-b)≠b：
-                // 直接取 t_span[k] 会差 1ulp，经 AR 混沌放大改变 stop 时机/帧数——
-                // it3c 实证）。标量一律用 arange 常量节点（与 forward_single_step
-                // 内联路径同构，t/w 值烙进图 op 参数，无运行期输入张量）。
+                // 按 forward 的 t -= dt 顺序生成时间点。直接索引 t_span 可能相差
+                // 1 ULP，误差累积会改变停止帧。将 t 和 w 编入 arange 常量节点。
                 std::vector<float> t_host(n_steps);
                 {
                     float t = t_span[0];
@@ -561,7 +555,6 @@ ggml_tensor* LocDiTModel::apply_rope(ggml_context* ctx, ggml_tensor* q,
     if (q == nullptr) return q;
     // DiT 总是 short_factor（seq ≤ rope_original_max）
     // ggml_rope_ext 公式：theta = positions[i] * powf(base, -2i/n_dims) / c[i]
-    // 与 minicpm.py:69-73 等价。
     const int D = config_.head_dim;
     ggml_tensor* pos = ggml_view_1d(ctx, pos_tensor_, seq_len, 0);
 
@@ -648,7 +641,7 @@ ggml_tensor* LocDiTModel::decoder_layer(ggml_context* ctx, ggml_tensor* x, int s
 }
 
 ggml_tensor* LocDiTModel::sinusoidal_embedding(ggml_context* ctx, ggml_tensor* scalar) const {
-    // 与 dit.py:28-35 一致：emb = scale * x.unsqueeze(1) * freqs.unsqueeze(0)
+    // emb = scale * x.unsqueeze(1) * freqs.unsqueeze(0)
     // 然后 cat(sin, cos, dim=-1) → [B, H]
     const int H = config_.hidden_size;
     const int half_H = H / 2;

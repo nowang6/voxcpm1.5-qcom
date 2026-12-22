@@ -2,7 +2,7 @@
  * @file config.h
  * @brief AudioVAE Configuration
  *
- * Configuration structure for the AudioVAE encoder/decoder.
+ * 推理端只构建解码器，保留编码端下采样率用于校验每帧采样点数。
  */
 
 #ifndef VOXCPM_CONFIG_H
@@ -22,10 +22,6 @@ namespace voxcpm {
 /**
  * @brief AudioVAE Configuration
  *
- * AudioVAE is a variational autoencoder for audio processing:
- * - Encoder: Audio waveform -> Latent representation (64-dim)
- * - Decoder: Latent representation -> Audio waveform
- *
  * Key parameters:
  * - encoder_rates: Downsampling factors for each encoder block
  *   hop_length = product of encoder_rates (e.g., 2*3*6*7*7 = 1764)
@@ -35,7 +31,6 @@ struct AudioVAEConfig {
     // 以下默认值为 VoxCPM1.5 的配置，仅用于默认构造；统一模型 GGUF 会用
     // voxcpm_audio_vae_config_* 覆盖。
     // Dimensions
-    int encoder_dim = 64;    // encoder channel dimension
     int latent_dim = 64;     // Latent space dimension
     int decoder_dim = 2048;  // decoder channel dimension
 
@@ -81,13 +76,6 @@ struct AudioVAEConfig {
     }
 
     /**
-     * @brief Get number of encoder blocks
-     */
-    int num_encoder_blocks() const {
-        return static_cast<int>(encoder_rates.size());
-    }
-
-    /**
      * @brief Get number of decoder blocks
      */
     int num_decoder_blocks() const {
@@ -109,21 +97,6 @@ struct AudioVAEConfig {
             ++bucket;
         }
         return bucket;
-    }
-
-    /**
-     * @brief Calculate encoder channel progression
-     * e.g., 64 -> 128 -> 256 -> 512 -> 1024 -> 2048 for 5 blocks
-     */
-    std::vector<int> encoder_channels() const {
-        std::vector<int> channels;
-        channels.push_back(encoder_dim);
-        int ch = encoder_dim;
-        for (size_t i = 0; i < encoder_rates.size(); i++) {
-            ch *= 2;
-            channels.push_back(ch);
-        }
-        return channels;
     }
 
     /**

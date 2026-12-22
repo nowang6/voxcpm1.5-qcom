@@ -85,3 +85,20 @@ if [[ -f ../models/$qat ]]; then
   if (MODEL=$qat PREFILL_QC=cpu_q8; source scripts/qc_env.sh); then exit 1; fi
 fi
 if (MODEL=unknown-no-local-copy.gguf; source scripts/qc_env.sh); then exit 1; fi
+
+(
+  MODEL=${MODEL/q4_0/dit_fsq_lm10-f16-q4_0}
+  PREFILL_QC=repack_only
+  source scripts/qc_env.sh
+  [[ $QC_ENV == *DIT_QC=off*PREFILL_QC=repack_only*LM_QC=off* ]]
+)
+if (LM_QC=repack_only; source scripts/qc_env.sh); then exit 1; fi
+if (MODEL=${MODEL/q4_0/dit_fsq_lm10-f16-q4_0} PREFILL_QC=cpu_q8; source scripts/qc_env.sh); then exit 1; fi
+(
+  QC_ENV='VOXCPM_PREFILL_AUDIO_ONLY=on VOXCPM_VAE_REPACK=q8 VOXCPM_VAE_STREAM_DW=on'
+  source scripts/qc_env.sh
+  [[ $QC_ENV == *PREFILL_AUDIO_ONLY=on*VAE_REPACK=q8*VAE_STREAM_DW=on* ]]
+)
+for invalid in VAE_FUSE=true VAE_REPACK=q88 UNKNOWN=on PREFILL_QC=xxx LM_QC_SCOPE=foo DIT_QC_LAYERS=1,,2; do
+  if (QC_ENV="VOXCPM_$invalid"; source scripts/qc_env.sh); then exit 1; fi
+done

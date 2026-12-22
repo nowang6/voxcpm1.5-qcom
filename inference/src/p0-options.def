@@ -1,0 +1,6 @@
+P0(PREFILL_QC, "off|cpu_q8|repack_only")
+P0(PREFILL_AUDIO_ONLY, "off|on")
+P0(PREFILL_FMLAL, "off|on")
+P0(VAE_REPACK, "off|q4|q8|all")
+P0(VAE_STREAM_DW, "off|on")
+P0(VAE_FUSE, "off|on")
