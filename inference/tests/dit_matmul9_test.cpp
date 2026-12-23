@@ -15,6 +15,78 @@
 using namespace voxcpm;
 namespace {
 using Shape = std::pair<int, int>;
+// 端到端比较 Gate/Up、SwiGLU 和 Down，同时验证共享节点与回退条件。
+bool check_mlp(int threads) {
+    VoxCPMBackend backend(threads);
+    VoxCPMContext weights(ContextType::Graph, 64, 64), graph(ContextType::Graph, 128, 128);
+    auto* ctx = graph.raw_context();
+    auto* x = graph.new_tensor_2d(GGML_TYPE_F32, 1024, 9);
+    ggml_set_input(x);
+    auto* gate = weights.new_tensor_2d(GGML_TYPE_Q8_0, 1024, 4096);
+    auto* up = weights.new_tensor_2d(GGML_TYPE_Q8_0, 1024, 4096);
+    auto* down = weights.new_tensor_2d(GGML_TYPE_Q8_0, 4096, 1024);
+    auto fused = [&](ggml_tensor* input, bool student = true, bool protect = true) {
+        return dit9_q8_mlp(ctx, gate, up, down, input, student, protect);
+    };
+    setenv("VOXCPM_DIT_Q8_FUSE9", "on", 1);
+    if (fused(x)) return false;
+    if (!dit9_q8_enabled()) return true;
+    auto* buft = backend.cpu_repack_buffer_type();
+    if (!buft) return false;
+    std::unique_ptr<ggml_backend_buffer, decltype(&ggml_backend_buffer_free)> buffer(
+        ggml_backend_alloc_ctx_tensors_from_buft(weights.raw_context(), buft), ggml_backend_buffer_free);
+    if (!buffer) return false;
+    ggml_backend_buffer_set_usage(buffer.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
+    std::mt19937 rng(123);
+    auto sample = [&]() { return (int(rng() >> 8) - 8388608) / 8388608.f; };
+    for (auto* w : {gate, up, down}) {
+        std::vector<float> values(ggml_nelements(w));
+        for (auto& v : values) v = sample() / 32;
+        std::vector<uint8_t> bytes(ggml_nbytes(w));
+        ggml_quantize_chunk(w->type, values.data(), bytes.data(), 0, w->ne[1], w->ne[0], nullptr);
+        backend.tensor_set(w, bytes.data(), 0, bytes.size());
+    }
+    dit_row_split_reset_for_test();
+    dit_row_split_configure(DitRowSplitMode::kAuto, true);
+    if (fused(x, false) || fused(x, true, false) || fused(graph.new_tensor_2d(GGML_TYPE_F32, 1024, 8))) return false;
+    unsetenv("VOXCPM_DIT_Q8_FUSE9");
+    if (fused(x)) return false;
+    setenv("VOXCPM_DIT_Q8_FUSE9", "on", 1);
+    auto* fast = fused(x);
+    if (!fast || fast->src[0]->src[0]->src[0] != fast->src[0]->src[1]->src[0]) return false;
+    auto* ref = ggml_mul_mat(ctx, down, ggml_swiglu_split(ctx, ggml_mul_mat(ctx, gate, x), ggml_mul_mat(ctx, up, x)));
+    ggml_set_output(ref);
+    ggml_set_output(fast);
+    auto* g = graph.new_graph();
+    graph.build_forward(g, ref);
+    graph.build_forward(g, fast);
+    backend.reserve_compute_memory(g, "mlp9");
+    std::vector<float> input(1024 * 9), a(input.size()), b(input.size());
+    for (int test = 0; test < 4; test++) {
+        if (test == 2 && threads == 3) {
+            for (int nb : {32, 128}) {
+                int rows = 32768 / nb;
+                int64_t bounds[] = {0, rows / 4, rows / 2, rows};
+                if (!dit_row_split_force_for_test(nb, rows, threads, bounds)) return false;
+            }
+        }
+        for (auto& v : input) v = test == 0 ? 0.f : sample();
+        if (test == 2) input[8 * 1024 + 31] = 200.f;
+        if (test == 3)
+            for (size_t i = 0; i < input.size(); ++i) input[i] = i % 32 == 0 ? 127.f : float(i % 31) - 15.5f;
+        backend.alloc_graph(g, "mlp9");
+        backend.tensor_set(x, input.data(), 0, ggml_nbytes(x));
+        if (backend.compute(g) != GGML_STATUS_SUCCESS) return false;
+        backend.tensor_get(ref, a.data(), 0, ggml_nbytes(ref));
+        backend.tensor_get(fast, b.data(), 0, ggml_nbytes(fast));
+        for (size_t i = 0; i < a.size(); ++i)
+            if (!std::isfinite(a[i]) || std::memcmp(&a[i], &b[i], 4)) {
+                std::fprintf(stderr, "mlp9 threads=%d case=%d i=%zu ref=%a actual=%a\n", threads, test, i, a[i], b[i]);
+                return false;
+            }
+    }
+    return true;
+}
 // 蒸馏 DiT 的四种 F16 九列形状；Q8 内核只在其中两种 MLP 形状上启用。
 constexpr Shape kShapes[] = {{1024, 128}, {1024, 1024}, {1024, 4096}, {4096, 1024}};
 // 回退判定与 m 无关，省掉重复的 1024x1024。
@@ -182,6 +254,10 @@ int main() {
     unsetenv("VOXCPM_DIT_FMLAL");
     std::fprintf(stderr, "FMLAL=%d I8MM=%d\n", dit9_f16_enabled(), dit9_q8_enabled());
     unsetenv("VOXCPM_DIT_F16_PACK9");
+    for (int threads : {1, 2, 3})
+        if (!check_mlp(threads)) return 1;
+    if (dit9_q8_enabled()) std::fprintf(stderr, "mlp9: 12 fused cases bitwise equal\n");
+    unsetenv("VOXCPM_DIT_Q8_FUSE9");
     for (int threads : {1, 2, 3})
         for (auto [k, m] : kShapes)
             for (bool q8 : {false, true}) {

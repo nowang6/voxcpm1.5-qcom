@@ -108,11 +108,11 @@ if (MODEL=unknown-no-local-copy.gguf; source scripts/qc_env.sh); then exit 1; fi
 if (LM_QC=repack_only; source scripts/qc_env.sh); then exit 1; fi
 if (MODEL=${MODEL/q4_0/dit_fsq_lm10-f16-q4_0} PREFILL_QC=cpu_q8; source scripts/qc_env.sh); then exit 1; fi
 (
-  QC_ENV='VOXCPM_PREFILL_AUDIO_ONLY=on VOXCPM_VAE_REPACK=q8 VOXCPM_VAE_STREAM_DW=on VOXCPM_VAE_Q8_LANE=on VOXCPM_FEAT_MATMUL5=on VOXCPM_DIT_F16_PACK9=on'
+  QC_ENV='VOXCPM_PREFILL_AUDIO_ONLY=on VOXCPM_VAE_REPACK=q8 VOXCPM_VAE_STREAM_DW=on VOXCPM_VAE_Q8_LANE=on VOXCPM_FEAT_MATMUL5=on VOXCPM_DIT_F16_PACK9=on VOXCPM_DIT_Q8_FUSE9=on'
   source scripts/qc_env.sh
-  [[ $QC_ARGS == *PREFILL_AUDIO_ONLY=on*VAE_REPACK=q8*VAE_STREAM_DW=on*VAE_Q8_LANE=on*FEAT_MATMUL5=on*DIT_F16_PACK9=on* ]]
+  [[ $QC_ARGS == *PREFILL_AUDIO_ONLY=on*VAE_REPACK=q8*VAE_STREAM_DW=on*VAE_Q8_LANE=on*FEAT_MATMUL5=on*DIT_F16_PACK9=on*DIT_Q8_FUSE9=on* ]]
 )
-for invalid in DIT_F16_PACK9=bad FEAT_MATMUL5=all VAE_Q8_LANE=yes VAE_FUSE=true VAE_REPACK=q88 UNKNOWN=on PREFILL_QC=xxx LM_QC_SCOPE=foo DIT_QC_LAYERS=1,,2; do
+for invalid in DIT_Q8_FUSE9=bad DIT_F16_PACK9=bad FEAT_MATMUL5=all VAE_Q8_LANE=yes VAE_FUSE=true VAE_REPACK=q88 UNKNOWN=on PREFILL_QC=xxx LM_QC_SCOPE=foo DIT_QC_LAYERS=1,,2; do
   if (QC_ENV="VOXCPM_$invalid"; source scripts/qc_env.sh); then exit 1; fi
 done
 for repack in off q4; do
@@ -148,3 +148,11 @@ for suffix in dit_fsq_lm10 dit_fsq_mat19; do
     [[ $QC_ARGS == *DIT_QC=off*PREFILL_QC=off*LM_QC=off* ]]
   )
 done
+(
+  unset MODEL
+  QC_ENV='VOXCPM_DIT_MATMUL9=all VOXCPM_DIT_ROW_SPLIT=off'
+  source "$ROOT/../eval/scripts/eval_config.sh"
+  [[ $QC_ENV == *DIT_MATMUL9=all*DIT_ROW_SPLIT=off* ]]
+  QC_ENV='VOXCPM_DIT_ROW_SPLIT=invalid'
+  if source scripts/qc_env.sh; then exit 1; fi
+)

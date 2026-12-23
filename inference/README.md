@@ -12,6 +12,12 @@
 
 性能测试见 [RTF 测量](#rtf-测量)。修改推理代码前阅读[运行时约束](../docs/architecture.md#6-推理运行时)和[开发规则](../AGENTS.md)。推理与量化各自维护 ggml，禁止互换或单向同步。
 
+## M1 流式输出与回归
+
+主机合成或设备克隆命令中，把 `--out tts.wav` 换成 `--pcm-f32 PATH` 即可逐块写文件或命名管道。输出为 44.1 kHz 单声道、本机字节序 float32，无 WAV 头。默认仍做 Sonic 变速，原速请传 `--disable-time-stretch`。该模式与 `--out`、`--raw-out`、`--reference`、`--play` 互斥。使用 `PcmSink` 时由调用方提供消费者。开启 `VOXCPM_PIPELINE_TRACE` 会按帧保存诊断数据，需单独核算。
+
+双端配方、回退、压力测试和证据路径见 [M1 验收记录](../docs/m1.md)。
+
 ## 准备输入
 
 | 用途 | 所需文件 |
@@ -145,6 +151,7 @@ export VOXCPM_PREFILL_QC=off VOXCPM_LM_QC=off VOXCPM_DIT_QC=cpu_q4 VOXCPM_DIT_QC
 | `fast`（P1A 或 P1-A） | 同上 | AB 加转置卷积 Q8 Lane，仅用于实验 |
 | `P1B`（P1-B） | 同上 | P1-A 加 FeatEncoder 五列 Q8_0 内核，仅用于实验 |
 | `P1C`（P1-C） | 同上 | P1-B 加 DiT 九列 F16 激活共享与交错打包，仅用于实验 |
+| `P1D`（P1-D） | 同上 | P1-C 加 DiT 九列 Q8_0 激活共享和 SwiGLU 融合，仅用于实验 |
 
 ```bash
 bash scripts/profile.sh --list                     # 离线输出全部配置的 TSV 对照表
@@ -345,6 +352,12 @@ AR 单步的 CLS 和 4 个 latent 帧组成五列。八层各有七个 Q8_0 投�
 
 P1-C 用 NEON 将同一输入向量化转换为 F16。每层 Q/K/V 共用一次转换，第 0 层的 F16 Gate/Up 共用另一次。P-full 每次 DiT 前向有 35 个九列 F16 投影，转换降至 18 次。K=1024 保持列连续，K=4096 按 5+4 列分组，每组交错存放各列连续 8 个值。权重布局、四路 F32 归约和行分配不变。静态图的打包节点由 arena 分配，不跨图复用。画像中比较 `custom:dit_pack_f16x9` 与原 `CPY`，并单列 `custom:dit_fmlal_f16x9`。
 
+### P1-D DiT 九列 Q8 融合复验
+
+在 `inference/` 重新构建含测试的 QCS8550 程序，运行 `bash scripts/bench.sh --profiles AB,P1C,P1D --rounds 5`。R0 做数值对照，AB 是性能基线，P1-C 用来测量本轮增益。P1-D 仅在 P1-C 上增加 `VOXCPM_DIT_Q8_FUSE9=on`，默认关闭。核对 L4 和每个计时日志中的 `I8MM=1 Q8_0x9 fuse9=on shared=gate,up swiglu_pack=on`。Q8 九列未启用、输入不满足连续九列或同层三个投影未全部命中受保护重排时，沿用原图。
+
+P-full 的第 1～7 层共用每层 Gate 和 Up 的输入量化结果。Down 输入按 128 个值调用当前 ggml 的 `ggml_vec_swiglu_f32`，直接按 32 个值一块量化，省去完整的 SwiGLU 输出张量。九列按两列一组，最后一列配零列，使用 SMMLA。前八列在所有块累加完成后才整理成列主序，保持原有每块缩放和 F32 累加顺序。权重沿用 `q8_0_4x8`，没有额外影子。独立画像中每次 DiT 前向应有 7 次 `custom:dit_pack_pairs9`、7 次 `custom:dit_swiglu_pack9`、21 次 `custom:dit_i8mm_pairs9`，第 0 层仍走 F16。
+
 ## DiT 九列矩阵乘法
 
 2026-12-21 的历史实验中，QCS8550 三核上 P-smoke 候选开启双内核后，DiT 从 332.3 降至 108.2 ms/帧，克隆合成的 RTF 从 2.598 降至 1.419，仍未达到实时。
@@ -363,7 +376,7 @@ VoxCPM1.5 CFG 单分支模型每步有 1 个条件位置、4 个前缀位置和 
 - P 布局在 `cpu_q4 + mlp` 精度保护下的预期日志为 `candidates F16=35 Q8_0=21`、`FMLAL=1 F16x9`、`I8MM=1 Q8_0x9`。另有 9 个 F16 顶层矩阵不参与。核对 `q8_copy=21`、转精度计数全零。全 F16 DiT 的三个影子开关全关，预期 `F16=56 Q8_0=0`。
 - `VOXCPM_DIT_ROW_SPLIT` 的绑核条件和两窗校准见下文。F16 按行分配，日志为实际 K、M。Q8_0 每个任务单元写四行，用 K/32、M/4 登记，`k=32 m=1024` 与 `k=128 m=256` 的 bounds 乘 4 得实际输出行边界。六种形状独立定稿。核对 `cpu=5,6,7` 和分配状态。
 - 开启 `VOXCPM_PROFILE_OPS=1` 并指定 `VOXCPM_PROFILE_OPS_CSV` 时，按 `custom:dit_fmlal_f16x9`、`custom:dit_pack_q8x9`、`custom:dit_i8mm_q8x9` 分析开销。正式 RTF 关闭画像和 trace。
-- [专项检查](#qcs8550-专项检查)中 `dit-matmul9-test` 须报告 `FMLAL=1 I8MM=1` 和原有 72 组、打包路径 48 组逐位一致。随后按[九列验收](../docs/quantization-qa.md#67-cfg-单分支-dit-专项验收)用同一二进制做四组对照，实测见[架构 §7.5](../docs/architecture.md#75-qcs8550-九列内核)。
+- [专项检查](#qcs8550-专项检查)中 `dit-matmul9-test` 须报告 `FMLAL=1 I8MM=1` 和原有 72 组、F16 打包 48 组、融合 MLP 12 组逐位一致。随后按[九列验收](../docs/quantization-qa.md#67-cfg-单分支-dit-专项验收)用同一二进制做四组对照，实测见[架构 §7.5](../docs/architecture.md#75-qcs8550-九列内核)。
 
 ### 输出行按核加权（VOXCPM_DIT_ROW_SPLIT）
 

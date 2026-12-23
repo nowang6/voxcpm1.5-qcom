@@ -11,9 +11,6 @@ fout.write('\t'.join(["utt", "wav_res", "res_wer", "text_ref", "text_res",
 wers = []
 wers_below50 = []
 wers_clip = []
-inses = []
-deles = []
-subses = []
 n_higher_than_50 = 0
 for line in open(infile).readlines():
     wav_path, wer, text_ref, text_res, inse, dele, subs = line.strip().split("\t")
@@ -24,21 +21,11 @@ for line in open(infile).readlines():
 
     wers.append(float(wer))
     wers_clip.append(min(float(wer), 1.0))
-    inses.append(float(inse))
-    deles.append(float(dele))
-    subses.append(float(subs))
     fout.write(line)
 
 wer = round(np.mean(wers)*100,3)
 wer_below50 = round(np.mean(wers_below50)*100,3)
 wer_clip = round(np.mean(wers_clip)*100,3)
-subs = round(np.mean(subses)*100,3)
-dele = round(np.mean(deles)*100,3)
-inse = round(np.mean(inses)*100,3)
-
-subs_ratio = round(subs / wer, 3)
-dele_ratio = round(dele / wer, 3)
-inse_ratio = round(inse / wer, 3)
 
 fout.write(f"WER: {wer}, WER_L50: {wer_below50}, WER_CLIP: {wer_clip}\n")
 fout.close()

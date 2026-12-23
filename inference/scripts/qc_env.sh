@@ -43,8 +43,8 @@ configure_qc() {
     *) return 1 ;;
   esac
 
-  local -a keys=(DIT_QC DIT_QC_SCOPE DIT_QC_LAYERS PREFILL_QC PREFILL_QC_SCOPE PREFILL_QC_LAYERS LM_QC LM_QC_SCOPE LM_QC_LAYERS)
-  local -A allowed=([DIT_QC]='off|cpu_q4|cpu_q8' [LM_QC]='off|cpu_q4|cpu_q8'
+  local -a keys=(DIT_MATMUL9 DIT_ROW_SPLIT DIT_QC DIT_QC_SCOPE DIT_QC_LAYERS PREFILL_QC PREFILL_QC_SCOPE PREFILL_QC_LAYERS LM_QC LM_QC_SCOPE LM_QC_LAYERS)
+  local -A allowed=([DIT_MATMUL9]="off|f16|q8|all" [DIT_ROW_SPLIT]="off|even|auto" [DIT_QC]='off|cpu_q4|cpu_q8' [LM_QC]='off|cpu_q4|cpu_q8'
     [DIT_QC_SCOPE]='all|attn|mlp' [LM_QC_SCOPE]='all|attn|mlp' [PREFILL_QC_SCOPE]='all|attn|mlp|enc|no_enc'
     [DIT_QC_LAYERS]='[0-9]+(,[0-9]+)*' [LM_QC_LAYERS]='[0-9]+(,[0-9]+)*' [PREFILL_QC_LAYERS]='[0-9]+(,[0-9]+)*')
   local line pattern='^P0\(([A-Z_][A-Z0-9_]*), "([a-z0-9_|]+)"\)$'

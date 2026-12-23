@@ -58,6 +58,7 @@ struct Options {
     uint64_t vae_cpu_mask = 0;        // 单线程 VAE 的 CPU 集合
     bool enable_time_stretch = true;
     float tempo = 0.85f;
+    std::string pcm_f32;
     bool play = false;        // Android 实时消费 PCM，默认不播放
     std::string raw_out_wav;  // 可选：后处理之前的 WAV，供回归验证
 };
@@ -88,6 +89,7 @@ inline void print_usage(const char* argv0) {
         "  --disable-time-stretch  关闭变速，输出原速音频\n"
         "  --tempo F  0.75～1.00，默认 0.85；未开启时忽略，1.00 完全旁路\n"
         "  --raw-out  另存后处理之前的音频，不改变 --reference 对拍语义\n"
+        "  --pcm-f32 PATH  只流式写入单声道 float32 PCM 文件或管道，关闭 WAV 和逐帧统计\n"
         "  --play     Android OpenSL ES 分块播放（最多缓存 3×320ms，可能背压）\n"
         "  --prompt-feat  参考音色 latent（npz 内含 prompt_feat [T_a,4,64]；端侧无\n"
         "                 VAE encoder，音色资产必须预录，如 assets/out/zero_shot_prompt_feat.npz）\n"
@@ -117,6 +119,7 @@ inline void apply_tts_qc_defaults(const std::filesystem::path& model) {
 
 inline Options parse_args(int argc, char** argv) {
     Options opt;
+    bool explicit_out = false;
     bool stretch_explicit = false;
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
@@ -136,9 +139,12 @@ inline Options parse_args(int argc, char** argv) {
             opt.text = argv[++i];
         else if (a == "--prompt-text" && i + 1 < argc)
             opt.prompt_text = argv[++i];
-        else if (a == "--out" && i + 1 < argc)
+        else if (a == "--pcm-f32" && i + 1 < argc)
+            opt.pcm_f32 = argv[++i];
+        else if (a == "--out" && i + 1 < argc) {
+            explicit_out = true;
             opt.out_wav = argv[++i];
-        else if (a == "--threads" && i + 1 < argc)
+        } else if (a == "--threads" && i + 1 < argc)
             opt.threads = std::atoi(argv[++i]);
         else if (a == "--seed" && i + 1 < argc)
             opt.seed = std::atoi(argv[++i]);
@@ -191,6 +197,8 @@ inline Options parse_args(int argc, char** argv) {
     if (opt.play) vio::die("--play 仅支持 Android；主机可使用 PcmSink 回调消费音频");
 #endif
     if (opt.backend_name != "cpu") vio::die("--backend 仅支持 cpu，收到: " + opt.backend_name);
+    if (!opt.pcm_f32.empty() && (explicit_out || opt.play || !opt.reference_wav.empty() || !opt.raw_out_wav.empty()))
+        vio::die("--pcm-f32 与 --out/--raw-out/--play/--reference 互斥");
     if (!opt.raw_out_wav.empty() && std::filesystem::absolute(opt.raw_out_wav).lexically_normal() ==
                                         std::filesystem::absolute(opt.out_wav).lexically_normal())
         vio::die("--raw-out 与 --out 不能相同");

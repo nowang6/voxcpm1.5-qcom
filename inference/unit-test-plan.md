@@ -26,6 +26,7 @@ x86_64 Linux 上安装 AArch64 交叉工具链和 QEMU 用户态模拟器（`qem
 | unit | `tokenizer`、`model-config`、`weight-store`、`io-utils` | 分词、采样率和步长、权重加载、输入输出与异常处理 |
 | graph | `backend`、`kv-cache`、`fsq`、`cfm` | 图内存复用、缓存写入、量化边界、Euler 与 CFG |
 | graph | `f16-qo`、`dit-matmul9` | F16 投影、九列矩阵乘与 ggml 回退。P1-C 增加四种 F16 形状、1～3 线程、四种输入的 48 组逐位对照，同时检查共享打包 |
+| graph | `dit-matmul9` 的 P1-D 路径 | 有 I8MM 时用三个独立 REPACK 权重做 1～3 线程 × 四组输入的整层逐位比较，覆盖共享打包、SwiGLU 融合、尾列和非均分边界。普通权重、非九列、未开启精度保护时检查回退 |
 | graph | `feat-matmul5` | FeatEncoder 四种投影、1～3 线程、零值与量化边界、共享打包、非连续和批量输入回退。ARM DotProd 上逐位比较 ggml，x86 检查回退 |
 | graph | `prefill-audio-only`、`repack-only`、`prefill-matmul`、`vae-repack`、`vae-stream-kernel` | [P0 优化路径](README.md#prefill-和-audiovae-实验开关)与参考实现对照 |
 
@@ -42,3 +43,13 @@ x86_64 Linux 上安装 AArch64 交叉工具链和 QEMU 用户态模拟器（`qem
 - 修改推理后使用同批完整录制执行[主机 L2、L4](README.md#主机对拍)。主机 CTest 不覆盖设备指令集、真实影子派生和完整生成。
 - 换板、重建或更改配置后复验 [QCS8550](README.md#qcs8550-部署与合成) 或 [SM6650](README.md#sm6650-部署与合成)。设备测试须单独启动。
 - 修改 DiT 后做[同源全帧回放和内核等价性检查](../docs/quantization-qa.md#67-cfg-单分支-dit-专项验收)。浮点门槛变更须记录[校准依据](../docs/quantization-qa.md#65-门槛变更规则)。
+
+## M1 生命周期
+
+`bash run_tests.sh --all` 在原有 1、2、3、4、7 个 patch 和 21 处状态测试上增加串并行 F32 全量比较。7 个 patch、每批 3 个 patch 的原速请求有三次写回，依次交付 3、3、1 个 patch。变速测试另核对 Sonic flush。详见 [M1](../docs/m1.md)。
+
+`pcm-sink-test` 在同一进程中逐句创建并销毁 TtsEngine，每句重新加载、建图和清空 KV。各请求内部复用静态图。以下变量只供测试程序使用。
+
+- `PCM_TEST_RECOVER=1` 用上述原速 7 个 patch 配方，依次注入首块取消、第三块取消、写回抛异常和结束回调抛异常，每次后接正常请求。检查回调次数及正常请求 F32 哈希。
+- `PCM_TEST_REPEAT=30` 固定正常请求次数。`PCM_TEST_SECONDS=3600` 按单调时钟运行，到时完成当前句。`PCM_TEST_ALT_TEXT` 交替目标文本，各自比对首个成功请求。
+- `--pcm-f32 /dev/null` 让测试消费者仅增量累计样本数和哈希。此时 PCM 路径参数标识纯流式模式，测试程序不写文件。需要检查实际输出文件时使用 tts-bin。

@@ -43,6 +43,11 @@ int main(int argc, char** argv) {
     std::vector<float> captured;
     size_t writes = 0, ends = 0;
     int sink_rate = 0;  // 由引擎按 GGUF 推导；写盘须用同一采样率才能与引擎 WAV 逐字节比对
+    apply_tts_qc_defaults(options.model_path);
+    const bool recover = std::getenv("PCM_TEST_RECOVER") != nullptr;
+    int fault = 0;
+    uint64_t hash = 0;
+    size_t delivered = 0;
     PcmSink sink;
     sink.write = [&](const float* pcm, size_t samples, int rate) {
         // VoxCPM1.5 输出 44.1 kHz：断言 GGUF 推导的采样率已传递到 sink
@@ -52,35 +57,67 @@ int main(int argc, char** argv) {
         if ((std::this_thread::get_id() != caller) != options.parallel_vae)
             throw std::runtime_error("wrong sink callback thread");
         if (sleep_ms > 0) std::this_thread::sleep_for(std::chrono::milliseconds(sleep_ms));
-        if (throw_write) throw std::runtime_error("injected sink write error");
+        if (fault == 1 && writes == 1) return false;
+        if (fault == 2 && writes == 3) return false;
+        if (fault == 3 || throw_write) throw std::runtime_error("injected sink write error");
         if (cancel) return false;
-        captured.insert(captured.end(), pcm, pcm + samples);
+        const auto* bytes = reinterpret_cast<const unsigned char*>(pcm);
+        for (size_t i = 0; i < samples * sizeof(float); ++i) hash = (hash ^ bytes[i]) * 1099511628211ULL;
+        delivered += samples;
+        if (options.pcm_f32.empty()) captured.insert(captured.end(), pcm, pcm + samples);
         return true;
     };
     sink.finish = [&] {
         ++ends;
         if ((std::this_thread::get_id() != caller) != options.parallel_vae)
             throw std::runtime_error("wrong sink finish thread");
-        if (throw_finish) throw std::runtime_error("injected sink finish error");
+        if (fault == 4 || throw_finish) throw std::runtime_error("injected sink finish error");
         return !fail_finish;
     };
     int repeats = 1;
     if (const char* v = std::getenv("PCM_TEST_REPEAT")) repeats = std::max(1, std::atoi(v));
     int result = 0;
-    uint64_t first_hash = 0;
-    for (int repeat = 0; repeat < repeats; ++repeat) {
+    const char* alternate = std::getenv("PCM_TEST_ALT_TEXT");
+    const auto original = options.text;
+    const auto start = std::chrono::steady_clock::now();
+    int seconds = 0;
+    if (const char* v = std::getenv("PCM_TEST_SECONDS")) seconds = std::atoi(v);
+    uint64_t reference[2]{};
+    if (recover) repeats = std::max(repeats, 5);
+    auto run_request = [&] {
         captured.clear();
-        writes = ends = 0;
-        result = TtsEngine(options, no_sink ? PcmSink{} : sink).run();
+        writes = ends = delivered = 0;
+        hash = 14695981039346656037ULL;
+        return TtsEngine(options, no_sink ? PcmSink{} : sink).run();
+    };
+    for (int repeat = 0; repeat < repeats || std::chrono::steady_clock::now() - start < std::chrono::seconds(seconds);
+         ++repeat) {
+        if (recover && repeat >= 1 && repeat <= 4) {
+            fault = repeat;
+            if (run_request() != 1 ||
+                writes != (fault == 2   ? 3u
+                           : fault == 4 ? writes
+                                        : 1u) ||
+                ends != (fault == 4 ? 1u : 0u))
+                return 1;
+            fault = 0;
+        }
+        int slot = alternate ? repeat % 2 : 0;
+        options.text = slot ? alternate : original;
+        result = run_request();
         if (result != 0) break;
-        uint64_t hash = 14695981039346656037ULL;
-        const auto* bytes = reinterpret_cast<const unsigned char*>(captured.data());
-        for (size_t i = 0; i < captured.size() * sizeof(float); ++i) hash = (hash ^ bytes[i]) * 1099511628211ULL;
-        if (repeat == 0)
-            first_hash = hash;
-        else if (hash != first_hash)
+        if (!no_sink && (!delivered || ends != 1)) return 1;
+        if (repeat == slot)
+            reference[slot] = hash;
+        else if (reference[slot] != hash)
             return 1;
-        if (repeats > 1) {
+        if (repeats > 1 || seconds > 0) {
+            size_t fds = 0;
+            for (const auto& entry : std::filesystem::directory_iterator("/proc/self/fd")) {
+                (void)entry;
+                ++fds;
+            }
+            std::fprintf(stderr, "[repeat] fd=%zu slot=%d samples=%zu\n", fds, slot, delivered);
             std::ifstream status("/proc/self/status");
             std::string line;
             std::fprintf(stderr, "[repeat] index=%d hash=%llu\n", repeat, static_cast<unsigned long long>(hash));
@@ -105,6 +142,11 @@ int main(int argc, char** argv) {
     if (cancel) return result == 1 && writes == 1 && ends == 0 ? 0 : 1;
     if (fail_finish) return result == 1 && writes > 0 && ends == 1 ? 0 : 1;
     if (result != 0 || writes == 0 || ends != 1) return 1;
+    if (!options.pcm_f32.empty()) {
+        std::fprintf(stderr, "PASS: sink writes=%zu samples=%zu hash=%llu\n", writes, delivered,
+                     static_cast<unsigned long long>(hash));
+        return 0;
+    }
     const std::string sink_path = options.out_wav + ".sink.wav";
     vio::write_wav_pcm16(sink_path, captured, sink_rate);
     std::ifstream a(options.out_wav, std::ios::binary), b(sink_path, std::ios::binary);

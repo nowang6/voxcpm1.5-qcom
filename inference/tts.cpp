@@ -8,6 +8,8 @@
  *   - tts/tts_engine.*   TtsEngine：§1–§10 编排（口径说明见其文件头注释）
  */
 
+#include <fstream>
+
 #include "tts/android_pcm_player.h"
 #include "tts/tts_cli.h"
 #include "tts/tts_engine.h"
@@ -29,6 +31,18 @@ int main(int argc, char** argv) {
 #endif
     AndroidPcmPlayer player;
     PcmSink sink;
+    std::ofstream stream;
+    if (!opt.pcm_f32.empty()) {
+        stream.open(opt.pcm_f32, std::ios::binary);
+        if (!stream) vio::die("无法打开 PCM 输出");
+        sink.write = [&](const float* data, size_t n, int) {
+            return bool(stream.write(reinterpret_cast<const char*>(data), n * sizeof(float)).flush());
+        };
+        sink.finish = [&] {
+            stream.close();
+            return bool(stream);
+        };
+    }
     if (opt.play) {
         sink.write = [&](const float* pcm, size_t samples, int sample_rate) {
             return player.write(pcm, samples, sample_rate);

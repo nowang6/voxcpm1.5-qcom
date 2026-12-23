@@ -101,4 +101,23 @@ for env_name in PCM_TEST_CANCEL PCM_TEST_THROW_WRITE PCM_TEST_THROW_FINISH PCM_T
     echo "PASS pcm-sink $env_name"
 done
 
+
+# 七个 patch 正好有三次回调，第三次为尾包。在同进程注入取消和异常。
+PCM_TEST_RECOVER=1 run_sink recovery 7 --parallel-vae
+cmp "$WORKDIR/frames-7.wav" "$WORKDIR/recovery.wav"
+
+# 纯流式输出对比回调的全部 float 位，包含 Sonic flush。
+args=(--model "$MODEL" --tokenizer "$TOKENIZER" --prompt-feat "$PROMPT_FEAT"
+    --prompt-text "$PROMPT_TEXT" --text "单元测试。" --seed 20260920 --timesteps 10
+    --backend cpu --threads 3 --min-len 7 --max-frames 7)
+for speed in --disable-time-stretch --enable-time-stretch; do
+    for mode in --serial-vae --parallel-vae; do
+        "${BIN%/*}/tts-bin" "${args[@]}" "$speed" "$mode" --pcm-f32 "$WORKDIR/$mode.f32" 2>"$WORKDIR/$mode.log"
+        grep -E '^\[buffers\] history=5 .* wav=0 ' "$WORKDIR/$mode.log"
+    done
+    cmp "$WORKDIR/--serial-vae.f32" "$WORKDIR/--parallel-vae.f32"
+    if [[ $speed == --disable-time-stretch ]]; then
+        test "$(stat -c %s "$WORKDIR/--serial-vae.f32")" -eq $((7 * PATCH_LEN * 4))
+    fi
+done
 echo "PASS pcm-sink integration"

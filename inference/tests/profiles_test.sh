@@ -9,8 +9,10 @@ source scripts/lib/metrics.sh
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
+load_profile P1-D
+[[ $group == P1D && $VOXCPM_DIT_Q8_FUSE9 == on && $VOXCPM_DIT_F16_PACK9 == on ]]
 load_profile P1-C
-[[ $group == P1C && $VOXCPM_DIT_F16_PACK9 == on && $VOXCPM_FEAT_MATMUL5 == on ]]
+[[ $group == P1C && $VOXCPM_DIT_Q8_FUSE9 == off && $VOXCPM_DIT_F16_PACK9 == on && $VOXCPM_FEAT_MATMUL5 == on ]]
 load_profile P1-B
 [[ $group == P1B && $VOXCPM_FEAT_MATMUL5 == on && $VOXCPM_VAE_Q8_LANE == on ]]
 # 固定旧脚本的 12 个组合。刻意从 P1A 回退，检查环境不会串组。
@@ -63,7 +65,7 @@ for bad in 0 2 -1 01 x; do
   if parse_request bench --rounds "$bad"; then exit 1; fi
 done
 bash scripts/profile.sh --list | awk -F'\t' 'NR==1 && ($3!="DIT_F16_PACK9" || $4!="DIT_MATMUL9") {exit 1}
-  NF!=16 || seen[$1]++ {exit 1} END{if(NR!=17) exit 1}'
+  NF!=17 || seen[$1]++ {exit 1} END{if(NR!=18) exit 1}'
 
 load_profile A2
 echo '[BaseLM] prefill_fmlal 1024x4096=4 1024x1024=2 1024x128=9 4096x1024=4 casts=17 T=58' >"$tmp/mat19"
@@ -92,6 +94,10 @@ check_l4 "$tmp/feat5"
 load_profile P1C
 if check_l4 "$tmp/feat5"; then exit 1; fi
 echo "[LocDiT] F16x9 pack9=on" >>"$tmp/feat5"
+check_l4 "$tmp/feat5"
+load_profile P1D
+if check_l4 "$tmp/feat5"; then exit 1; fi
+echo "[LocDiT] I8MM=1 Q8_0x9 fuse9=on shared=gate,up swiglu_pack=on" >>"$tmp/feat5"
 check_l4 "$tmp/feat5"
 load_profile deploy
 check_l4 "$tmp/good"
@@ -266,3 +272,20 @@ done
   reuse_verification deploy
   cmp "$root/deploy/l4.log" ../results/deploy/l4.log
 )
+
+source scripts/lib/m1.sh
+m1_profile qcs8550 P1D
+[[ $VOXCPM_DIT_ROW_SPLIT == auto && $VOXCPM_DIT_Q8_FUSE9 == on ]]
+m1_profile sm6650 R0
+[[ $VOXCPM_DIT_ROW_SPLIT == off && $VOXCPM_DIT_MATMUL9 == all && $VOXCPM_DIT_Q8_FUSE9 == off ]]
+if m1_profile sm6650 a12 || m1_profile unknown P1D; then exit 1; fi
+m1_profile sm6650 P1D
+{
+    echo '[dit-split] mode=off pin_requested=1 shapes=6'
+    for shape in $dit_shapes; do
+        echo "[dit-split] k=${shape%x*} m=${shape#*x} nth=未定 均分（模式 off）"
+    done
+} >"$tmp/android.log"
+m1_check_even "$tmp/android.log"
+sed -i '$d' "$tmp/android.log"
+if m1_check_even "$tmp/android.log"; then exit 1; fi

@@ -14,7 +14,7 @@ profile_binaries() {
   fi
 }
 
-profile_names=(deploy a12 R0 A1 A2 A3 A4 B1 B2 B3 B12 B4 AB P1A P1B P1C)
+profile_names=(deploy a12 R0 A1 A2 A3 A4 B1 B2 B3 B12 B4 AB P1A P1B P1C P1D)
 
 canonical_profile() {
   case "$1" in
@@ -24,6 +24,7 @@ canonical_profile() {
     fast|P1-A) echo P1A ;;
     P1-B) echo P1B ;;
     P1-C) echo P1C ;;
+    P1-D) echo P1D ;;
     *)
       local name
       for name in "${profile_names[@]}"; do
@@ -50,6 +51,7 @@ apply_features() {
     P1A) apply_features AB; export VOXCPM_VAE_Q8_LANE=on ;;
     P1B) apply_features P1A; export VOXCPM_FEAT_MATMUL5=on ;;
     P1C) apply_features P1B; export VOXCPM_DIT_F16_PACK9=on ;;
+    P1D) apply_features P1C; export VOXCPM_DIT_Q8_FUSE9=on ;;
     *) return 2 ;;
   esac
 }
@@ -82,6 +84,7 @@ load_profile() {
   export VOXCPM_LM_QC=off VOXCPM_DIT_QC_SCOPE=mlp
   export VOXCPM_FEAT_MATMUL5=off
   export VOXCPM_DIT_F16_PACK9=off
+  export VOXCPM_DIT_Q8_FUSE9=off
   export VOXCPM_DIT_MATMUL9=all VOXCPM_DIT_ROW_SPLIT=auto
   export VOXCPM_PREFILL_QC=off VOXCPM_PREFILL_FMLAL=off VOXCPM_PREFILL_AUDIO_ONLY=off
   export VOXCPM_VAE_REPACK=off VOXCPM_VAE_STREAM_DW=off VOXCPM_VAE_FUSE=off VOXCPM_VAE_Q8_LANE=off

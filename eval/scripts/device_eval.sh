@@ -39,6 +39,10 @@ MANIFEST=${EVAL_DIR}/data/manifests/${LANG_SUBSET}.tsv
 FEATS_DIR=${EVAL_DIR}/data/prompt_feats/${LANG_SUBSET}
 
 DEV_DIR=/data/local/tmp/voxcpm-mp
+if [[ -n ${M1_DEVICE_RUN:-} ]]; then
+  [[ $M1_DEVICE_RUN =~ ^m1-android-[a-zA-Z0-9]{8}$ ]] || exit 2
+  DEV_DIR=$DEV_DIR/$M1_DEVICE_RUN
+fi
 EV=$DEV_DIR/eval
 RUNNER_PATTERN="$EV/[r]un_eval[.]sh"
 
@@ -81,7 +85,7 @@ push)
   # runner 按当前配置实例化后推送（占位符替换）
   runner=$(mktemp)
   trap 'rm -f "$runner"' EXIT
-  render_eval_runner > "$runner"
+  render_eval_runner -e "s|^DEV_DIR=.*|DEV_DIR=$DEV_DIR|" > "$runner"
   adb push "$runner" "$EV/run_eval.sh"
   adb shell "echo '$campaign' > $EV/pushed"
   echo "push 完成（MODEL=$MODEL, LANG=$LANG_SUBSET, 生成配置=[$QC_ENV ts=$TIMESTEPS], 结果目录=$RESULTS_DIR）"

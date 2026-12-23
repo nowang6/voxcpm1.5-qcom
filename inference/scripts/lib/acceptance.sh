@@ -4,6 +4,7 @@ set -euo pipefail
 
 check_l4() {
   local log=$1
+  if [[ $VOXCPM_DIT_Q8_FUSE9 == on ]]; then grep -Fx "[LocDiT] I8MM=1 Q8_0x9 fuse9=on shared=gate,up swiglu_pack=on" "$log" || return 1; fi
   if [[ $VOXCPM_DIT_F16_PACK9 == on ]]; then grep -Fx "[LocDiT] F16x9 pack9=on" "$log" || return 1; fi
   if [[ $VOXCPM_FEAT_MATMUL5 == on ]]; then grep -Fx "[FeatEnc] matmul5 q8=56 packs=32" "$log" || return 1; fi
   grep -F '[slice] prefix_cond ==' "$log" || return 1
@@ -96,6 +97,7 @@ check_sdot() {
 
 check_paths() {
   local log=$1 tokens=$2 columns lm
+  if [[ $VOXCPM_DIT_Q8_FUSE9 == on ]]; then grep -Fx "[LocDiT] I8MM=1 Q8_0x9 fuse9=on shared=gate,up swiglu_pack=on" "$log" || return 1; fi
   if [[ $VOXCPM_DIT_F16_PACK9 == on ]]; then grep -Fx "[LocDiT] F16x9 pack9=on" "$log" || return 1; fi
   if [[ $VOXCPM_FEAT_MATMUL5 == on ]]; then grep -Fx "[FeatEnc] matmul5 q8=56 packs=32" "$log" || return 1; fi
   columns=$((tokens * 5))

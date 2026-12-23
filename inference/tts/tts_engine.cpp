@@ -191,6 +191,8 @@ int TtsEngine::run() {
             if (std::getenv("VOXCPM_PROFILE_OPS"))
                 throw std::runtime_error("独立 VAE 不支持逐节点 VOXCPM_PROFILE_OPS 画像");
         }
+        if (streaming() && (!pcm_sink_.write || !options_.reference_wav.empty() || !options_.raw_out_wav.empty()))
+            throw std::runtime_error("纯 PCM 需要消费者且不支持 WAV 对拍");
         resolve_texts();
         load_models();
         stretch_active_ = options_.enable_time_stretch && options_.tempo != 1.0f;
@@ -249,7 +251,12 @@ void TtsEngine::append_audio(const float* pcm, size_t samples) {
     if (samples == 0) return;
     t_last_raw_ = Clock::now();
     if (first_raw_ms_ < 0.0) first_raw_ms_ = ms_since(t_pipeline_);
-    wav_out_.insert(wav_out_.end(), pcm, pcm + samples);
+    raw_samples_ += samples;
+    for (size_t i = 0; i < samples; ++i) {
+        energy_ += double(pcm[i]) * pcm[i];
+        peak_ = std::max(peak_, double(std::fabs(pcm[i])));
+    }
+    if (!streaming()) wav_out_.insert(wav_out_.end(), pcm, pcm + samples);
     if (!stretch_active_) {
         consume_audio(pcm, samples);
         return;
@@ -261,19 +268,20 @@ void TtsEngine::append_audio(const float* pcm, size_t samples) {
     consume_audio(processed_chunk_.data(), processed_chunk_.size());
     const double elapsed = ms_since(t0) - (sink_write_ms_ - sink_before);
     sonic_process_ms_ += elapsed;
-    sonic_call_ms_.push_back(elapsed);
+    if (!streaming()) sonic_call_ms_.push_back(elapsed);
     // 固定 80 ms 参考窗归一化（与 patch 长度无关、跨模型可比；VoxCPM1.5 每 patch 为 160 ms）
-    sonic_ms_per_80_.push_back(elapsed * (0.080 * sample_rate_) / samples);
+    if (!streaming()) sonic_ms_per_80_.push_back(elapsed * (0.080 * sample_rate_) / samples);
 }
 
 void TtsEngine::consume_audio(const float* pcm, size_t samples) {
     if (options_.parallel_vae && audio_cancelled_.load(std::memory_order_acquire))
         throw std::runtime_error("audio cancelled");
     if (samples == 0) return;
+    if (output_samples_) max_gap_ms_ = std::max(max_gap_ms_, ms_since(t_last_pcm_));
     t_last_pcm_ = Clock::now();
     if (first_processed_ms_ < 0.0) first_processed_ms_ = ms_since(t_pipeline_);
     output_samples_ += samples;
-    if (stretch_active_) processed_wav_.insert(processed_wav_.end(), pcm, pcm + samples);
+    if (stretch_active_ && !streaming()) processed_wav_.insert(processed_wav_.end(), pcm, pcm + samples);
     if (pcm_sink_.write) {
         const auto t0 = Clock::now();
         const bool ok = pcm_sink_.write(pcm, samples, sample_rate_);
@@ -292,7 +300,6 @@ void TtsEngine::finish_audio() {
         const auto t0 = Clock::now();
         const double sink_before = sink_write_ms_;
         if (!time_stretch_.flush(processed_chunk_)) throw std::runtime_error("Sonic flush 失败");
-        t_last_pcm_ = Clock::now();
         consume_audio(processed_chunk_.data(), processed_chunk_.size());
         time_stretch_.reset();
         sonic_flush_ms_ = ms_since(t0) - (sink_write_ms_ - sink_before);
@@ -319,7 +326,7 @@ void TtsEngine::finish_audio() {
 
 void TtsEngine::submit_vae_block(int frames, bool tail) {
     if (!vae_backend_ && trace_path_.empty()) {
-        std::vector<float> audio;
+        auto& audio = vae_chunk_;
         decode_incremental(frames, tail, audio);
         append_audio(audio.data(), audio.size());
         return;
@@ -340,7 +347,7 @@ void TtsEngine::submit_vae_block(int frames, bool tail) {
 
 void TtsEngine::consume_vae_task(VaeTask task) {
     const auto begin = Clock::now();
-    std::vector<float> audio;
+    auto& audio = vae_chunk_;
     if (task.tail && options_.parallel_vae && options_.ar_threads > 0 && ar_threadpool_) {
         // 尾块提交后 AR 不再计算，可以借用其线程池和绑核配置。
         ScopedCpuAffinity affinity(options_.ar_cpu_mask);
@@ -361,8 +368,8 @@ void TtsEngine::consume_vae_task(VaeTask task) {
     } else
         decode_vae_input(task.z, task.frames, audio);
     if (options_.vae_first_ar_team && task.sequence == 1 && !trace_path_.empty()) handoff_snapshot("steady_second");
-    vae_ms_.push_back(ms_since(begin));
-    vae_audio_ms_.push_back(1000.0 * task.frames * patch_len_ / sample_rate_);
+    if (!streaming()) vae_ms_.push_back(ms_since(begin));
+    if (!streaming()) vae_audio_ms_.push_back(1000.0 * task.frames * patch_len_ / sample_rate_);
     const size_t before = output_samples_;
     append_audio(audio.data(), audio.size());
     if (!trace_path_.empty()) {
@@ -929,11 +936,11 @@ void TtsEngine::compose_vae_z(int n_real_patches, bool pad_zeros_after, std::vec
 
 void TtsEngine::decode_incremental(int n_real_patches, bool pad_zeros_after, std::vector<float>& audio_new) {
     const auto t0 = Clock::now();
-    std::vector<float> z;
+    auto& z = serial_z_;
     compose_vae_z(n_real_patches, pad_zeros_after, z);
     decode_vae_input(z, n_real_patches, audio_new);
-    vae_ms_.push_back(ms_since(t0));
-    vae_audio_ms_.push_back(1000.0 * n_real_patches * patch_len_ / sample_rate_);
+    if (!streaming()) vae_ms_.push_back(ms_since(t0));
+    if (!streaming()) vae_audio_ms_.push_back(1000.0 * n_real_patches * patch_len_ / sample_rate_);
 }
 
 void TtsEngine::decode_vae_input(const std::vector<float>& z, int n_real_patches, std::vector<float>& audio_new) {
@@ -944,14 +951,15 @@ void TtsEngine::decode_vae_input(const std::vector<float>& z, int n_real_patches
     vae_.prepare_stream_inputs(decoder, vae_bank_);
     if (profile_ops_) profiler_.begin_call("vae_steady");
     if (decoder.compute(vae_graph_) != GGML_STATUS_SUCCESS) throw std::runtime_error("VAE decode failed");
-    std::vector<float> chunk(static_cast<size_t>(ggml_nelements(vae_audio_)));
+    auto& chunk = audio_new;
+    chunk.resize(static_cast<size_t>(ggml_nelements(vae_audio_)));
     decoder.tensor_get(vae_audio_, chunk.data(), 0, chunk.size() * sizeof(float));
     // 纪律：state_out 活在共享 gallocr arena，必须在任何其他图 compute 前回采
     // （与 tts_engine.cpp ⑦ 的"最后一刻写入"纪律同一原因）
     vae_.collect_stream_state(decoder, vae_bank_);
     const size_t keep = static_cast<size_t>(n_real_patches) * static_cast<size_t>(patch_len_);
     if (keep > chunk.size()) throw std::runtime_error("VAE 输出短于 n_real·patch_len（配置不匹配）");
-    audio_new.assign(chunk.begin(), chunk.begin() + static_cast<std::ptrdiff_t>(keep));
+    audio_new.resize(keep);
 }
 
 void TtsEngine::vae_warmup() {
@@ -1170,6 +1178,16 @@ void TtsEngine::run_ar_loop() {
                 bind_vae_cpu();
                 finish_audio();
             });
+    std::vector<float> x0(static_cast<size_t>(channel_size_) * patch_size_);
+    std::vector<float> latent_host(static_cast<size_t>(channel_size_) * patch_size_);
+    std::vector<float> curr_embed(static_cast<size_t>(hidden_size_));
+    std::vector<float> stop_host(2);
+    std::vector<float> mu_host(hidden_size_);
+    const size_t limit =
+        vae_incremental_ ? options_.vae_decode_every + (kVAELatentHistory + patch_size_ - 1) / patch_size_ : 3;
+    patches_.resize(limit, latent_host);
+    // 预热后将提示移到尾部，前方零帧只作流首填充。
+    std::rotate(patches_.begin(), patches_.begin() + 2, patches_.end());
     for (int i = 0; i < effective_max_; ++i) {
         if (vae_pipeline_) vae_pipeline_->check();
         FrameEvent* event = nullptr;
@@ -1180,11 +1198,11 @@ void TtsEngine::run_ar_loop() {
             event->mu_begin = ms_since(t_pipeline_);
         }
         // ① 保存本帧 DiT 实际使用的 mu，避免后续 ResidualLM 覆写后对拍错帧。
-        std::vector<float> mu_host = mu_next_;
+        mu_host = mu_next_;
         if (event) event->mu_end = ms_since(t_pipeline_);
 
         // ---- ② x0：录制（对拍）或现采（live；不预乘 temperature） ----
-        std::vector<float> x0(static_cast<size_t>(channel_size_) * patch_size_);
+
         std::vector<float> mu_ref, lat_ref;
         if (comparison_mode_) {
             char fname[64];
@@ -1211,7 +1229,7 @@ void TtsEngine::run_ar_loop() {
 
         // ---- ③ DiT 单帧采样（10 步 ODE 单图，CFG=2.0 batch=2） ----
         // 图由 build_ar_graphs 一次构建，dit_ms 计时为纯模型侧（无构建噪声）
-        std::vector<float> latent_host(static_cast<size_t>(channel_size_) * patch_size_);
+
         {
             const auto t0 = Clock::now();
             if (event) event->dit_begin = ms_since(t_pipeline_);
@@ -1227,7 +1245,7 @@ void TtsEngine::run_ar_loop() {
             if (backend_->compute(dit_graph_) != GGML_STATUS_SUCCESS) throw std::runtime_error("dit compute failed");
 #endif
             backend_->tensor_get(dit_latent_, latent_host.data(), 0, latent_host.size() * sizeof(float));
-            dit_ms_.push_back(ms_since(t0));
+            if (!streaming()) dit_ms_.push_back(ms_since(t0));
             if (profile_ops_) profiler_.end_call();
             if (event) {
                 event->dit_end = ms_since(t_pipeline_);
@@ -1241,7 +1259,8 @@ void TtsEngine::run_ar_loop() {
 
         // ---- ④ 流式 VAE：增量模式每 N 帧一次调用（conv 状态缓存）；
         //      窗口模式（--vae-window）：滚动 3-patch 窗取尾 patch_len_ ----
-        patches_.push_back(latent_host);  // ggml [C,P] ≡ torch latent.transpose(1,2)
+        std::rotate(patches_.begin(), patches_.begin() + 1, patches_.end());
+        patches_.back() = latent_host;  // ggml [C,P] ≡ torch latent.transpose(1,2)
         if (vae_incremental_) {
             ++vae_pending_;
             // 尾块统一在循环出口提交，确保借池前所有 AR 计算已结束。
@@ -1254,7 +1273,8 @@ void TtsEngine::run_ar_loop() {
         } else {
             const auto t0 = Clock::now();
             const int window_frames = vae_window_frames();
-            std::vector<float> z_win(static_cast<size_t>(channel_size_) * window_frames);
+            auto& z_win = serial_z_;
+            z_win.resize(static_cast<size_t>(channel_size_) * window_frames);
             const std::vector<float>& w0 = patches_[patches_.size() - 3];
             const std::vector<float>& w1 = patches_[patches_.size() - 2];
             const std::vector<float>& w2 = patches_[patches_.size() - 1];
@@ -1264,11 +1284,11 @@ void TtsEngine::run_ar_loop() {
                     z_win[static_cast<size_t>(c) * window_frames + tau] =
                         src[static_cast<size_t>(c) + static_cast<size_t>(tau % patch_size_) * channel_size_];
                 }
-            std::vector<float> chunk;
+            auto& chunk = vae_chunk_;
             decode_window(z_win.data(), chunk);
             const size_t tail = std::min(chunk.size(), static_cast<size_t>(patch_len_));
-            vae_ms_.push_back(ms_since(t0));
-            vae_audio_ms_.push_back(1000.0 * tail / sample_rate_);
+            if (!streaming()) vae_ms_.push_back(ms_since(t0));
+            if (!streaming()) vae_audio_ms_.push_back(1000.0 * tail / sample_rate_);
             append_audio(chunk.data() + chunk.size() - tail, tail);
         }
 
@@ -1282,7 +1302,7 @@ void TtsEngine::run_ar_loop() {
 
         // ---- ⑥ ⑤ FeatEncoder：curr_embed（pred_feat 直传零拷贝） ----
         // 图由 build_ar_graphs 一次构建，feat_ms 计时为纯模型侧（无构建噪声）
-        std::vector<float> curr_embed(static_cast<size_t>(hidden_size_));
+
         {
             const auto t0 = Clock::now();
             if (event) event->feat_begin = ms_since(t_pipeline_);
@@ -1291,7 +1311,7 @@ void TtsEngine::run_ar_loop() {
             if (backend_->compute(feat_graph_) != GGML_STATUS_SUCCESS) throw std::runtime_error("feat compute failed");
             backend_->tensor_get(feat_curr_embed_, curr_embed.data(), 0,
                                  static_cast<size_t>(hidden_size_) * sizeof(float));
-            feat_ms_.push_back(ms_since(t0));
+            if (!streaming()) feat_ms_.push_back(ms_since(t0));
             if (event) event->feat_end = ms_since(t_pipeline_);
         }
 
@@ -1303,7 +1323,7 @@ void TtsEngine::run_ar_loop() {
         {
             const auto t0 = Clock::now();
             if (event) event->base_begin = ms_since(t_pipeline_);
-            std::vector<float> fsq_host(static_cast<size_t>(hidden_size_)), stop_host(2);
+
             const int32_t pos_i32 = pos;
             // 越界位置在 tensor_set / compute 之前拒绝（set_rows 越界会写坏持久 cache）
             if (const std::string err = voxcpm::ar_control::check_step_position(pos, n_kv_max_, lm_max_len_);
@@ -1316,11 +1336,10 @@ void TtsEngine::run_ar_loop() {
             backend_->tensor_set(base_in_, curr_embed.data(), 0, static_cast<size_t>(hidden_size_) * sizeof(float));
             if (profile_ops_) profiler_.begin_call("base_lm");
             if (backend_->compute(base_graph_) != GGML_STATUS_SUCCESS) throw std::runtime_error("base compute failed");
-            backend_->tensor_get(base_fsq_hidden_, fsq_host.data(), 0,
+            backend_->tensor_get(base_fsq_hidden_, lm_hidden_.data(), 0,
                                  static_cast<size_t>(hidden_size_) * sizeof(float));
             backend_->tensor_get(base_stop_logits_, stop_host.data(), 0, 2 * sizeof(float));
             last_stop_flag = voxcpm::ar_control::stop_flag(stop_host.data());  // argmax == 1
-            lm_hidden_ = std::move(fsq_host);
             if (event) {
                 event->base_end = ms_since(t_pipeline_);
                 event->res_begin = event->base_end;
@@ -1336,7 +1355,7 @@ void TtsEngine::run_ar_loop() {
                                  static_cast<size_t>(hidden_size_) * sizeof(float));
             // fused mu：随本次 res compute 一并产出（frame i+1 的 ③ 消费）
             backend_->tensor_get(mu_out_fused_, mu_next_.data(), 0, static_cast<size_t>(hidden_size_) * sizeof(float));
-            lm_ms_.push_back(ms_since(t0));
+            if (!streaming()) lm_ms_.push_back(ms_since(t0));
             if (event) event->res_end = ms_since(t_pipeline_);
         }
 
@@ -1357,7 +1376,7 @@ void TtsEngine::run_ar_loop() {
         } else if (i % 20 == 0) {
             std::fprintf(stderr, "  [ar] frame %4d（音频 %.2f s）\n", i,
                          options_.parallel_vae ? (i + 1) * static_cast<double>(patch_len_) / sample_rate_
-                                               : static_cast<double>(wav_out_.size()) / sample_rate_);
+                                               : static_cast<double>(raw_samples_) / sample_rate_);
         }
     }
     // 循环出口收尾：stop-break / effective_max 截断统一补零解码剩余 pending 帧
@@ -1374,36 +1393,36 @@ void TtsEngine::run_ar_loop() {
 
 void TtsEngine::finalize() {
     const int n_frames = stopped_ ? stop_index_ + 1 : effective_max_;
-    double rms = 0.0, peak = 0.0;
-    for (float v : wav_out_) {
-        rms += static_cast<double>(v) * v;
-        peak = std::max(peak, static_cast<double>(std::fabs(v)));
-    }
-    rms = wav_out_.empty() ? 0.0 : std::sqrt(rms / static_cast<double>(wav_out_.size()));
+    const double rms = raw_samples_ ? std::sqrt(energy_ / raw_samples_) : 0, peak = peak_;
+    std::fprintf(stderr, "[buffers] history=%zu vae=%zu sonic=%zu wav=%zu arena=%zu max_gap_ms=%.3f\n", patches_.size(),
+                 vae_chunk_.capacity(), processed_chunk_.capacity(), wav_out_.capacity() + processed_wav_.capacity(),
+                 backend_->compute_buffer_size(), max_gap_ms_);
 
     if (!options_.raw_out_wav.empty()) vio::write_wav_pcm16(options_.raw_out_wav, wav_out_, sample_rate_);
-    vio::write_wav_pcm16(options_.out_wav, stretch_active_ ? processed_wav_ : wav_out_, sample_rate_);
+    if (!streaming()) vio::write_wav_pcm16(options_.out_wav, stretch_active_ ? processed_wav_ : wav_out_, sample_rate_);
     const double task_ms = ms_since(t_run_);
     std::fprintf(stderr, "[tts] 帧数=%d stop=%d（index=%s）wav=%zu 采样（%.2f s @ %d Hz）RMS=%.4f peak=%.3f\n",
-                 n_frames, stopped_ ? 1 : 0, stopped_ ? std::to_string(stop_index_).c_str() : "n/a", wav_out_.size(),
-                 static_cast<double>(wav_out_.size()) / sample_rate_, sample_rate_, rms, peak);
-    std::fprintf(stderr, "产物: %s\n", options_.out_wav.c_str());
-    const double audio_per_frame = 1000.0 * patch_len_ / sample_rate_;
-    print_ms_stats("dit per-frame", dit_ms_, audio_per_frame);
-    print_ms_stats("lm(③④) per-frame", lm_ms_, audio_per_frame);
-    print_ms_stats("feat per-frame", feat_ms_, audio_per_frame);
-    if (vae_incremental_) {
-        // 使用实际有效输出，末尾不足 N 个 patch 也按真实时长归一化；预热不混入。
-        print_ms_stats("vae per-call", vae_ms_,
-                       vae_audio_ms_.empty()
-                           ? 0.0
-                           : std::accumulate(vae_audio_ms_.begin(), vae_audio_ms_.end(), 0.0) / vae_audio_ms_.size());
-        std::fprintf(
-            stderr, "[vae] 有效调用 %zu 次（N=%d；另预热 %d 次，%.2f ms；摊 %.2f ms/帧）\n", vae_ms_.size(),
-            options_.vae_decode_every, vae_warmup_calls_, warmup_ms_,
-            vae_ms_.empty() ? 0.0 : std::accumulate(vae_ms_.begin(), vae_ms_.end(), 0.0) / std::max(1, n_frames));
-    } else {
-        print_ms_stats("vae per-frame", vae_ms_, audio_per_frame);
+                 n_frames, stopped_ ? 1 : 0, stopped_ ? std::to_string(stop_index_).c_str() : "n/a", raw_samples_,
+                 static_cast<double>(raw_samples_) / sample_rate_, sample_rate_, rms, peak);
+    std::fprintf(stderr, "产物: %s\n", (streaming() ? options_.pcm_f32 : options_.out_wav).c_str());
+    if (!streaming()) {
+        const double audio_per_frame = 1000.0 * patch_len_ / sample_rate_;
+        print_ms_stats("dit per-frame", dit_ms_, audio_per_frame);
+        print_ms_stats("lm(③④) per-frame", lm_ms_, audio_per_frame);
+        print_ms_stats("feat per-frame", feat_ms_, audio_per_frame);
+        if (vae_incremental_) {
+            // 使用实际有效输出，末尾不足 N 个 patch 也按真实时长归一化；预热不混入。
+            print_ms_stats("vae per-call", vae_ms_,
+                           vae_audio_ms_.empty() ? 0.0
+                                                 : std::accumulate(vae_audio_ms_.begin(), vae_audio_ms_.end(), 0.0) /
+                                                       vae_audio_ms_.size());
+            std::fprintf(
+                stderr, "[vae] 有效调用 %zu 次（N=%d；另预热 %d 次，%.2f ms；摊 %.2f ms/帧）\n", vae_ms_.size(),
+                options_.vae_decode_every, vae_warmup_calls_, warmup_ms_,
+                vae_ms_.empty() ? 0.0 : std::accumulate(vae_ms_.begin(), vae_ms_.end(), 0.0) / std::max(1, n_frames));
+        } else {
+            print_ms_stats("vae per-frame", vae_ms_, audio_per_frame);
+        }
     }
     if (comparison_mode_)
         std::fprintf(stderr, "[m5] frame0: mu cos=%.6f，latent cos=%.6f%s\n", mu0_cos_, lat0_cos_,
@@ -1411,7 +1430,7 @@ void TtsEngine::finalize() {
 
     if (!options_.reference_wav.empty()) {
         const vio::WavData ref = vio::read_wav_file(options_.reference_wav);
-        const size_t n = std::min(ref.samples.size(), wav_out_.size());
+        const size_t n = std::min(ref.samples.size(), raw_samples_);
         const vio::DiffStats d =
             vio::compare(std::vector<float>(ref.samples.begin(), ref.samples.begin() + static_cast<std::ptrdiff_t>(n)),
                          std::vector<float>(wav_out_.begin(), wav_out_.begin() + static_cast<std::ptrdiff_t>(n)));
@@ -1421,7 +1440,7 @@ void TtsEngine::finalize() {
 
     // ---- raw 生成与 processed 流水线分列，墙钟时间不累加嵌套阶段 ----
     const double gen_ms = prefill_ms_ + ar_ms_;
-    const double audio_s = static_cast<double>(wav_out_.size()) / sample_rate_;
+    const double audio_s = static_cast<double>(raw_samples_) / sample_rate_;
     const double output_s = static_cast<double>(output_samples_) / sample_rate_;
     const auto rtf = [](double milliseconds, double seconds) {
         return seconds > 0.0 ? milliseconds / 1000.0 / seconds : NAN;
@@ -1461,7 +1480,7 @@ void TtsEngine::finalize() {
         rtf(ar_ms_, audio_s),
         options_.parallel_vae ? "decoder 旧计数仅适用于串行，并行见 RTF_raw_wall/RTF_output"
                               : "decoder 已排除 warmup/Sonic/sink",
-        graph_ms_, warmup_ms_, stretch_active_ ? 1 : 0, options_.tempo, wav_out_.size(), output_samples_, audio_s,
+        graph_ms_, warmup_ms_, stretch_active_ ? 1 : 0, options_.tempo, raw_samples_, output_samples_, audio_s,
         output_s, sonic_init_ms_, sonic_process_ms_, sonic_flush_ms_, sink_write_ms_, sink_finish_ms_, pipeline_ms_,
         rtf(pipeline_ms_, output_s), first_raw_ms_, first_processed_ms_);
     if (!sonic_ms_per_80_.empty()) {

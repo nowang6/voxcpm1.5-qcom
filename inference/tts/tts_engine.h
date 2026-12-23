@@ -227,6 +227,12 @@ class TtsEngine {
     std::vector<ggml_fp16_t> kv_mask_;
 
     // §9 AR 产物
+    bool streaming() const {
+        return !options_.pcm_f32.empty();
+    }
+    size_t raw_samples_ = 0;
+    double energy_ = 0, peak_ = 0, max_gap_ms_ = 0;
+    std::vector<float> vae_chunk_, serial_z_;
     std::vector<float> wav_out_;
     std::vector<double> dit_ms_, lm_ms_, feat_ms_, vae_ms_;
     int stop_index_ = -1;

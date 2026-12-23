@@ -17,4 +17,7 @@ struct DitF16Input {
 // 仅为九列蒸馏图尝试专用内核。非连续布局、其他形状与不支持的 CPU 回退 ggml。
 ggml_tensor* dit_mul_mat(ggml_context* ctx, ggml_tensor* w, ggml_tensor* x, bool student9, bool protected_q8 = false,
                          DitF16Input* shared = nullptr);
+// 仅在三个投影全部符合受保护 Q8 九列布局时建图，否则返回 nullptr。
+ggml_tensor* dit9_q8_mlp(ggml_context* ctx, ggml_tensor* gate, ggml_tensor* up, ggml_tensor* down, ggml_tensor* x,
+                         bool student9, bool protected_q8);
 }  // namespace voxcpm

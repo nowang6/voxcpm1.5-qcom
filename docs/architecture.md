@@ -160,6 +160,8 @@ GQA 由 `flash_attn_ext` 直接处理不同的查询头和 KV 头数量，禁止
 [DiT](../inference/src/unified-cfm.cpp)预计算时间条件表和 F32 常量。VoxCPM1.5 每条分支有 1 个条件向量、4 个前缀位置和 4 个带噪位置，共 9 列。官方双分支使用 ggml。
 
 [九列原生内核](../inference/README.md#dit-九列矩阵乘法)只处理 CFG 单分支的连续矩阵。F16 分成 5+4 列计算，保持四组 F32 归约。第 1～7 层的 21 个 Q8_0 SwiGLU 矩阵复用受保护的 CPU_REPACK 权重。当前 ggml 0.22 的 ARM I8MM 将其按 `q8_0_4x8` 交错排列，四行共用一个 136 字节块。静态图先把每列激活按 32 个值动态量化，再由[融合内核](../inference/src/dit-matmul-q8.cpp)读一遍权重，同时执行前八列 SMMLA 和尾列 SDOT。每块先算 INT32 点积，再按原顺序缩放和 F32 累加。权重由模型持有，打包激活由 arena 复用。若更新 ggml，须先复核 REPACK 布局、激活舍入和逐位等价性。
+
+[P1-D](../inference/README.md#p1-d-dit-九列-q8-融合复验) 可选用同层 Gate/Up 共享的 Q8 激活和融合的 SwiGLU 打包节点。九列激活按五对输入 SMMLA，尾列配零列，每块激活占 400 字节。权重保持原状，打包张量仍由本图 arena 管理。
 [行分配](../inference/src/dit-matmul-split.cpp)在九列内核中按线程划分连续输出行。F16 以一行为单位，Q8_0 以四行为单位。线程与物理核一一绑定时可以按两轮测量的耗时加权，条件不足时均分。两种方式的输出逐位一致。
 做 A/B 时按[影子权重专题](shadow-weights.md)限制范围或层号，并核对日志中实际派生的类型和数量。
 

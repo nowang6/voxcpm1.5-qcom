@@ -539,6 +539,8 @@ ggml_tensor* LocDiTModel::linear(ggml_context* ctx, ggml_tensor* w, ggml_tensor*
 }
 
 ggml_tensor* LocDiTModel::swiglu_mlp(ggml_context* ctx, ggml_tensor* x, const LocDiTLayerWeights& lw) const {
+    if (auto* fused = dit9_q8_mlp(ctx, lw.gate_proj, lw.up_proj, lw.down_proj, x, config_.use_distill, protected_q8_))
+        return fused;
     // SwiGLU 融合（GGML_OP_GLU，ggml_swiglu_split）：SiLU(gate)·up 单次遍历，
     // 与 BaseLM 同款（aarch64 同用 v_silu/vmulq，bit 级一致）；省一次
     // [inter,S,B] 全宽读写 + 一个节点同步（AR 循环每帧 36 组 MLP）。
