@@ -14,6 +14,7 @@ profile_binaries() {
   fi
 }
 
+qcs_default_profile=P1D
 profile_names=(deploy a12 R0 A1 A2 A3 A4 B1 B2 B3 B12 B4 AB P1A P1B P1C P1D)
 
 canonical_profile() {
@@ -151,7 +152,7 @@ if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
   if [[ ${1:-} == --list ]]; then
     profile_table "${profile_names[@]}"
   else
-    load_profile "${1:-deploy}"
+    load_profile "${1:-$qcs_default_profile}"
     echo "profile=$group model=$model"
     profile_env
   fi

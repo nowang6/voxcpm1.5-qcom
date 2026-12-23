@@ -6,6 +6,7 @@
 #   eval/scripts/device_eval.sh push    # 推送 prompt_feats/manifest/runner（模型已推过则跳过）
 #   eval/scripts/device_eval.sh start   # 锁频 + nohup 启动（断点续跑：已存在 wav 跳过）
 #   eval/scripts/device_eval.sh status  # 查看进度（完成数 / 最近日志）
+#   eval/scripts/device_eval.sh wait    # 等待完成并保存本子集日志
 #   eval/scripts/device_eval.sh pull    # 拉回已完成 wavs 到本地 results/<campaign>/wavs
 #   eval/scripts/device_eval.sh stop    # 终止设备端循环 + 恢复 governor
 #
@@ -39,10 +40,6 @@ MANIFEST=${EVAL_DIR}/data/manifests/${LANG_SUBSET}.tsv
 FEATS_DIR=${EVAL_DIR}/data/prompt_feats/${LANG_SUBSET}
 
 DEV_DIR=/data/local/tmp/voxcpm-mp
-if [[ -n ${M1_DEVICE_RUN:-} ]]; then
-  [[ $M1_DEVICE_RUN =~ ^m1-android-[a-zA-Z0-9]{8}$ ]] || exit 2
-  DEV_DIR=$DEV_DIR/$M1_DEVICE_RUN
-fi
 EV=$DEV_DIR/eval
 RUNNER_PATTERN="$EV/[r]un_eval[.]sh"
 
@@ -53,10 +50,16 @@ case "$LANG_SUBSET" in
 esac
 campaign=$(eval_campaign "$LANG_SUBSET")
 
-require_idle() {
+runner_alive() {
+  # Android 16 的 adb 会话各自持有 PID 命名空间，跨会话 pgrep/ps/kill 均不可见；
+  # 保留给能直接探测到的构建使用，探测不到不代表 runner 已退出。
   local runner_pids
   runner_pids=$(adb shell "pgrep -f '$RUNNER_PATTERN' || [ \$? -eq 1 ]")
-  if [[ -n $runner_pids ]]; then
+  [[ -n $runner_pids ]]
+}
+
+require_idle() {
+  if runner_alive; then
     echo "设备端 run_eval.sh 正在运行，拒绝 $cmd（FRESH=${FRESH:-0}），请等待完成或先 stop" >&2
     exit 1
   fi
@@ -74,7 +77,7 @@ case "$cmd" in
 
 push)
   require_idle
-  adb shell "mkdir -p $EV/out && rm -f $EV/pushed"
+  adb shell "mkdir -p $EV/out && rm -f $EV/pushed $EV/runner.pid"
   adb shell "[ -f $DEV_DIR/model/$MODEL ]" || \
     adb push "$REPO_ROOT/models/$MODEL" "$DEV_DIR/model/"
   adb shell "[ -f $DEV_DIR/model/$TOK_MODEL ]" || \
@@ -97,16 +100,44 @@ start)
   require_campaign "$EV/pushed" "请先 push 当前配置。"
   if [ "${FRESH:-0}" = 1 ]; then
     echo "FRESH=1：清空设备端 out/ 与 ALL_DONE"
-    adb shell "rm -rf $EV/out $EV/ALL_DONE && mkdir -p $EV/out"
+    adb shell "rm -rf $EV/out $EV/ALL_DONE $EV/eval.log && mkdir -p $EV/out"
   fi
   # 只允许空目录认领新配置，拒绝给旧版无标记的音频补写来源。
   adb shell "files=\$(ls -A $EV/out) || exit 1; if [ -z \"\$files\" ]; then echo '$campaign' > $EV/out/.campaign; fi"
   require_campaign "$EV/out/.campaign" "请先取回旧结果，再用 FRESH=1 start。"
   adb shell 'for c in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do echo performance > $c; done'
-  # </dev/null：nohup 后台进程会持有 adb shell 会话导致命令不返回
-  adb shell "cd $DEV_DIR && nohup sh $EV/run_eval.sh >/dev/null 2>&1 &" </dev/null
-  sleep 2
-  adb shell "pgrep -f '$RUNNER_PATTERN'" >/dev/null && echo "已启动（nohup 后台）" || { echo "启动失败"; exit 1; }
+  # Android 16 上 adbd 的会话在设备端后台子进程存续期间不关闭，前台 adb 客户端
+  # 会陪跑整个生成过程。把客户端放到主机后台让 start 立即返回；runner 仍在设备端
+  # nohup 脱离会话，USB 抖动不致中断。跨会话无法 pgrep/kill，以 runner 启动即写的
+  # PID 文件（跨会话可读）确认已拉起；若 runner 随后死亡，由调用方的停滞检测兜底。
+  adb shell "touch $EV/eval.log && rm -f $EV/runner.pid $EV/STOP $EV/ALL_DONE"
+  nohup adb shell "cd $DEV_DIR && nohup sh $EV/run_eval.sh >/dev/null 2>&1 </dev/null &" </dev/null >/dev/null 2>&1 &
+  started=0
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    sleep 1
+    if adb shell "test -f $EV/runner.pid"; then started=1; break; fi
+  done
+  [[ $started == 1 ]] && echo "已启动（nohup 后台，pid=$(adb shell cat $EV/runner.pid | tr -d '\r')）" || { echo "启动失败"; exit 1; }
+  ;;
+
+wait)
+  require_campaign "$EV/out/.campaign" "请核对当前评测配置。"
+  last_sig=""
+  stalled=0
+  while ! adb shell "test -f $EV/ALL_DONE"; do
+    sig=$(adb shell "ls $EV/out | wc -l; wc -c < $EV/eval.log" | tr -d "\r")
+    if [[ $sig == "$last_sig" ]]; then
+      stalled=$((stalled + 1))
+      if (( stalled >= 24 )); then echo "设备端 runner 12 分钟无进展" >&2; exit 1; fi
+    else
+      stalled=0
+      last_sig=$sig
+    fi
+    sleep 30
+  done
+  adb shell "test ! -f $EV/STOP" || exit 1
+  mkdir -p "$RESULTS_ROOT"
+  adb pull "$EV/eval.log" "$RESULTS_ROOT/$LANG_SUBSET.log"
   ;;
 
 status)
@@ -131,10 +162,12 @@ pull)
   ;;
 
 stop)
+  # 跨会话无法 kill，runner 每轮开头检查 STOP 文件自行退出（当前样本跑完为止）。
+  adb shell "touch $EV/STOP"
   adb shell "pkill -f '$RUNNER_PATTERN'; pkill -f '[t]ts-bin'" || true
   adb shell 'for c in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do echo walt > $c; done'
   echo "已停止并恢复 governor"
   ;;
 
-*) echo "用法: $0 {push|start|status|pull|stop}" >&2; exit 1 ;;
+*) echo "用法: $0 {push|start|wait|status|pull|stop}" >&2; exit 1 ;;
 esac

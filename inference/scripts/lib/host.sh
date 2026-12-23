@@ -3,7 +3,7 @@
 set -euo pipefail
 
 parse_request() {
-  local requested=deploy
+  local requested=$qcs_default_profile
   local -a names
   action=$1
   shift
@@ -14,8 +14,8 @@ parse_request() {
   while (($#)); do
     case "$action:$1" in
       *:--help|*:-h)
-        echo 'bash scripts/run.sh [--profile deploy] [--text 文本]'
-        echo 'bash scripts/verify.sh [--profile deploy | --profiles baseline,fast]'
+        echo "bash scripts/run.sh [--profile $qcs_default_profile] [--text 文本]"
+        echo "bash scripts/verify.sh [--profile $qcs_default_profile | --profiles baseline,fast]"
         echo 'bash scripts/bench.sh [--profiles baseline,fast] [--rounds 5] [--reuse profiles-XXXXXXXX]'
         echo 'bash scripts/profile.sh --list'
         exit 0 ;;

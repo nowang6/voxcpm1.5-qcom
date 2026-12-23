@@ -3,7 +3,7 @@
 对设备端（SM6650 / Snapdragon 6 Gen 4 等 Android 平板）`tts-bin` 生成的音频，按
 CV3-Eval 协议计算三项客观指标：
 
-> 默认评测 CFG-QAT `pfull-a12`，仅开启 DiT MLP 重排。SM6650 已于 2026-12-22 以旧部署 `dit_fsq_lm10` 通过 L2 和 L4（[复测记录](../docs/architecture.md#76-sm6650-复测记录voxcpm152026-12-22)），P-full + A12 端侧验收与质量评分待实测。
+> 默认评测 CFG-QAT `pfull-a12`，仅开启 DiT MLP 重排。SM6650 已于 2026-12-22 以旧部署 `dit_fsq_lm10` 通过 L2 和 L4（[复测记录](../docs/architecture.md#76-sm6650-复测记录voxcpm152026-12-22)）；P-full + A12 已于 2026-12-23 在 SM6650 完成实机验收与 124 条困难集评分（[双板验收记录](../docs/performance-and-acceptance.md#sm6650-流式回归)）。
 
 
 | 指标            | 工具                                          | 说明                       |
@@ -144,3 +144,20 @@ SIM 使用独立的 ERes2Net 说话人嵌入。若更换参考音频，在 `eval
 ## 并行任务恢复
 
 `run_full_eval.sh` 与串行脚本共用模型精度保护和 P0 参数校验。已有 `parallel.campaign` 的任务须与当前配置一致。旧任务若没有标记，请先核实模型、构建和生成参数，再用原来的 `RUNNERS`、`RESULTS_ROOT` 并指定 `EVAL_LANGS=zh LEGACY_PARALLEL_LANG=zh` 运行。将两处 `zh` 替换为实际子集。脚本只接收所有分片已完成、数量正确且逐片清单匹配的旧结果。
+
+## 困难集逐条核查
+
+在 SM6650 上分别运行 `hard_zh` 和 `hard_en`，使用同一独立的 `RESULTS_ROOT`。每组按上文推送、启动，切换子集前先取回结果，再用 `FRESH=1` 启动下一组。Android 16 跨 adb 会话可能看不到 runner 进程，可用 `ANDROID_SERIAL` 固定设备。每次启动后运行以下命令，按 WAV 数和日志大小判断进展，连续 12 分钟无变化会报错。中断时用 `stop` 请求退出并恢复 walt。
+
+```bash
+bash scripts/device_eval.sh wait
+bash scripts/device_eval.sh pull
+```
+
+两组完成并恢复 walt 后，在 `eval/` 中执行以下命令。报告适用于固定 seed 42、44.1 kHz 原速音频，读取等待时保存的两份子集日志。条数不符或有待核查项时返回非零。删除、插入标记只用于筛选待听审样本。
+
+```bash
+source .venv/bin/activate
+bash eval_all.sh --decode-root "$RESULTS_ROOT/zero_shot" --langs 'hard_zh hard_en'
+python scripts/hard_report.py "$RESULTS_ROOT"
+```

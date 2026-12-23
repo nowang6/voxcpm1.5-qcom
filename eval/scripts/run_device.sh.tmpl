@@ -10,7 +10,13 @@ DEV_DIR=/data/local/tmp/voxcpm-mp
 EV=$DEV_DIR/eval
 cd "$DEV_DIR" || exit 1
 
+# Android 16（toybox 0.8.12）的 adb 会话各自持有 PID 命名空间，host 侧无法
+# pgrep/kill 验活与终止（见 scripts/device_eval.sh 的 start/stop），故自报 PID
+# 并支持 STOP 文件优雅退出。
+echo $$ > "$EV/runner.pid"
+
 while IFS="	" read -r uttid prompt_text text; do
+  [ -f "$EV/STOP" ] && break
   [ -n "$uttid" ] || continue
   [ -f "$EV/out/$uttid.wav" ] && continue
   echo "[$(date '+%H:%M:%S')] $uttid 开始" >> "$EV/eval.log"

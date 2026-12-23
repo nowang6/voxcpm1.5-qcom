@@ -174,7 +174,7 @@ cd ../model-export && source .venv/bin/activate && cd ../quantization
 | `voxcpm1.5-0.5b-cfg-qat-P-full-fsq_mat19_gptq149_a12.gguf` | 同上 + GPTQ 编码 | 16 / 292 / 275 | 924.35 MiB | 21 个 DiT + 149 个 Base LM 投影（149 个编码投影与原版 A12 逐字节一致） |
 | 对照 `voxcpm1.5-0.5b-cfg-k12_single_v1-fsq_mat19_pdit.gguf` | 同 mat19 | 16 / 292 / 275 | 924.35 MiB | 与 P-full 只差 21 个 DiT 矩阵（PTQ 权重） |
 
-`run_qa.sh` 两份候选均通过 L0、L1 主验收轨、单步辅验和主机 L2（0 项 FAIL）。`dit_qat.ptq_replay --gguf` 对 91 个 DiT 张量字节对拍全通过，布局识别为 P（44 F16 / 21 Q8_0），前向值与伪量化一致。主机与 QCS8550 的 L2、L4 均通过（cond0 一致，首帧 mu cos 主机 0.999461、QCS8550 0.999377），板端 DiT 影子派生为 `q8_copy=21` 且转精度计数全 0。142 帧开环对冻结教师，QAT 优于同上游 PTQ（板端 mean 0.999943 对 0.999920，min 0.998634 对 0.998126）。板端 RTF 与原版 A12 的对比见[性能文档](../docs/performance-and-acceptance.md#p-full-部署候选)。语音质量、多文本停止行为和 SM6650 尚未验收。
+`run_qa.sh` 两份候选均通过 L0、L1 主验收轨、单步辅验和主机 L2（0 项 FAIL）。`dit_qat.ptq_replay --gguf` 对 91 个 DiT 张量字节对拍全通过，布局识别为 P（44 F16 / 21 Q8_0），前向值与伪量化一致。主机与 QCS8550 的 L2、L4 均通过（cond0 一致，首帧 mu cos 主机 0.999461、QCS8550 0.999377），板端 DiT 影子派生为 `q8_copy=21` 且转精度计数全 0。142 帧开环对冻结教师，QAT 优于同上游 PTQ（板端 mean 0.999943 对 0.999920，min 0.998634 对 0.998126）。板端 RTF 与原版 A12 的对比见[性能文档](../docs/performance-and-acceptance.md#p-full-部署候选)。P-full + A12 后续已完成[双板配对回归与 SM6650 困难集评分](../docs/performance-and-acceptance.md#双板流式推理验收)。
 
 ### VoxCPM1.5 蒸馏产物（2026-12-20，L0 通过，L1、主机 L2 未通过）
 

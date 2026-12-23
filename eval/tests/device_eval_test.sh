@@ -13,13 +13,15 @@ adb() {
             case $2 in
                 pgrep*) if [[ -f $fake/running ]]; then echo 42; else [[ $2 = *'||'* ]]; fi ;;
                 'for c in'*) return 0 ;;
-                *nohup*) touch "$fake/running" ;;
+                *nohup*) touch "$fake/running"; echo 42 >"$fake/eval/runner.pid" ;;
                 *) bash -c "${2//\/data\/local\/tmp\/voxcpm-mp/$fake}" ;;
             esac ;;
         *) return 1 ;;
     esac
 }
 export -f adb
+nohup() { "$@"; }
+export -f nohup
 dev() { bash scripts/device_eval.sh "$@"; }
 export EVAL_LANG=zh
 dev push
@@ -29,6 +31,10 @@ export EVAL_LANG=en
 if FRESH=1 dev start || dev push || dev pull; then exit 1; fi
 test -s "$fake/eval/out/1.wav"
 rm "$fake/running"
+echo "done" >"$fake/eval/eval.log"
+touch "$fake/eval/ALL_DONE"
+EVAL_LANG=zh dev wait
+grep -qx "done" "$RESULTS_ROOT/zh.log"
 if FRESH=1 dev start; then exit 1; fi
 dev push
 if dev start || dev pull; then exit 1; fi

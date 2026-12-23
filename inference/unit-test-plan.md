@@ -44,9 +44,9 @@ x86_64 Linux 上安装 AArch64 交叉工具链和 QEMU 用户态模拟器（`qem
 - 换板、重建或更改配置后复验 [QCS8550](README.md#qcs8550-部署与合成) 或 [SM6650](README.md#sm6650-部署与合成)。设备测试须单独启动。
 - 修改 DiT 后做[同源全帧回放和内核等价性检查](../docs/quantization-qa.md#67-cfg-单分支-dit-专项验收)。浮点门槛变更须记录[校准依据](../docs/quantization-qa.md#65-门槛变更规则)。
 
-## M1 生命周期
+## 流式推理生命周期
 
-`bash run_tests.sh --all` 在原有 1、2、3、4、7 个 patch 和 21 处状态测试上增加串并行 F32 全量比较。7 个 patch、每批 3 个 patch 的原速请求有三次写回，依次交付 3、3、1 个 patch。变速测试另核对 Sonic flush。详见 [M1](../docs/m1.md)。
+`bash run_tests.sh --all` 在原有 1、2、3、4、7 个 patch 和 21 处状态测试上增加串并行 F32 全量比较。7 个 patch、每批 3 个 patch 的原速请求有三次写回，依次交付 3、3、1 个 patch。变速测试另核对 Sonic flush。详见 [双板流式推理验收](../docs/performance-and-acceptance.md#双板流式推理验收)。
 
 `pcm-sink-test` 在同一进程中逐句创建并销毁 TtsEngine，每句重新加载、建图和清空 KV。各请求内部复用静态图。以下变量只供测试程序使用。
 

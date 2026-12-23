@@ -2,7 +2,7 @@
 
 支持 VoxCPM1.5 官方双分支和 CFG 单分支模型（含 CFG-PTQ 与 CFG-QAT）。两种结构均为 8 层 DiT，每个 patch 4 帧。用 `tts-bin` 克隆参考音色并合成 44.1 kHz PCM16 WAV。**本文所有命令都从 Linux 主机的 `inference/` 目录用 Bash 执行**，设备命令已包含 SSH 或 ADB。
 
-> 程序和部署脚本默认选用 CFG-QAT `pfull-a12`，只开启 DiT MLP 重排。主机 L4 首帧 mu cos 为 0.999386，QCS8550 为 0.999335；旧部署 `dit_fsq_lm10` 已通过 SM6650 L4，首帧 mu cos 0.999301（2026-12-22），P-full + A12 的 SM6650 验收待做。基础量化策略 `q4_0` 的主机结果为 0.998857，低于 0.999，且未通过 L1 和主机 L2。详见[验收快照](../quantization/README.md#验收快照)。
+> QCS8550 的 `run.sh` 和 `verify.sh` 默认使用 CFG-QAT P-full + A12 和 P1-D。直接运行 `tts-bin` 时，默认模型的影子权重仅开启 DiT MLP 重排。主机 L4 首帧 mu cos 为 0.999386，QCS8550 为 0.999335；旧部署 `dit_fsq_lm10` 已通过 SM6650 L4，首帧 mu cos 0.999301（2026-12-22），P-full + A12 于 2026-12-23 通过 SM6650 验收，首帧 mu cos 为 0.999489。基础量化策略 `q4_0` 的主机结果为 0.998857，低于 0.999，且未通过 L1 和主机 L2。详见[验收快照](../quantization/README.md#验收快照)。
 
 | 目标 | 准备好输入后按顺序执行 | 主机输出（`../assets/out/`） |
 |---|---|---|
@@ -12,11 +12,11 @@
 
 性能测试见 [RTF 测量](#rtf-测量)。修改推理代码前阅读[运行时约束](../docs/architecture.md#6-推理运行时)和[开发规则](../AGENTS.md)。推理与量化各自维护 ggml，禁止互换或单向同步。
 
-## M1 流式输出与回归
+## 流式输出与回归
 
 主机合成或设备克隆命令中，把 `--out tts.wav` 换成 `--pcm-f32 PATH` 即可逐块写文件或命名管道。输出为 44.1 kHz 单声道、本机字节序 float32，无 WAV 头。默认仍做 Sonic 变速，原速请传 `--disable-time-stretch`。该模式与 `--out`、`--raw-out`、`--reference`、`--play` 互斥。使用 `PcmSink` 时由调用方提供消费者。开启 `VOXCPM_PIPELINE_TRACE` 会按帧保存诊断数据，需单独核算。
 
-双端配方、回退、压力测试和证据路径见 [M1 验收记录](../docs/m1.md)。
+双端配方、回退、压力测试和证据路径见 [双板流式推理验收](../docs/performance-and-acceptance.md#双板流式推理验收)。
 
 ## 准备输入
 
@@ -68,7 +68,7 @@ cmake --build build-host -j"$(nproc)"
 主机需安装 AArch64 交叉编译器和 rsync，且能用 `ssh qu` 登录开发板。
 
 ```bash
-cmake -B build-qcs8550 -DCMAKE_BUILD_TYPE=Release \
+cmake -B build-qcs8550 -DCMAKE_BUILD_TYPE=Release -DVOXCPM_BUILD_TESTS=ON \
   -DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR=aarch64 \
   -DCMAKE_C_COMPILER=aarch64-linux-gnu-gcc -DCMAKE_CXX_COMPILER=aarch64-linux-gnu-g++ \
   -DGGML_CPU_ARM_ARCH=armv8.6-a+dotprod+i8mm
@@ -140,32 +140,32 @@ export VOXCPM_PREFILL_QC=off VOXCPM_LM_QC=off VOXCPM_DIT_QC=cpu_q4 VOXCPM_DIT_QC
 
 ### 使用预设
 
-在主机 `inference/` 目录运行。先完成[交叉编译](#ubuntu--qcs8550-交叉编译)，准备同源 GGUF、分词器、完整 mock、克隆音色特征与转写。主机用 `model-export/.venv` 读取 GGUF，板端只需 Bash 和 Ubuntu 系统工具。性能预设还需要启用 `-DVOXCPM_BUILD_TESTS=ON` 构建、准备 `../assets/mock/references/cfg-qat/P-full/dit.npz`，见 [P0 复验](#p0-复验)。
+在主机 `inference/` 目录运行。先完成[交叉编译](#ubuntu--qcs8550-交叉编译)，准备同源 GGUF、分词器、完整 mock、克隆音色特征与转写。主机用 `model-export/.venv` 读取 GGUF，板端只需 Bash 和 Ubuntu 系统工具。默认 P1-D 和其他性能预设还需要启用 `-DVOXCPM_BUILD_TESTS=ON` 构建、准备 `../assets/mock/references/cfg-qat/P-full/dit.npz`，见 [P0 复验](#p0-复验)。
 
 | 预设 | 模型 | 使用场景 |
 |---|---|---|
-| `deploy`（别名 `pfull-a12`） | `P-full-fsq_mat19_gptq149_a12` | 默认，DiT MLP 重排，含 QAT 教师参考开环 |
+| `deploy`（别名 `pfull-a12`） | `P-full-fsq_mat19_gptq149_a12` | 旧部署配方，仅重排 DiT MLP，含 QAT 教师参考开环 |
 | `a12` | `dit_fsq_mat19_gptq149_a12` | 原版 CFG-PTQ 回退，三影子关闭 |
-| `reference`（R0） | P-full + A12 | 九列双内核，作为同构建的数值对照 |
+| `reference`（R0） | P-full + A12 | 九列双内核，同模型回退和数值对照 |
 | `baseline`（AB） | 同上 | A4 和 B4 联合优化，作为性能基线 |
 | `fast`（P1A 或 P1-A） | 同上 | AB 加转置卷积 Q8 Lane，仅用于实验 |
 | `P1B`（P1-B） | 同上 | P1-A 加 FeatEncoder 五列 Q8_0 内核，仅用于实验 |
 | `P1C`（P1-C） | 同上 | P1-B 加 DiT 九列 F16 激活共享与交错打包，仅用于实验 |
-| `P1D`（P1-D） | 同上 | P1-C 加 DiT 九列 Q8_0 激活共享和 SwiGLU 融合，仅用于实验 |
+| `P1D`（P1-D） | 同上 | **默认**，P1-C 加 DiT 九列 Q8_0 激活共享和 SwiGLU 融合 |
 
 ```bash
 bash scripts/profile.sh --list                     # 离线输出全部配置的 TSV 对照表
-bash scripts/profile.sh fast                       # 查看模型与完整开关
-bash scripts/run.sh --profile a12              # 回退原版，仅本次生效
+bash scripts/profile.sh P1D                       # 查看模型与完整开关
+bash scripts/run.sh --profile R0                  # 同模型回退，仅本次生效
 bash scripts/run.sh --text '你好，欢迎体验语音合成。'
-bash scripts/verify.sh --profile fast              # 含 R0 对照
-bash scripts/bench.sh --profiles R0,AB,P1A --rounds 5
+bash scripts/verify.sh                           # 默认验证 R0 和 P1-D
+bash scripts/bench.sh --profiles AB,P1D --rounds 5
 bash scripts/bench.sh --profiles R0,A4,B4,AB,P1A
 ```
 
-[预设定义](scripts/profile.sh)在独立进程内清除外部 `VOXCPM_*` 覆盖，固定九列 `all`、行分配 `auto`。直接调用 `tts-bin` 和原有手动流程仍沿用各自默认值。合成和验收默认 `deploy`，测速默认 AB、P1A 各五轮。轮数用正奇数，按 RTF 选取中位轮。仅需验收的 R0 不参与计时，显式列入时才计时。不同模型分开运行。
+[预设定义](scripts/profile.sh)在独立进程内清除外部 `VOXCPM_*` 覆盖，固定九列 `all`、行分配 `auto`。直接调用 `tts-bin` 和原有手动流程仍沿用各自默认值。合成和验收默认 `P1D`，会先运行 R0 和 P1-D 的完整验收，默认输出为 `P1D/output.wav`，测速默认 AB、P1A 各五轮。轮数用正奇数，按 RTF 选取中位轮。仅需验收的 R0 不参与计时，显式列入时才计时。不同模型分开运行。
 
-需要分开验收和测速时，先运行 `bash scripts/verify.sh --profiles baseline,fast`，再将返回的目录名传给 `bash scripts/bench.sh --profiles baseline,fast --reuse profiles-XXXXXXXX`。默认每次重新验收。显式复用只接受同一板端启动期间通过的 verify，核对有序验收组、构建、脚本、模型、完整 mock、固定文本、音色与验收产物哈希。任何不匹配都会中止，去掉 `--reuse` 可重新验收。每轮计时仍检查实际路径、行分配和 WAV。
+需要分开验收和测速时，先运行 `bash scripts/verify.sh --profiles AB,P1D`，再将返回的目录名传给 `bash scripts/bench.sh --profiles AB,P1D --reuse profiles-XXXXXXXX`。默认每次重新验收。显式复用只接受同一板端启动期间通过的 verify，核对有序验收组、构建、脚本、模型、完整 mock、固定文本、音色与验收产物哈希。任何不匹配都会中止，去掉 `--reuse` 可重新验收。每轮计时仍检查实际路径、行分配和 WAV。
 
 三个主机入口都通过 `ssh qu` 在 `~/code/voxcpm1.5-qcom/profiles-XXXXXXXX/` 创建独立目录，同步模型、动态库及链接目标、输入与脚本。同步使用 rsync 硬链接复用板端根目录或最近一次同模型成功部署中内容和属性一致的文件。请勿原地修改部署文件。板端串行执行，先通过同配置 L2 和 L4，再进行合成或计时。性能组还要用 P-full 自身的 FP32 参考通过开环、克隆帧哈希、WAV 和并行 VAE 对照。测速要求 CPU5～7 已设为 performance。原版 a12 核对 4 种形状，deploy 和性能组 核对 6 种，均检查实测 CPU 和加权边界。
 
@@ -354,7 +354,7 @@ P1-C 用 NEON 将同一输入向量化转换为 F16。每层 Q/K/V 共用一次�
 
 ### P1-D DiT 九列 Q8 融合复验
 
-在 `inference/` 重新构建含测试的 QCS8550 程序，运行 `bash scripts/bench.sh --profiles AB,P1C,P1D --rounds 5`。R0 做数值对照，AB 是性能基线，P1-C 用来测量本轮增益。P1-D 仅在 P1-C 上增加 `VOXCPM_DIT_Q8_FUSE9=on`，默认关闭。核对 L4 和每个计时日志中的 `I8MM=1 Q8_0x9 fuse9=on shared=gate,up swiglu_pack=on`。Q8 九列未启用、输入不满足连续九列或同层三个投影未全部命中受保护重排时，沿用原图。
+在 `inference/` 重新构建含测试的 QCS8550 程序，运行 `bash scripts/bench.sh --profiles AB,P1C,P1D --rounds 5`。R0 做数值对照，AB 是性能基线，P1-C 用来测量本轮增益。P1-D 仅在 P1-C 上增加 `VOXCPM_DIT_Q8_FUSE9=on`，直接运行 `tts-bin` 时默认关闭。核对 L4 和每个计时日志中的 `I8MM=1 Q8_0x9 fuse9=on shared=gate,up swiglu_pack=on`。Q8 九列未启用、输入不满足连续九列或同层三个投影未全部命中受保护重排时，沿用原图。
 
 P-full 的第 1～7 层共用每层 Gate 和 Up 的输入量化结果。Down 输入按 128 个值调用当前 ggml 的 `ggml_vec_swiglu_f32`，直接按 32 个值一块量化，省去完整的 SwiGLU 输出张量。九列按两列一组，最后一列配零列，使用 SMMLA。前八列在所有块累加完成后才整理成列主序，保持原有每块缩放和 F32 累加顺序。权重沿用 `q8_0_4x8`，没有额外影子。独立画像中每次 DiT 前向应有 7 次 `custom:dit_pack_pairs9`、7 次 `custom:dit_swiglu_pack9`、21 次 `custom:dit_i8mm_pairs9`，第 0 层仍走 F16。
 

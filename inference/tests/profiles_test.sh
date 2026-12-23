@@ -43,12 +43,18 @@ B4 off off off all on on off
 AB repack_only on on all on on off
 CASES
 
-# 性能对照 R0 与默认部署使用相同模型和推理开关。
+# 默认合成与验收均使用完整 P1-D；旧 deploy 保留教师开环和 R0 开关。
 load_profile R0
 profile_env >"$tmp/reference.env"
-parse_request run
-profile_env >"$tmp/default.env"
-cmp "$tmp/reference.env" "$tmp/default.env"
+load_profile P1D
+profile_env >"$tmp/p1d.env"
+for action in run verify; do
+  parse_request "$action"
+  [[ ${profiles[*]} == P1D && $full_acceptance == 1 && $replay_ref == "../$QAT_FULL_REF" ]]
+  profile_env | cmp "$tmp/p1d.env" -
+done
+parse_request run --profile deploy
+profile_env | cmp "$tmp/reference.env" -
 [[ $model == *-cfg-qat-P-full-fsq_mat19_gptq149_a12.gguf ]]
 [[ $VOXCPM_DIT_QC == cpu_q4 && $VOXCPM_PREFILL_QC == off && $VOXCPM_LM_QC == off ]]
 parse_request run --profile a12
@@ -149,8 +155,8 @@ if awk -v shapes="$a12_shapes" -f scripts/p0_split.awk "$tmp/deploy.split"; then
 # 模拟板端命令，验证 L4 失败时进程退出并保留诊断，不进入克隆合成。
 mkdir -p "$tmp/inference" "$tmp/bin" "$tmp/assets/mock"
 echo mock >"$tmp/assets/zero_shot_prompt.txt"
-cp -r scripts "$tmp/inference/"
-cp -r ../config "$tmp/"
+cp -R scripts "$tmp/inference/"
+cp -R ../config "$tmp/"
 cat >"$tmp/bin/taskset" <<'STUB'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -272,20 +278,3 @@ done
   reuse_verification deploy
   cmp "$root/deploy/l4.log" ../results/deploy/l4.log
 )
-
-source scripts/lib/m1.sh
-m1_profile qcs8550 P1D
-[[ $VOXCPM_DIT_ROW_SPLIT == auto && $VOXCPM_DIT_Q8_FUSE9 == on ]]
-m1_profile sm6650 R0
-[[ $VOXCPM_DIT_ROW_SPLIT == off && $VOXCPM_DIT_MATMUL9 == all && $VOXCPM_DIT_Q8_FUSE9 == off ]]
-if m1_profile sm6650 a12 || m1_profile unknown P1D; then exit 1; fi
-m1_profile sm6650 P1D
-{
-    echo '[dit-split] mode=off pin_requested=1 shapes=6'
-    for shape in $dit_shapes; do
-        echo "[dit-split] k=${shape%x*} m=${shape#*x} nth=未定 均分（模式 off）"
-    done
-} >"$tmp/android.log"
-m1_check_even "$tmp/android.log"
-sed -i '$d' "$tmp/android.log"
-if m1_check_even "$tmp/android.log"; then exit 1; fi

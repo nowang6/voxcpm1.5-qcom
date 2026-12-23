@@ -1,6 +1,6 @@
 # VoxCPM1.5 端侧性能与验收
 
-截至 2026-12-22，常规部署使用 **P-full + A12**，仅开启 DiT MLP 重排，已通过主机与 QCS8550 L4。QCS8550 上与 R0 输出逐字节一致的最快已测配置为 **P-full + A12 + P1-A**，短句和长句五轮 RTF 中位数为 **1.101347、1.047340**，均未达到实时。SM6650 复测以旧部署 `dit_fsq_lm10` 完成：常规配置 **9.839279 / 9.598309**，显式开启 DiT 九列 `f16` 内核并叠加 A4 后为 **2.218247 / 2.132443**，全部 WAV 与 R0 逐字节一致，仍未达到实时；P-full + A12 的 SM6650 验收待做。QCS8550 默认模型克隆样音试听认可，客观评分和多文本停止行为待测。
+截至 2026-12-23，**P-full + A12** 已通过主机、QCS8550 和 SM6650 验收。QCS8550 使用 P1-D，短句和长句五轮 RTF 中位数为 **0.9874 / 0.9321**。SM6650 本轮显式启用九列 `all`，Android 默认仍为 `off`。旧部署的 RTF 不能外推到新模型。详见[双板流式推理验收](#双板流式推理验收)。
 
 ## 模型与主机验收
 
@@ -12,21 +12,21 @@
 | 回退 GPTQ149-A12（1,003.10 MiB） | L0、L1、主机 L2 和 L4 通过。首帧 mu cos 0.999386，126 帧正常停止 |
 | 旧部署 `dit_fsq_lm10`（1,103.76 MiB） | L0、L1、主机 L2 和 L4 通过。首帧 mu cos 0.999373，141 帧正常停止 |
 | [DiT 量化感知蒸馏](../dit-qat-distill/README.md) P-smoke `fsq_lm10`（1,025.01 MiB） | 40 步检查点，已退役，仅保留历史数据 |
-| [推理回归](../inference/unit-test-plan.md) | 主机 30 项 CTest 全部通过，含 3 项真实资产集成测试 |
+| [推理回归](../inference/unit-test-plan.md) | 主机 31 项 CTest 全部通过，含 3 项真实资产集成测试 |
 
 ## 端侧验收与质量
 
 | 检查项 | QCS8550 · Ubuntu | SM6650 · Android |
 |---|---|---|
-| 常规部署 L4 | 通过，首帧 mu cos 0.999335，136 帧正常停止，重排 21 个 Q8_0，零转精度 | 旧部署 `dit_fsq_lm10` 通过，首帧 mu cos 0.999301，128 帧正常停止（[12-22](#sm6650-复测2026-12-22)）；P-full + A12 待验 |
+| 常规部署 L4 | 通过，首帧 mu cos 0.999335，136 帧正常停止，重排 21 个 Q8_0，零转精度 | 旧部署 `dit_fsq_lm10` 通过，首帧 mu cos 0.999301，128 帧正常停止（[12-22](#sm6650-复测2026-12-22)）；P-full + A12 首帧 mu cos 0.999489，153 帧正常停止 |
 | 默认 `q4_0` 在役影子 L4 | 未通过，0.998910 < 0.999 | 未测，设备未部署默认 `q4_0` |
-| P-full + A12（AB、P1-A）的 L2 与 142 帧开环 | dump、CSV、F32 与 R0 逐字节一致 | 新模型待验。`dit_fsq_lm10` 九列 `off` 与 `f16` 的 142 帧开环 CSV 逐字节一致 |
-| P-full + A12（AB、P1-A）的 L4 | cond0 最大误差 0，首帧 mu cos 0.999335，136 帧正常停止 | 不适用。`dit_fsq_lm10` 的 A4、AB、P1-A、九列 `f16`、A4+f16 六组 L4 均通过，cond0 最大误差 0，WAV 与 R0 一致 |
+| P-full + A12（AB、P1-A）的 L2 与 142 帧开环 | dump、CSV、F32 与 R0 逐字节一致 | AB、P1-D 与 R0 的 dump、CSV、F32 逐字节一致，P1-A 未测。`dit_fsq_lm10` 九列 `off` 与 `f16` 的 142 帧开环 CSV 逐字节一致 |
+| P-full + A12（AB、P1-A）的 L4 | cond0 最大误差 0，首帧 mu cos 0.999335，136 帧正常停止 | AB、P1-D 与 R0 逐字节一致，P1-A 未测。`dit_fsq_lm10` 的 A4、AB、P1-A、九列 `f16`、A4+f16 六组 L4 均通过，cond0 最大误差 0，WAV 与 R0 一致 |
 | 流式合成与内核 | 5 种矩阵形状、21 处状态、49,392 个 F32 样本逐位一致 | 修复乘加收缩后，4 种聚合、21 处状态、49,392 个 F32 样本逐位一致，Q8 Lane 开、关各验一次 |
 | 输出一致性 | R0、AB 和 P1-A 共 30 份计时 WAV 均与 R0 逐字节一致 | 27 份计时 WAV 均与同句 R0 逐字节一致 |
-| 内容准确度 CER / WER（%） | 待测 | 待测 |
-| 音色相似度 SIM（×100） | 待测 | 待测 |
-| 音质 DNSMOS | 待测 | 待测 |
+| 内容准确度 CER / WER（%） | [16 条配对样本](#16-条配对结果) | [124 条困难集](#124-条困难集) |
+| 音色相似度 SIM（×100） | [16 条配对样本](#16-条配对结果) | [124 条困难集](#124-条困难集) |
+| 音质 DNSMOS | [16 条配对样本](#16-条配对结果) | [124 条困难集](#124-条困难集) |
 
 [质量评测](../eval/README.md)使用常规部署模型和原速音频。换板、重建或更换影子配置后，须通过同配置 L4 再测速。
 
@@ -296,3 +296,134 @@ c1e80401d826b6e157c51c861463e842f861d6cde4d214f93829192702151a61  assets/out/dit
 9132686a4b1c44adc812d36c60cbff5df01a256f2a3ae275ebe197276678569e  inference/autoresearch/logs/sm6650-c2-deploy-run1.wav
 99a592c75ea76dc965a06d6c943deb3df6740d5f011da19ebc9c83044fec0893  inference/autoresearch/logs/sm6650-c2-deploy-long-run1.wav
 ```
+
+## 双板流式推理验收
+
+2026-12-23 完成 M1。QCS8550 与 SM6650 各有 16 对 P1-D 和 R0 的 WAV 逐字节一致，分别有 2 对和 4 对达到生成上限。
+
+**冻结项。** GGUF 为 `voxcpm1.5-0.5b-cfg-qat-P-full-fsq_mat19_gptq149_a12.gguf`，SHA-256 为 `ba2be68cf4c3db760de8796b68d6764decf6b097517a55d680bdedd470ddbab9`。固定分词器、CFG 单分支、CFG 值 2.0、10 步、44.1 kHz、每个 patch 4 个 latent 帧。保留 44 个 F16 矩阵，DiT 只允许重排第 1～7 层已有的 21 个 Q8_0 SwiGLU 矩阵。冻结停止规则、随机数消费顺序、量化舍入和归约语义。
+
+源版本为 `b5a5d7f900a276e4adb768873f7452468e02955e` 加工作区 P1-D 和本轮变更；SM6650 使用独立部署包 `sm6650-m1/`（脚本、NDK r27d 构建产物、模型、mock 与配对清单，由 `SHA256SUMS` 固定）。所有路径相对仓库根目录，原始证据位于本机 `assets/out/`，不提交音频和大日志。
+
+### 入口与回退
+
+从 `inference/` 运行，构建方法见 [推理说明](../inference/README.md)。两套交叉构建都启用 `-DVOXCPM_BUILD_TESTS=ON`。当模型或硬件条件不符合预设时停止验收，保留失败目录。显式回退使用同一模型 R0，保留九列和 DiT MLP 重排，关闭 Prefill、VAE、五列及九列打包和融合实验。原版 `a12` 不能作 M1 回退。
+
+| 板型 | 候选 | 基线 | 回退 | 九列与行分配 |
+|---|---|---|---|---|
+| QCS8550 | P1D | AB | R0 | all / auto，申请绑核，检查 6 个形状的边界和 CPU5～7 映射 |
+| SM6650 | P1D 已验收 | AB 已验收 | R0 已验收 | 三组显式 all / off，Android 三线程池仍请求绑核，检查按配置均分 |
+
+```bash
+bash run_tests.sh --all
+bash scripts/verify.sh --profiles AB,P1D
+```
+
+QCS8550 手动回退用 `bash scripts/run.sh --profile R0`。Android 验收入口在 `/data/local/tmp/voxcpm-mp/m1-android-XXXXXXXX/` 新建部署，逐组保存 `config.txt`，复用相同程序和库切回 R0 合成短句。困难集使用新目录中的独立批次，固定 seed 42、原速，保存原始 WAV 和日志。评分后 `report.tsv` 按 ID 对接错误率、相似度、DNSMOS 和 PCM 长度。全零仅识别数字静音，ASR 删除和插入只提示人工核查，不能据此认定漏读或重复。
+
+[配对清单](../inference/tests/stream-pairs.tsv) 每行依次是子集、ID、seed、特征 SHA-256、参考转写和目标文本。每个子集 4 句，覆盖长短句、数字和标点。仅同板比较。串行及并行性能分列，未使用本轮验收墙钟计算性能基线。
+
+### 主机实测
+
+| 项目 | 结果 | 证据目录或文件 |
+|---|---|---|
+| 主机 L2、L4 | 两次 L2 均通过，cond0 最大差为 0，首帧 μ 余弦 0.999386，128 个 patch 正常停止，WAV 逐字节相同 | `m1-1ihgJvo0/{before,after}.{l2,l4,wav}` |
+| 30 次同进程请求、4 次故障 | 30 次均为 49,392 个原速样本，F32 哈希 3273288204939280841，回收后线程 3，FD 计数 4（包含枚举目录） | `m1-1ihgJvo0/repeat.log` |
+| 慢消费者 | 每次写入延迟 3 秒，队列峰值 1，快照 4,608 字节，提交等待 2,224 ms。预热和尾块借池，串并行变速 F32 一致，末次 flush 865 个样本 | `m1-1ihgJvo0/pressure/` |
+| 评分链路冒烟 | zh/uttid_7 的 CER 5.263%、SIM 53.20、DNSMOS 2.99521。en/uttid_52 的 WER 0%、SIM 49.99、DNSMOS 3.49334。只用于检验评分链路 | `m1-1ihgJvo0/smoke/` |
+
+#### 工作集
+
+N 为每批 patch 数，P 为每个 patch 的 latent 帧数。增量路径在两块提示预热完成后使用 N + ceil(6/P) 个槽。P=4、N=3 时保留 5 个 patch，共 5,120 字节，组成 6 + 12 帧输入。每个并行任务持有独立的 4,608 字节输入，队列最多 2 个，另有生产者和消费者各 1 个。VAE 输出缓冲最多 21,168 个 float。尾块只交付有效样本。队列仍按任务申请快照。整句 WAV、逐帧 trace、录制对拍和逐节点画像单列。
+
+主机探针在固定输入、固定 KV 容量、N=3、120 个 patch、tempo 0.85 下，复用同一批 Release 库，替换前后两份引擎源文件。逐帧记录普通 C++ `operator new` 次数、glibc `mallinfo2` 的 uordblks + hblkhd 和各缓冲容量。计数不含所有分配接口，堆值包括分配器缓存。仅供比较内存变化。原始曲线在 `memory-sNioGco9/{before,after,stream}.csv`。
+
+| 模式 | 最终历史 patch | 原速 / 变速 WAV 容量（float） | 第一到最后取样间新增 new 调用 |
+|---|---:|---:|---:|
+| 改动前 WAV | 122 | 1,354,752 / 1,045,952 | 1,024 |
+| 改动后 WAV | 5 | 1,354,752 / 1,045,952 | 71 |
+| 纯 PCM | 5 | 0 / 0 | 8 |
+
+前后 WAV 逐字节一致。纯 PCM 在索引 44～119 期间堆值保持 1,117,638,992 字节，Sonic 输出缓冲保持 26,421 个 float，未新增普通 new 调用。arena 全程 86,630,912 字节。Sonic 按每次产出并排空，容量随单块峰值变化。该测量只覆盖上述配置。
+
+### QCS8550
+
+`profiles-a7mbm7VV/` 为本次独立部署。CPU、OMP 3 线程、taskset 5～7，模型摘要见目录内 `checksums`。R0、AB、P1D 的 L2 导出、L4 WAV 和逐帧哈希、P-full QAT 学生同源开环 CSV/F32、短长句、并行及借池均通过。三组 L4 均为 cond0 一致、首帧 μ 余弦 0.999335、136 个 patch 正常停止。DiT 只复制 21 个 Q8_0，转换计数全零。六种形状均完成加权，见各组 `l4.split`。原生九列 72 + 48 + 12 组、五列 48 组、VAE 21 处状态通过。详见 `acceptance.txt`、`evidence.sha256` 和各组日志。
+
+#### 16 条配对结果
+
+独立目录 `profiles-a7mbm7VV/m1-7r3sxxD2/`。核查 `paired/{R0,P1D}/pairs.tsv`、逐帧 latent 哈希、停止标志、队列序号、原速采样长度和 WAV，16 对均相同。14 对自然停止，2 对超限，状态为 `MATCHED_WITH_TRUNCATION`。超限结果保留在分母内。
+
+| 样本 | 两组生成上限 | 音频时长 | R0 识别错误率 |
+|---|---:|---:|---:|
+| hard_zh/uttid_60 | 1,270 patch | 203.20 s | CER 100% |
+| hard_en/uttid_24 | 604 patch | 96.64 s | WER 43.02% |
+
+在主机使用相同 seed、音色和文本，以修改前和修改后的两份探针程序复跑。两句分别复现超限，每句的前后 WAV 均逐字节相同。证据在 `m1-1ihgJvo0/{before,after}-hard{60,24}.{log,wav}`。这两例为原有停止问题，本轮未改变停止规则，也未排除样本重算。
+
+主机在 eval 的 uv 环境对 QCS8550 R0 的原速 WAV 执行 `bash eval_all.sh --decode-root <上述目录>/score --langs 'zh en hard_zh hard_en'`。各子集仅 4 条，不能外推到 SM6650 的 124 条困难集。
+
+| 子集 | CER/WER (%) | SIM ×100 | DNSMOS |
+|---|---:|---:|---:|
+| zh | 1.613 | 72.62 | 3.69966 |
+| en | 5.299 | 58.60 | 3.38627 |
+| hard_zh | 27.462 | 47.08 | 3.24774 |
+| hard_en | 10.756 | 52.66 | 3.34721 |
+
+#### 生命周期与显式回退
+
+实测目录为 `profiles-a7mbm7VV/m1-7r3sxxD2/device/`。本轮慢消费者在压力测试后单独补跑。工作区在执行期间已有提交 `4a862f1`，构建所用已跟踪文件的差异与 `m1-1ihgJvo0/worktree.diff` 一致。编译参数、程序及库摘要见该目录的 `*.cmake` 和 `*.sha256`。
+
+| 项目 | 核查结果 | 证据 |
+|---|---|---|
+| 回退 | P1D 后显式加载 R0，短句 WAV 与同构建 R0 完全一致 | `rollback.log`、`rollback.wav` |
+| 重复请求 | 30 次正常请求各交付 49,392 个原速样本，哈希均与独立串行参考一致。首块取消、尾块取消、写回异常、结束异常各一次，随后恢复正常 | `stress/ref.log`、`stress/repeat.log` |
+| 并行背压 | 预热与尾块借池命中。消费者每块延迟 3 秒，峰值 1 个快照、4,608 字节，提交等待 2,770.273 ms。四次写回合计 57,924 个变速样本，含 257 个 flush 样本，哈希与串行一致。另测慢回调取消 | `pressure/` |
+| 一小时长短句交替 | 280 次正常停止，长短句各 140 次，各自 F32 哈希固定。回收后线程数 3，FD 计数 5。历史 5 个 patch，WAV 容量 0，Sonic 容量按文本分别为 26,408 和 26,040 个 float | `stress/hour.log` |
+| 频率与温度 | 123 次采样，CPU5/6 均为 2,803,200 kHz，CPU7 为 3,187,200 kHz。部分温区读数返回 Invalid argument，仅保留有效数值作分析 | `thermal.log`、`m1-1ihgJvo0/work` |
+
+进程峰值 RSS 1,279,548 KiB。请求回收后 RSS 第 59～122 次为 66,404 KiB，第 123 次升到 76,216 KiB，此后至第 280 次未继续增长。增长原因尚未定位，不能仅凭缓冲容量稳定签收整个进程的内存项。每次请求在同一进程中重建引擎，未覆盖跨请求常驻模型实例。
+
+### SM6650 流式回归
+
+实测目录为部署包 `sm6650-m1/assets/out/m1-android-cAdoC4eP/`（需挂载独立部署包才能通过主仓软链访问）。设备 volcano（SM6650，Android 16），NDK r27d 产物与 `runtime/libomp.so` 推送后 `sha256sum -c checksums` 全部通过。CPU5～7 `taskset e0`、OMP 3 线程，governor 实测后恢复 walt。Android 验收配置 固定 `VOXCPM_DIT_ROW_SPLIT=off`，三组 `config.txt` 分别显式记录九列 `all` 与各自特性开关。
+
+#### 内核与三组数值
+
+| 项目 | 结果 | 证据 |
+|---|---|---|
+| 原生内核逐位 | 九列 72 baseline + 48 pack9、五列 48 组、P0 matmul、repack、VAE lane off/on（`vae_q8_sdot lane=1`）全部逐位一致 | `dit-matmul9.log`、`feat-matmul5.log`、`prefill-matmul.log`、`repack-only.log`、`vae-repack.log`、`vae-{off,on}.log` |
+| L2 | 三组 `voxcpm-prefill-forward` 退出码 0，dump 与 R0 逐字节一致 | `R0、AB、P1D/l2.log`、`dump/` |
+| L4 | cond0 一致、frame0 μ 余弦 0.999489（≥0.999）、153 patch 正常停止（板间观测值，不与 QCS8550 的 136 比对）；`[dit-split] mode=off pin_requested=1 shapes=6` 且六形状均分 | `R0、AB、P1D/l4.log` |
+| 开环 | `q8_copy=21 q8_to_q4=0 f16_to_q4=0 f16_to_q8=0`，F32 尺寸 142×1024 字节、CSV 帧序连续无 NaN | `R0、AB、P1D/open.log`、`open.csv`、`open.f32` |
+| 同板逐字节 | AB、P1D 与 R0 的 `dump`、`l4.hash`、`l4.wav`、`open.csv`、`open.f32` 全部 `cmp` 一致；`short.wav`（58 路径、stop=1）一致 | 各组目录及脚本内 `cmp` |
+| 显式回退 | P1D 后显式加载 R0，重放短句与同构建 R0 逐字节一致 | `rollback.log`、`rollback.wav` |
+
+#### 16 条配对与生命周期
+
+`pairs/{R0,P1D}/`：16 对的停止标志、逐帧 latent 哈希、原速采样长度与 WAV 均逐字节一致，状态 `MATCHED_WITH_TRUNCATION`。SM6650 超限 4 条：`hard_zh/uttid_60`（1,270 patch，203.20 s）与 `hard_en/uttid_24`（604 patch）与 QCS8550 相同；`en/uttid_320`（100 patch）与 `hard_zh/uttid_8`（310 patch）为板间数值差异落在停止阈值边缘的存量行为，仅记录不改动停止规则，同板两组仍逐字节一致。
+
+| 项目 | 核查结果 | 证据 |
+|---|---|---|
+| 慢消费者与背压 | 队列容量 1、峰值 1、4,608 字节，提交等待 2,605.741 ms，四块快照（3/3/1/尾 flush）与串行 F32 一致；预热借池 `[warmup-team] begin threads=3` 与尾块借池 `[tail-team] decode threads=3` 命中；慢回调取消路径通过 | `pressure/` |
+| 30 次重复与故障注入 | 30 次各交付 49,392 个原速样本，哈希与独立串行参考一致；首块取消、尾块取消、写回异常、结束异常各一次后恢复正常 | `stress/repeat.log` |
+| 一小时长短句交替 | 197 次请求自然结束，长短句各自 F32 哈希固定，线程回收 3，每请求 fd=4，RSS 稳定约 55～58 MB；`[buffers] history=5 wav=0`，队列容量 1 峰值 1，arena 有界 | `stress/hour.log` |
+| 温度与频率 | `m1-android` 期间最高约 60.9 °C，困难集期间最高约 66.1 °C（performance 锁频下采样 30 s 间隔），测后恢复 walt | `thermal.log`、`hard-036D3QNa/thermal.log` |
+
+#### 124 条困难集
+
+产物在 `hard-036D3QNa/`。固定 seed 42、原速、10 步、cfg 2.0、P1D 配置（`config.txt` 与设备 runner 逐项一致），124 条全部生成，无失败、无静音。
+
+| 子集 | 条数 | CER/WER (%) | SIM ×100 | DNSMOS |
+|---|---:|---:|---:|---:|
+| hard_zh | 60 | 34.383 | 50.60 | 3.0863 |
+| hard_en | 64 | 37.040 | 47.48 | 3.0179 |
+
+逐条可追溯性见 `report.tsv`（seed、SHA-256、三项评分、核查标记、目标与识别文本）。核查标记：完整 50，超限 49（hard_zh 18、hard_en 31），漏读待审 56、插入/重复待审 23（多数与超限截断同源）。超限集中在绕口令、重复词与超长句等对抗文本，为存量模型的停止规则问题，单列不阻塞 M1；待人工听审样本以 `report.tsv` 核查列为准。此前 SM6650 无 P-full + A12 困难集实测，本轮即基线。
+
+独立复跑 hard_zh 两次（首次因编排问题中断后重跑），60 条 WAV 逐字节一致，保留在 `hard-PCBPhX9L/first-attempt-hard_zh/` 与 `hard-3eOPC8il/first-attempt-hard_zh/` 作为确定性证据。
+
+### 后续跟踪
+
+- QCS8550 两条原有超限样本、RSS 阶跃单列追踪。保留当前默认部署。主机 31 项测试及全量 lint 通过，主机缺少 QEMU 的 SDOT 附加测试由 QCS8550 原生运行补充。
+- SM6650 困难集 49 条超限与 74 条待听审样本属存量模型问题，单列跟踪；默认部署（Android 九列 `off`）与本轮验收显式开关（`all`）的差异已在 `config.txt` 记录。

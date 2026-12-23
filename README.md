@@ -6,13 +6,15 @@
 
 > **基础量化策略 `q4_0` 未通过验收。** 该策略通过 L0，L1 的 `lm_hidden` 和 `seam_fsq` 超差（13/15 通过），主机 L2 和默认配置 L4 未通过。见[量化验收快照](quantization/README.md#验收快照)。
 
-默认部署 **P-full + A12**（`pfull-a12`），使用第二阶段 QAT 学生 DiT 和 GPTQ149-A12 上游，模型 924.35 MiB。主机与 QCS8550 已通过 L2、L4，QCS8550 克隆样音试听认可。SM6650 仅旧版 `dit_fsq_lm10` 已验收。多文本 CER/WER、SIM、DNSMOS 和停止行为待测。详见[性能与验收](docs/performance-and-acceptance.md)。
+**QCS8550 默认部署 P-full + A12，使用 P1-D 推理预设。** 模型为 CFG-QAT 第二阶段 QAT 学生 DiT 和 GPTQ149-A12 上游，大小 924.35 MiB。固定克隆音色、CPU5～7 三线程、10 步、tempo 0.85 时，P1-D 的五轮 RTF 中位数为短句 **0.9874**、长句 **0.9321**。见[性能与验收](docs/performance-and-acceptance.md#p1-d-dit-九列-q8-融合2026-12-23)。
 
-已备好模型、音色和 QCS8550 构建后，从仓库根目录运行下列命令。省略预设即使用 `deploy`。
+[双板流式回归](docs/performance-and-acceptance.md#双板流式推理验收)中，QCS8550 和 SM6650 各自的 P1-D 与 R0 均有 16 对 WAV 逐字节一致，分别有 2 对和 4 对达到生成上限。SM6650 验收显式开启九列 `all`，Android 默认仍为 `off`。
+
+按[推理说明](inference/README.md#使用预设)准备含测试的 QCS8550 构建、模型、音色和完整 mock 后，从仓库根目录运行。合成和验收省略 `--profile` 时使用 `P1D`，脚本先验证 R0 和 P1-D，验收耗时另计。
 
 ```bash
 bash inference/scripts/run.sh --text '你好，欢迎体验语音合成。'
-bash inference/scripts/run.sh --profile a12 --text '你好，欢迎体验语音合成。'  # 单次回退原版
+bash inference/scripts/run.sh --profile R0 --text '你好，欢迎体验语音合成。'  # 同模型回退
 ```
 
 ## 两阶段蒸馏
@@ -22,7 +24,7 @@ bash inference/scripts/run.sh --profile a12 --text '你好，欢迎体验语音�
 | [第一阶段 CFG 蒸馏](cfg-distill/README.md) | 官方双分支 → 单分支 `k12_single_v1` | 每个 Euler 步只做一次 DiT 前向 |
 | [第二阶段 DiT 量化感知蒸馏](dit-qat-distill/README.md) | 冻结的 CFG 学生 → 同结构伪量化学生 | 补偿低精度计算误差 |
 
-常规部署走 **CFG-QAT**，原版 A12 走 **CFG-PTQ**，直接量化第一阶段 CFG 学生，R0、AB 和 P1-A 共用默认模型验证内核。见[训练与验收](docs/distillation.md)及[文件命名与旧路径迁移](docs/model-variants.md)。已有旧产物的工作区先运行 `bash scripts/migrate_model_paths.sh`。
+常规部署走 **CFG-QAT**，原版 A12 走 **CFG-PTQ**，直接量化第一阶段 CFG 学生，R0、AB 和 P1-D 共用默认模型验证内核。见[训练与验收](docs/distillation.md)及[文件命名与旧路径迁移](docs/model-variants.md)。已有旧产物的工作区先运行 `bash scripts/migrate_model_paths.sh`。
 
 ## 仓库结构
 
@@ -93,7 +95,7 @@ SKIP_L2=1 ./quantization/run_qa.sh "models/$CFG_DEPLOY"
 
 按[推理说明](inference/README.md)准备目标设备，同步同一构建的程序与动态库、量化模型、分词器、[参考音色特征和转写](inference/README.md#生成参考音色特征)及完整的 `assets/mock/`。参考音色特征须用 VoxCPM1.5 的 AudioVAE 重新提取，每条形状为 `[T_a,4,64]`。
 
-QCS8550 性能组与部署共用 `$CFG_DEPLOY`。R0、AB、P1-A 额外使用 P-full 自身的 FP32 开环参考，按[开环复验](docs/quantization-qa.md#67-cfg-单分支-dit-专项验收)准备 `$QAT_FULL_REF` 后运行 `bash inference/scripts/bench.sh --profiles R0,AB,P1A --rounds 5`。常规部署保留 QAT 教师参考。
+QCS8550 默认预设 P1-D、数值对照 R0 和性能基线 AB 共用 `$CFG_DEPLOY` 和 P-full QAT 学生自身的 FP32 开环参考。按[开环复验](docs/quantization-qa.md#67-cfg-单分支-dit-专项验收)准备 `$QAT_FULL_REF`。交错测速运行 `bash inference/scripts/bench.sh --profiles AB,P1D --rounds 5`。显式指定旧预设 `--profile deploy` 时使用 QAT 教师参考。
 
 首次部署、换板、重建或更改影子配置后，先在目标设备用相同配置完成 [L4 对拍](inference/README.md#l2-与-l4-对拍)，核对[实际派生日志](docs/shadow-weights.md#在役配置与日志)，确认 cond0 校验通过、首帧 mu 余弦相似度不低于 0.999 且 stop 正常触发，再用 `tts-bin` 合成语音。
 
